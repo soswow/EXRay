@@ -92,7 +92,6 @@ export interface DecodedImage {
   lumaWeights: [number, number, number];
   histograms: Record<ChannelKey, ChannelHistogram>;
   timings: { decodeMs: number; histMs: number };
-  synthetic?: boolean;
   /** Present for camera RAW files. `data` then holds the demosaiced, normalized image. */
   raw?: RawImage;
 }
@@ -191,9 +190,7 @@ export interface RawImage {
   timings: { unpackMs: number; developMs: number };
 }
 
-export type WorkerRequest =
-  | { type: 'decode'; buffer: ArrayBuffer; name: string; part: number; layer?: string; rawOptions?: Partial<RawOptions> }
-  | { type: 'demo' };
+export type WorkerRequest = { type: 'decode'; buffer: ArrayBuffer; name: string; part: number; layer?: string; rawOptions?: Partial<RawOptions> };
 
 export type WorkerResponse =
   | { type: 'result'; image: DecodedImage }

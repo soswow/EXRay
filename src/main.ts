@@ -209,20 +209,6 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
   }
 }
 
-async function loadDemo() {
-  showError(null);
-  setBusy('Generating test image…');
-  try {
-    const img = await decodeInWorker({ type: 'demo' });
-    reload = null;
-    setImage(img, false);
-  } catch (e) {
-    showError(e instanceof Error ? e.message : String(e));
-  } finally {
-    setBusy(null);
-  }
-}
-
 function loadFile(file: File) {
   load(file.name, () => file.arrayBuffer(), 0, rawMode);
 }
@@ -636,9 +622,6 @@ function renderInfo() {
       '</details>',
     );
   }
-  if (img.synthetic) {
-    rows.push('<p class="note">Synthetic image: a 40-stop log ramp, exact power-of-two patches (2⁻²⁴ … 2¹⁶), a scene with a 2¹⁴ sun, and a strip of 0 / negative / NaN / Inf / denormal values.</p>');
-  }
   el.innerHTML = rows.join('');
 }
 
@@ -650,7 +633,6 @@ function lumaSource(img: DecodedImage) {
     const on = raw.mode === 'cam' ? 'camera RGB without white balance' : 'white-balanced camera RGB';
     return `Rec.709 Y after WB and LibRaw rgb_cam, applied to ${on} (negative weights and a sum ≠ 1 are expected there)`;
   }
-  if (img.synthetic) return 'Rec.709 Y';
   return img.parts[img.part]?.chromaticities ? 'Y row of RGB → XYZ from the file\'s chromaticities' : 'Rec.709 Y (the file has no chromaticities)';
 }
 
@@ -860,8 +842,6 @@ const fileInput = $<HTMLInputElement>('file');
 const openPicker = () => fileInput.click();
 $('open').addEventListener('click', openPicker);
 $('empty-open').addEventListener('click', openPicker);
-$('demo').addEventListener('click', loadDemo);
-$('empty-demo').addEventListener('click', loadDemo);
 fileInput.addEventListener('change', () => {
   const f = fileInput.files?.[0];
   if (f) loadFile(f);
@@ -943,7 +923,6 @@ window.addEventListener('keydown', (e) => {
 
 syncControls();
 
-// ?url=<exr url> or ?demo on startup.
+// ?url=<exr url> on startup.
 const q = new URLSearchParams(location.search);
 if (q.get('url')) loadUrl(q.get('url')!);
-else if (q.has('demo')) loadDemo();

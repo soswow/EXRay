@@ -2,7 +2,7 @@
 
 Explore the full dynamic range of HDR OpenEXR images — entirely in the browser. Nothing is uploaded; files are decoded locally in a Web Worker and displayed with WebGL2 from full 32-bit float data.
 
-**Open it: https://soswow.github.io/EXRay/** (or [try the demo image](https://soswow.github.io/EXRay/?demo))
+**Open it: https://soswow.github.io/EXRay/**
 
 ## Features
 
@@ -41,7 +41,7 @@ npm run build    # static site in dist/ (host anywhere)
 
 Every push to `main` builds and deploys to GitHub Pages via `.github/workflows/pages.yml`.
 
-Open a file with the button or drag and drop. `?url=<exr url>` loads a file on startup (the server must allow CORS), and `?demo` loads a synthetic test image with known values.
+Open a file with the button or drag and drop. `?url=<exr url>` loads a file on startup (the server must allow CORS).
 
 For local testing, symlink a folder of EXRs as `samples/` in the project root (it's git-ignored). For example, symlink a checkout of [openexr-images](https://github.com/AcademySoftwareFoundation/openexr-images), then open `/?url=samples/ScanLines/Desk.exr`.
 

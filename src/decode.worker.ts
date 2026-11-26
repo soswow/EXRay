@@ -3,7 +3,6 @@ import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { lumaWeights, parseExrLayout, pixelTypeName, remapLayer } from './exr-header';
 import { canDecodeNatively, decodeNative } from './exr-decode';
 import { HistogramAccumulator } from './histogram';
-import { makeDemoImage } from './demo';
 import { decodeRaw, isExr } from './raw-decode';
 import type { ChannelHistogram, ChannelKey, DecodedImage, ExrPart, RawModeId, RawOptions, WorkerRequest, WorkerResponse } from './types';
 
@@ -16,7 +15,7 @@ const ctx = self as unknown as {
 ctx.onmessage = async (e) => {
   try {
     const req = e.data;
-    const image = req.type === 'demo' ? demo() : await decode(req.buffer, req.name, req.part, req.layer, req.rawOptions);
+    const image = await decode(req.buffer, req.name, req.part, req.layer, req.rawOptions);
     const transfer: Transferable[] = [image.data.buffer];
     if (image.raw) transfer.push(image.raw.dn.buffer);
     for (const k of Object.keys(image.histograms) as ChannelKey[]) transfer.push(image.histograms[k].bins.buffer);
@@ -115,31 +114,6 @@ async function decodeRawImage(buffer: ArrayBuffer, name: string, mode: RawModeId
   };
 }
 
-function demo(): DecodedImage {
-  const width = 1920, height = 1080;
-  const t0 = performance.now();
-  const data = makeDemoImage(width, height);
-  const t1 = performance.now();
-  const weights: [number, number, number] = [0.2126, 0.7152, 0.0722];
-  const histograms = buildHistograms(data, width * height, weights);
-  const t2 = performance.now();
-  return {
-    name: 'Synthetic test image',
-    byteSize: data.byteLength,
-    width,
-    height,
-    data,
-    hasAlpha: false,
-    luminanceOnly: false,
-    part: 0,
-    layer: 'rgb:',
-    parts: [],
-    lumaWeights: weights,
-    histograms,
-    timings: { decodeMs: t1 - t0, histMs: t2 - t1 },
-    synthetic: true,
-  };
-}
 
 /**
  * Histograms for R, G, B and luminance. Luminance is computed in chunks to bound memory.
