@@ -1,12 +1,12 @@
 import './style.css';
 import { COLORMAPS, colormapLut, type ColormapId } from './colormaps';
-import { clampWindow, TRANSFERS, type DisplayMode, type DisplayParams, type Transfer, type ViewChannel } from './display';
-import { pixelTypeName } from './exr-header';
+import { CLIP_COLORS, clampWindow, LOG_OF, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
+import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fromStops, gridCeil, gridFloor, inputToLevel, levelToInput, setRawReadout, SHOW_STOPS } from './format';
 import { percentileEv } from './histogram';
 import { HistogramView, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { Renderer } from './renderer';
-import { RAW_MODES, type ChannelKey, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type WorkerRequest, type WorkerResponse } from './types';
+import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type WorkerRequest, type WorkerResponse } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -36,6 +36,8 @@ const params: DisplayParams = {
   hi: SHOW_STOPS ? fromStops(6) : 4,
   colormap: pick('colormap', oneOf(Object.keys(COLORMAPS) as ColormapId[]), 'turbo'),
   transfer: pick('transfer', oneOf(TRANSFERS.map((t) => t.id)), 'srgb'),
+  blackPoint: pick('blackPoint', isBool, false),
+  logOf: pick('logOf', oneOf(LOG_OF.map((t) => t.id)), 'channel'),
   bands: pick('bands', isBool, false),
   clip: pick('clip', isBool, true),
   isolate: pick('isolate', isBool, false),
@@ -55,11 +57,90 @@ let sensorView: SensorView = pick('sensor', oneOf<SensorView>(['auto', 'mosaic',
 /** CSS px per photosite at which 'auto' switches to the mosaic. */
 const MOSAIC_ZOOM = 4;
 /** RAW: the mode a newly opened RAW file is decoded in (the last one picked). */
-let rawMode: RawModeId = pick('rawMode', oneOf(RAW_MODES.map((m) => m.id)), 'cam');
+// Only a mode the user picked is saved (as rawModeChosen). The older `rawMode` key was written
+// on every visit, so it can't tell a choice from the old default and is ignored.
+let rawModeChosen: RawModeId | null = pick('rawModeChosen', oneOf(RAW_MODES.map((m) => m.id)), null);
+let rawMode: RawModeId = rawModeChosen ?? 'wb';
 /** How a newly opened image's window is set: the last of Auto / Full that was pressed. */
 type WindowFit = 'auto' | 'full';
 let windowFit: WindowFit = pick('windowFit', oneOf<WindowFit>(['auto', 'full']), 'auto');
-const mosaicShown = () => !!image?.raw && image.raw.kind === 'cfa' && (sensorView === 'mosaic' || (sensorView === 'auto' && view.scale >= MOSAIC_ZOOM));
+/** The sensor view asks for the mosaic (always, or because the image is zoomed in far enough). */
+const mosaicWanted = () => !!image?.raw && image.raw.kind === 'cfa' && (sensorView === 'mosaic' || (sensorView === 'auto' && view.scale >= MOSAIC_ZOOM));
+/**
+ * Why the demosaiced image is shown although the mosaic is wanted, or null. A single photosite
+ * has no luminance, and no Rec.709 R/G/B either (those mix all three camera channels).
+ */
+const mosaicBlocked = () =>
+  params.channel === 'l' ? 'Y needs all three channels'
+  : params.channel === 'rgb' && params.mode === 'log' && params.logOf === 'luminance' ? 'log₂ of Y needs all three channels'
+  : image?.raw?.mode === '709' && 'rgb'.includes(params.channel) && params.channel.length === 1 ? 'Rec.709 channels mix all three camera channels'
+  : null;
+const mosaicShown = () => mosaicWanted() && !mosaicBlocked();
+
+/** The gray channel's name: a single-channel layer's own ("Z", "N.x"), else Y (luminance). */
+const grayName = (img: DecodedImage) => (img.single && (img.dataKind || !/(^|\.)Y$/.test(img.single)) ? img.single : 'Y');
+/** Data with three channels (normals, motion vectors…): no luminance, so no Y channel or curve. */
+const dataRgb = (img: DecodedImage) => !!img.dataKind && !img.luminanceOnly;
+
+/** For three-channel data, which has no luminance: the R, G and B values pooled into one histogram. */
+const pooled = new WeakMap<object, ChannelHistogram>();
+function pooledHistogram(img: DecodedImage): ChannelHistogram | undefined {
+  if (!dataRgb(img)) return undefined;
+  let p = pooled.get(img.histograms);
+  if (!p) {
+    const hs = (['R', 'G', 'B'] as const).map((k) => img.histograms[k]);
+    const bins = new Uint32Array(hs[0].bins.length);
+    for (const h of hs) for (let i = 0; i < bins.length; i++) bins[i] += h.bins[i];
+    const s = hs.map((h) => h.stats);
+    const withPos = s.filter((x) => x.pos);
+    const sum = (f: (x: ChannelStats) => number) => s.reduce((a, x) => a + f(x), 0);
+    p = {
+      bins,
+      stats: {
+        zero: sum((x) => x.zero), neg: sum((x) => x.neg), nan: sum((x) => x.nan), inf: sum((x) => x.inf), pos: sum((x) => x.pos),
+        minPos: withPos.length ? Math.min(...withPos.map((x) => x.minPos)) : 0,
+        maxPos: withPos.length ? Math.max(...withPos.map((x) => x.maxPos)) : 0,
+        minNeg: Math.min(...s.map((x) => x.minNeg)),
+      },
+    };
+    pooled.set(img.histograms, p);
+  }
+  return p;
+}
+
+/**
+ * What the Auto window and the range stats are taken from: the histogram's L slot, which holds
+ * luminance Y, a single channel, or for three-channel data the R, G and B values pooled.
+ */
+function rangeSource(img: DecodedImage): { cum: Float64Array; stats: ChannelStats; name: string } | null {
+  const cum = hist.cumFor('L');
+  if (!cum) return null;
+  const p = pooledHistogram(img);
+  return p ? { cum, stats: p.stats, name: 'value' } : { cum, stats: img.histograms.L.stats, name: img.raw ? 'Y' : grayName(img) };
+}
+
+/** Alpha coverage counts, for the note on premultiplied RGB. */
+const alphaCounts = new WeakMap<object, { partial: number; zero: number; emissive: number; outside: number }>();
+function alphaStats(img: DecodedImage) {
+  let c = alphaCounts.get(img.data);
+  if (!c) {
+    c = { partial: 0, zero: 0, emissive: 0, outside: 0 };
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3];
+      // Within one half-float step of 1 is opaque (some files store 1 + 2⁻¹⁰).
+      if (Math.abs(a - 1) <= 1 / 1024) continue;
+      if (a > 0 && a < 1) c.partial++;
+      else if (a < 0 || a > 1) c.outside++;
+      else if (a === 0) {
+        c.zero++;
+        if (d[i] > 0 || d[i + 1] > 0 || d[i + 2] > 0) c.emissive++;
+      }
+    }
+    alphaCounts.set(img.data, c);
+  }
+  return c;
+}
 
 // ---------- components ----------
 
@@ -88,7 +169,9 @@ const hist = new HistogramView($<HTMLCanvasElement>('hist'), $<HTMLCanvasElement
 });
 hist.display = params;
 hist.yScale = pick('histY', oneOf<YScale>(['linear', 'sqrt', 'log']), hist.yScale);
-hist.setXScale(pick('histX', oneOf<XScale>(['log', 'linear', 'sqrt']), hist.xScale));
+/** The x axis the user picked. EXR files show Log₂ in place of Sqrt, without forgetting the choice. */
+let xScaleChosen: XScale = pick('histX', oneOf<XScale>(['log', 'linear', 'sqrt']), hist.xScale);
+hist.setXScale(xScaleChosen);
 const savedChannels = pick('histChannels', (v): v is ChannelKey[] => Array.isArray(v) && v.length > 0 && v.every(oneOf<ChannelKey>(['L', 'R', 'G', 'B'])), null);
 if (savedChannels) hist.channels = new Set(savedChannels);
 $('info').hidden = !pick('info', isBool, false);
@@ -103,13 +186,15 @@ function saveSettings() {
     channel: params.channel,
     colormap: params.colormap,
     transfer: params.transfer,
+    blackPoint: params.blackPoint,
+    logOf: params.logOf,
     bands: params.bands,
     clip: params.clip,
     isolate: params.isolate,
     sensor: sensorView,
-    rawMode,
+    rawModeChosen: rawModeChosen ?? undefined,
     windowFit,
-    histX: hist.xScale,
+    histX: xScaleChosen,
     histY: hist.yScale,
     histChannels: [...hist.channels],
     info: !$('info').hidden,
@@ -151,12 +236,20 @@ function render() {
   if (!image) return;
   renderer.render(
     { scale: view.scale * dpr, offsetX: view.x * dpr, offsetY: view.y * dpr },
-    params,
+    // Three-channel data has no luminance to take the log of.
+    dataRgb(image) ? { ...params, logOf: 'channel' } : params,
     hover,
     image.lumaWeights,
     mosaicShown(),
+    image.displayMatrix,
+    gamutMarks(),
   );
-  const raw = image.raw?.kind === 'cfa' ? `  ·  ${mosaicShown() ? `mosaic (${image.raw.pattern})` : 'demosaiced'}` : '';
+  // Mosaic and demosaiced views mark different things; zooming can switch between them.
+  syncLegend();
+  const raw =
+    image.raw?.kind === 'cfa'
+      ? `  ·  ${mosaicShown() ? `mosaic (${image.raw.pattern}${image.raw.mode === '709' ? ', camera × WB' : ''})` : mosaicWanted() ? `demosaiced: ${mosaicBlocked()}` : 'demosaiced'}`
+      : '';
   $('zoom-label').textContent = `${view.scale >= 1 ? Math.round(view.scale * 100) : (view.scale * 100).toFixed(1)}%  ·  ${image.width}×${image.height}${raw}`;
 }
 
@@ -251,20 +344,63 @@ function setImage(img: DecodedImage, keepView: boolean) {
     rawOptions = { ...img.raw.options };
     rawMode = img.layer as RawModeId;
   }
+  showRawLevels(img.raw);
   const layerSel = $<HTMLSelectElement>('layer');
   layerSel.hidden = layers.length < 2;
   layerSel.innerHTML = layers.map((l) => `<option value="${escapeHtml(l.id)}">${escapeHtml(l.label)}</option>`).join('');
   layerSel.value = img.layer;
   // Offer only the channels the image has. RAW never has alpha (its alpha lane holds photosites).
-  const offered = (c: ViewChannel) => (c === 'a' ? img.hasAlpha : !img.luminanceOnly || c === 'rgb' || c === 'l');
+  const offered = (c: ViewChannel) =>
+    c === 'a' ? img.hasAlpha : c === 'l' ? !dataRgb(img) : !img.luminanceOnly || c === 'rgb';
   for (const opt of channelSel.options) opt.hidden = opt.disabled = !offered(opt.value as ViewChannel);
   if (!offered(params.channel)) params.channel = 'rgb';
+  // Say which R, G, B these are: a camera's own channels, or Rec.709 primaries.
+  const rgbName = img.raw ? (img.raw.mode === '709' ? 'Rec.709 ' : 'Camera ') : '';
+  // A single channel is named for itself unless it is luminance; data says what it holds.
+  const grayN = grayName(img);
+  const kindNote = img.dataKind ? ` (${img.dataKind})` : '';
+  const yName = img.raw ? 'Luminance (Y, estimated)' : grayN === 'Y' && !img.dataKind ? 'Luminance (Y)' : `${grayN}${kindNote}`;
+  // CIE XYZ files store X, Y, Z in the R, G, B channels.
+  const chroma = img.raw ? undefined : img.parts[img.part]?.chromaticities;
+  const xyz = !!chroma && isXyz(chroma);
+  const chName = (c: string) => (xyz ? `${'XYZ'['RGB'.indexOf(c)]} (stored as ${c})` : rgbName + c);
+  for (const opt of channelSel.options) {
+    if ('rgb'.includes(opt.value) && opt.value.length === 1) opt.textContent = chName(opt.value.toUpperCase());
+    if (opt.value === 'l') opt.textContent = yName;
+  }
+  const photosites = img.raw?.kind === 'cfa' && img.raw.mode !== '709' ? ' photosites (exact)' : '';
+  histChannels.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
+    b.title = b.dataset.v === 'L'
+      ? img.raw ? 'Estimated relative luminance Y (camera RGB through rgb_cam)' : grayN === 'Y' && !img.dataKind ? 'Relative luminance Y' : `${grayN}${kindNote}`
+      : `${chName(b.dataset.v ?? '')}${photosites}`;
+  });
+  const lBtn = histChannels.querySelector<HTMLButtonElement>('[data-v="L"]')!;
+  const shortN = grayN.slice(grayN.lastIndexOf('.') + 1);
+  lBtn.textContent = shortN.length <= 6 ? shortN : `${shortN.slice(0, 5)}…`;
+  lBtn.hidden = dataRgb(img);
+  hist.lName = grayN;
+  hist.lHidden = dataRgb(img);
 
-  // RAW axis and window positions read out as green DN, on the green channel's black and white level.
-  setRawReadout(img.raw ? greenLevels(img.raw) : null);
+  // RAW axis and window positions read out as green DN, on the green channel's black and white
+  // level, while the values are camera channels; not in Rec.709 mode, where they are mixes, nor
+  // for files LibRaw had to demosaic, whose integers are LibRaw's output, not the file's.
+  const dnReadout = !!img.raw && img.raw.mode !== '709' && img.raw.fileIntegers;
+  setRawReadout(img.raw ? greenLevels(img.raw) : null, dnReadout);
+  if (!SHOW_STOPS) {
+    const gn = img.raw?.ref.name ?? 'G';
+    $('win-unit').textContent = ` ${gn} DN`;
+    $('win-unit').hidden = !dnReadout;
+    $('win-label').title = dnReadout
+      ? `Window in ${gn} DN: the ${gn} raw integer each level stands for (black + value × ${gn} range)`
+      : img.raw ? `Window in multiples of the ${gn} white level` : '';
+  }
   hist.markers = img.raw ? rawMarkers(img.raw) : [];
-  $('win-auto').title = `Fit window to the ${img.raw ? '0.001–99.999' : '0.5–99.9'}% luminance percentiles (A)`;
-  hist.setImage(img);
+  const of = img.raw || (grayN === 'Y' && !img.dataKind) ? 'luminance' : dataRgb(img) ? 'R, G and B values pooled' : `${grayN} values`;
+  $('win-auto').title = `Fit window to the ${img.raw ? '0.001–99.999' : '0.5–99.9'}% percentiles of positive ${of} (A)`;
+  // The Sqrt x axis is for RAW: it makes photon shot noise about equally wide. EXR gets Log₂ or Lin.
+  $('xscale').querySelector<HTMLElement>('[data-v="sqrt"]')!.hidden = !img.raw;
+  hist.setXScale(img.raw || xScaleChosen !== 'sqrt' ? xScaleChosen : 'log');
+  hist.setImage(img, pooledHistogram(img));
   if (!keepView || first) {
     if (windowFit === 'full') fullWindow();
     else autoWindow();
@@ -272,6 +408,7 @@ function setImage(img: DecodedImage, keepView: boolean) {
   } else {
     setWindow(params.lo, params.hi, true); // the new layer may have a different range
   }
+  syncControls(); // window inputs: the range or their units (RAW mode) may have changed
   renderInfo();
   requestRender();
 }
@@ -284,8 +421,9 @@ function setWindow(lo: number, hi: number, keepSpan = false) {
 }
 
 function autoWindow() {
-  const cum = hist.cumFor('L');
-  if (!image || !cum || !image.histograms.L.stats.pos) return;
+  const src = image && rangeSource(image);
+  if (!image || !src || !src.stats.pos) return;
+  const cum = src.cum;
   // RAW: the 0.001–99.999% luminance percentiles; otherwise 0.5–99.9%.
   const [pLo, pHi] = image.raw ? [0.00001, 0.99999] : [0.005, 0.999];
   let lo = percentileEv(cum, pLo);
@@ -387,14 +525,18 @@ function updateProbe(e: PointerEvent) {
   const L = w[0] * R + w[1] * G + w[2] * B;
   const raw = image.raw;
   if (raw) return rawProbe(probe, raw, x, y, R, G, B, L);
-  const row = (k: string, v: number) => `<span class="k${k}">${k}</span> ${fmtValue(v).padStart(10)}`;
+  const row = (k: string, v: number, label = k) => `<span class="k${k}">${label}</span> ${fmtValue(v).padStart(10)}`;
   const lines = [coordLine(x, y)];
-  if (image.luminanceOnly) lines.push(row('L', R));
+  const chroma = image.parts[image.part]?.chromaticities;
+  if (image.luminanceOnly) lines.push(row('L', R, escapeHtml(grayName(image))));
+  else if (dataRgb(image)) lines.push(row('R', R), row('G', G), row('B', B));
+  // CIE XYZ files store X, Y, Z as R, G, B; Y is the luminance.
+  else if (chroma && isXyz(chroma)) lines.push(row('R', R, 'X'), row('G', G, 'Y'), row('B', B, 'Z'));
   else lines.push(row('R', R), row('G', G), row('B', B), row('L', L));
   if (image.hasAlpha) lines.push(row('A', A));
   probe.innerHTML = lines.join('\n');
   probe.hidden = false;
-  hist.setProbe(image.luminanceOnly ? { L: R } : { R, G, B, L });
+  hist.setProbe(image.luminanceOnly ? { L: R } : dataRgb(image) ? { R, G, B } : { R, G, B, L });
 }
 
 /** "x 12  y 345", padded to the image's widest coordinates so the line never shifts. */
@@ -412,9 +554,10 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
 
   if (raw.kind === 'linear') {
     // Three raw integers per pixel, nothing interpolated.
-    lines.push(`<span class="ev">   raw DN     value</span>`);
+    const head = raw.fileIntegers ? '   raw DN' : '   LibRaw';
+    lines.push(`<span class="ev">${head}     value${raw.mode === '709' ? ' (Rec.709)' : ''}</span>`);
     [R, G, B].forEach((v, c) => lines.push(`<span class="k${names[c]}">${names[c]}</span> ${String(raw.dn[(y * w + x) * 3 + c]).padStart(7)} ${val(v)}`));
-    lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">luminance</span>`);
+    lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">est. luminance</span>`);
     probe.innerHTML = lines.join('\n');
     probe.hidden = false;
     hist.setProbe({ R, G, B, L });
@@ -439,26 +582,28 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
     lines.push(row.join(' '));
   }
   const cell = cellAt(x, y), site = raw.cellColor[cell];
-  const dn = raw.dn[y * w + x], black = raw.cellBlack[cell], white = raw.cellWhite[cell];
+  const dn = raw.dn[y * w + x], black = raw.cellBlack[cell];
   const v = (dn - black) * raw.cellScale[cell];
   const wbNote = raw.mode === 'cam' ? '' : ` × WB ${raw.wb[chOf(site)].toFixed(3)}`;
-  lines.push(`<span class="ev">${names[site]}: (DN − ${fmtDnLevel(black)}) ÷ (${fmtDnLevel(white)} − ${fmtDnLevel(black)})${wbNote}</span>`);
+  // Every photosite shares one divisor, the green range, so channel ratios stay as recorded.
+  lines.push(`<span class="ev">${names[site]}: (DN − ${fmtDnLevel(black)}) ÷ ${fmtDnLevel(raw.ref.range)} ${raw.ref.name} range${wbNote}</span>`);
   lines.push(`<span class="k${names[chOf(site)]}">${names[site].padEnd(2)}</span> ${String(dn).padStart(6)} → ${v.toFixed(5)}`);
 
   if (mosaicShown()) {
     probe.innerHTML = lines.join('\n');
     probe.hidden = false;
-    hist.setProbe({ [names[chOf(site)]]: v });
+    // In Rec.709 mode the histogram's R/G/B are Rec.709 channels: a camera photosite has no place there.
+    hist.setProbe(raw.mode === '709' ? null : { [names[chOf(site)]]: v });
     return;
   }
   // Demosaiced values: only the photosite's own channel is measured; the others are bilinear means.
   const mixed = raw.mode === '709';
-  lines.push(`<span class="ev">demosaiced${mixed ? ', WB + rgb_cam' : ' (bilinear)'}</span>`);
+  lines.push(`<span class="ev">demosaiced (bilinear), ${mixed ? 'Rec.709: WB + rgb_cam' : 'camera RGB'}</span>`);
   [R, G, B].forEach((value, c) => {
     const tag = mixed ? 'mixed' : c === chOf(site) ? 'photosite' : 'interpolated';
     lines.push(`<span class="k${names[c]}">${names[c]} </span>${val(value)} <span class="ev">${tag}</span>`);
   });
-  lines.push(`<span class="kL">Y </span>${val(L)} <span class="ev">luminance</span>`);
+  lines.push(`<span class="kL">Y </span>${val(L)} <span class="ev">est. luminance</span>`);
   probe.innerHTML = lines.join('\n');
   probe.hidden = false;
   hist.setProbe({ R, G, B, L });
@@ -467,40 +612,128 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
 /** A black or white level: integers as is, measured means with two decimals. */
 const fmtDnLevel = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2));
 
-/** Black level and range (white − black) of the green channel, which white balance leaves alone. */
+/**
+ * The toolbar summary of the black level, white level and sensor area in use. They set every
+ * number shown, and their pickers live in the info panel, so a changed one is highlighted here.
+ */
+function showRawLevels(raw: RawImage | undefined) {
+  const el = $('raw-levels');
+  el.hidden = !raw;
+  if (!raw) return;
+  const area = raw.areas.find((a) => a.id === raw.options.crop);
+  const def = raw.areas[0];
+  const sameRect = !!area && !!def && area.x === def.x && area.y === def.y && area.w === def.w && area.h === def.h;
+  const parts: [string, string, boolean][] = [
+    ['area', area?.label ?? raw.options.crop, !sameRect],
+    ['black', usedLabel(raw.blacks, raw.options.black), raw.options.black !== 'libraw'],
+    ['white', usedLabel(raw.whites, raw.options.white), raw.options.white !== 'libraw'],
+  ];
+  // Short on purpose: only what differs from the defaults; the tooltip has all three.
+  const changed = parts.filter((p) => p[2]);
+  el.innerHTML = changed.length
+    ? `levels: ${changed.map(([k, v]) => `${k} <b class="changed">${escapeHtml(v)}</b>`).join(' · ')}`
+    : 'levels: default';
+  el.title =
+    parts.map(([k, v]) => `${k}: ${v}`).join('\n') +
+    '\n\nThe sensor area, black level and white level in use. Values, histograms and most statistics depend on them ' +
+    '(the masked-border noise does not). Highlighted: not the default. Click to change them in the info panel.';
+}
+$('raw-levels').addEventListener('click', () => {
+  $('info').hidden = false;
+  requestRender();
+  document.getElementById('raw-area-section')?.scrollIntoView({ block: 'start' });
+});
+
+/** Black level and range (white − black) of the green channel: the scale every photosite shares. */
 function greenLevels(raw: RawImage) {
-  const i = Math.max(0, raw.cellColor.findIndex((c) => c === 1 || c === 3));
-  return { black: raw.cellBlack[i], range: raw.cellWhite[i] - raw.cellBlack[i] };
+  return { black: raw.ref.black, range: raw.ref.range, name: raw.ref.name };
 }
 
-/** Read-noise numbers for a RAW file, when the masked border allows an estimate. */
+/** Noise numbers for a RAW file, from its masked (optical black) border, when it has one. */
 function rawNoise(raw: RawImage) {
   if (!raw.noise) return null;
   const { range } = greenLevels(raw);
-  return { sigma: raw.noise.sigma, norm: raw.noise.sigma / range, dr: Math.log2(range / raw.noise.sigma) };
+  const sigma = raw.noise.sigma;
+  // Below about 0.5 DN the spread of integer data says little about the true noise: with black on
+  // a whole number it collapses towards 0, and a dynamic range from it would be absurd.
+  const measurable = sigma >= 0.5;
+  return { sigma, measurable, norm: sigma / range, dr: measurable ? Math.log2(range / sigma) : null };
 }
 
 const usedLabel = <T extends string>(list: LevelCandidate<T>[], id: T) => list.find((c) => c.id === id)?.label ?? id;
 
-/** Sensor reference levels on the histogram, in the normalized (green) scale. */
+/** Sensor reference levels on the histogram, in displayed units (1.0 is the green white level). */
 function rawMarkers(raw: RawImage): HistMarker[] {
   const { black, range } = greenLevels(raw);
   const whiteLabel = usedLabel(raw.whites, raw.options.white);
-  const m: HistMarker[] = [{ ev: 0, label: 'white', color: '#ff6b6b', title: `White level used: ${fmtDnLevel(black + range)} DN (${whiteLabel}) = 1.0` }];
+  const wbApplied = raw.mode !== 'cam';
+  // Markers below are on the green scale; after WB, R and B photosites sit elsewhere, and in
+  // Rec.709 mode the plotted G is a mix of all three camera channels.
+  const g = raw.mode === '709' ? ' (camera G)' : wbApplied ? ' (G)' : '';
+  // With Data max as the white level, the per-channel levels are the highest DN present, not
+  // where the sensor clips.
+  const isMax = raw.options.white === 'data';
+  const m: HistMarker[] = [];
+  if (raw.mode === '709') {
+    m.push({
+      ev: 0,
+      label: 'white (neutral)',
+      color: '#f1f3f5',
+      title:
+        `1.0 is the ${raw.ref.name} white level, ${fmtDnLevel(raw.ref.white)} DN (${whiteLabel}). In Rec.709 mode each channel mixes all three camera ` +
+        'channels, so the camera\'s per-channel clip points have no single place on this axis; a neutral at the green white level sits at 1.0.',
+    });
+  } else {
+    // One marker per channel clip point; channels that clip at the same place share one.
+    const names = ['R', 'G', 'B'], colors = ['#ff8787', '#8ce99a', '#91a7ff'];
+    const groups: { ev: number; ks: number[] }[] = [];
+    raw.clip.forEach((c, k) => {
+      if (!c || !(c.value > 0)) return;
+      const ev = Math.log2(c.value);
+      const same = groups.find((gr) => Math.abs(gr.ev - ev) < 0.01);
+      // A shared marker sits at the lowest of its channels: where clipping starts.
+      if (same) [same.ks, same.ev] = [[...same.ks, k], Math.min(same.ev, ev)];
+      else groups.push({ ev, ks: [k] });
+    });
+    for (const gr of groups) {
+      const all = gr.ks.length === raw.clip.filter(Boolean).length;
+      const detail = gr.ks.map((k) => `${names[k]} ${fmtDnLevel(raw.clip[k]!.white)} DN → ${fmtValue(raw.clip[k]!.value)}`).join(', ');
+      m.push({
+        ev: gr.ev,
+        label: `${all ? '' : `${gr.ks.map((k) => names[k]).join('')} `}${isMax ? 'max' : 'white'}`.trim(),
+        color: gr.ks.length === 1 ? colors[gr.ks[0]] : '#f1f3f5',
+        title:
+          (isMax
+            ? `Highest DN in the shown area (the white level in use is Data max): ${detail}. Not where the sensor clips. `
+            : `Clip point, white level in use (${whiteLabel}): ${detail}. `) +
+          `Every photosite is (DN − black)${wbApplied ? ' × WB' : ''} ÷ the ${raw.ref.name} range ${fmtDnLevel(range)} DN, so 1.0 is where ${raw.ref.name} ${isMax ? 'peaks' : 'clips'}.`,
+      });
+    }
+  }
   const colors = ['#ffa94d', '#ffd43b', '#e599f7'];
   raw.whites
     .filter((c) => c.id !== raw.options.white && c.values[1] !== null && c.values[1]! > black && c.values[1] !== black + range)
     .forEach((c, i) => m.push({
       ev: Math.log2((c.values[1]! - black) / range),
-      label: c.label,
+      label: `${c.label}${g}`,
       color: colors[i % colors.length],
-      title: `${c.label}: ${c.values[1]} DN (G). ${c.source}`,
+      title: `${c.label}: ${c.values[1]} DN (G), not in use. ${c.source}`,
     }));
-  if (raw.pattern !== 'demosaiced by LibRaw') {
-    m.push({ ev: Math.log2(1 / range), label: '1 DN', color: '#74c0fc', title: 'One raw step above black: below this, values are quantized to single integers' });
+  if (raw.fileIntegers) {
+    m.push({ ev: Math.log2(1 / range), label: `1 DN${g}`, color: '#66d9e8', title: `One raw step above black${g ? ' on the green scale' : ''}: below this, values are quantized to single integers` });
   }
   const n = rawNoise(raw);
-  if (n) m.push({ ev: Math.log2(n.norm), label: 'read noise σ', color: '#b197fc', title: `Read noise ${n.sigma.toFixed(2)} DN from masked pixels: SNR 1 here, ${n.dr.toFixed(2)} stops below white` });
+  if (n?.measurable) {
+    m.push({
+      ev: Math.log2(n.norm),
+      label: `noise floor σ${g}`,
+      color: '#b197fc',
+      title:
+        `Noise floor: σ ${n.sigma.toFixed(2)} DN of the masked border (${raw.noise!.region}), ${n.dr!.toFixed(2)} stops below white. ` +
+        'It is what a photosite shows with no light: read noise, ADC quantization, row/column pattern noise and, on long exposures, dark current. ' +
+        'Not the SNR = 1 point: in the lit image, photon shot noise adds to it, so SNR is below 1 at this level.',
+    });
+  }
   return m;
 }
 
@@ -545,31 +778,113 @@ function renderInfo() {
     fileInfo.push(['Data window', `${x0},${y0} – ${x1},${y1}`]);
     if (x0 !== dx0 || y0 !== dy0 || x1 !== dx1 || y1 !== dy1) fileInfo.push(['Display window', `${dx0},${dy0} – ${dx1},${dy1}`]);
   }
-  fileInfo.push(['Y coefficients', `${img.lumaWeights.map((v) => v.toFixed(4)).join(', ')} — ${lumaSource(img)}`]);
+  if (img.dataKind) {
+    const kind = img.dataKind[0].toUpperCase() + img.dataKind.slice(1);
+    fileInfo.push(['Content', `${kind}, going by the channel names: data, not light. No luminance and no color conversion`]);
+  }
+  if (raw || (!img.dataKind && grayName(img) === 'Y' && !img.single)) {
+    fileInfo.push(['Y coefficients', `${img.lumaWeights.map((v) => v.toFixed(4)).join(', ')} — ${lumaSource(img)}`]);
+  }
   fileInfo.push(['Decode', `${img.timings.decodeMs.toFixed(0)} ms · histogram ${img.timings.histMs.toFixed(0)} ms`]);
   if (raw) fileInfo.push(['RAW timing', `LibRaw ${raw.timings.unpackMs ? `${raw.timings.unpackMs.toFixed(0)} ms` : 'cached'} · develop ${raw.timings.developMs.toFixed(0)} ms`]);
   rows.push('<h2>Image</h2>', dl(fileInfo));
   if (raw) rows.push(...rawInfo(raw));
-  if (part?.chromaticities) {
-    rows.push('<p class="note">Primaries are shown as raw RGB — no gamut conversion yet. Luminance uses the file\'s chromaticities.</p>');
+  if (part && !raw) {
+    const c = part.chromaticities;
+    const m = img.displayMatrix;
+    const disp: [string, string][] = [];
+    if (m) {
+      const xy = c ? `${c[6].toFixed(4)}, ${c[7].toFixed(4)}` : '';
+      disp.push([
+        'Display',
+        !c
+          ? ''
+          : isXyz(c)
+            ? 'CIE XYZ → linear Rec.709 (sRGB primaries, D65), no adaptation'
+            : isD65White(c)
+              ? "File RGB → XYZ from the file's chromaticities → linear Rec.709 (sRGB primaries); both whites are D65"
+              : `File RGB → XYZ from the file's chromaticities → Bradford adaptation from its white (${xy}) to D65 → linear Rec.709 (sRGB primaries)`,
+      ]);
+      disp.push(['Matrix', [0, 1, 2].map((i) => m.slice(i * 3, i * 3 + 3).map((v) => v.toFixed(4)).join(' ')).join('  |  ')]);
+    } else {
+      disp.push([
+        'Display',
+        img.dataKind
+          ? dataRgb(img)
+            ? "Data, shown as stored: R, G, B on screen are its three components. False color in the RGB view shows a mix of them weighted by the file's Y coefficients; pick a channel instead"
+            : 'Data, shown as gray: no primaries to convert'
+          : img.luminanceOnly
+          ? 'One channel, shown as gray: no primaries to convert'
+          : !c
+            ? 'No chromaticities: Rec.709 primaries assumed, as OpenEXR specifies'
+            : usableChromaticities(c)
+              ? 'File primaries are Rec.709 with a D65 white: shown as is'
+              : 'The chromaticities are unusable (degenerate primaries): Rec.709 assumed',
+      ]);
+    }
+    rows.push('<h2>Color</h2>', dl(disp));
+    if (!img.dataKind) {
+      rows.push(
+        `<p class="note">${m ? 'Only the RGB view is converted, and its over / under marks test the converted values. ' : ''}` +
+          "Values, histograms, single channels and the probe stay in the file's own RGB. " +
+          'The screen is treated as sRGB; colors outside Rec.709 are clipped per channel.</p>',
+      );
+    }
+    if (img.hasAlpha && !img.dataKind) {
+      const a = alphaStats(img);
+      const n = (x: number) => x.toLocaleString();
+      rows.push(
+        '<p class="note">RGB is premultiplied by alpha (the OpenEXR convention), so the RGB view shows the image over black, ' +
+          'and values, histograms and statistics are premultiplied too: where 0 &lt; A &lt; 1 they are the surface\'s color × A. ' +
+          `${n(a.partial)} pixels have 0 &lt; A &lt; 1; ${n(a.zero)} have A = 0` +
+          `${a.emissive ? `, ${n(a.emissive)} of them with RGB &gt; 0 (light with no coverage, such as a glow, added on top when composited)` : ''}` +
+          `${a.outside ? `; ${n(a.outside)} have A outside 0–1 (overshoot, e.g. from a sharpening pixel filter)` : ''}.</p>`,
+      );
+    }
   }
 
-  // Dynamic range of luminance. RAW values are ratios to the white level, not DN.
-  const L = img.histograms.L.stats;
-  const cum = hist.cumFor('L')!;
-  const range = (lo: number, hi: number) => (raw ? `${fmtValue(2 ** lo)} … ${fmtValue(2 ** hi)} × white (${(hi - lo).toFixed(2)} stops)` : fmtRange(lo, hi));
+  // The range of luminance in this image (a tonal range, not a dynamic range: that describes what
+  // a sensor or system can capture). RAW values are ratios to the green white level, not DN.
+  // Y, a single channel, or (three-channel data) R, G and B pooled.
+  const src = rangeSource(img)!;
+  const L = src.stats;
+  const cum = src.cum;
+  const q = src.name === 'value' ? 'value' : src.name;
+  const stops = (lo: number, hi: number) => `(${(hi - lo).toFixed(2)} stops)`;
+  const range = (lo: number, hi: number) =>
+    raw ? `${fmtValue(2 ** lo)} … ${fmtValue(2 ** hi)} × ${raw.ref.name} white ${stops(lo, hi)}` : SHOW_STOPS ? fmtRange(lo, hi) : `${fmtRange(lo, hi)} ${stops(lo, hi)}`;
   const drPairs: [string, string][] = [];
+  const allY = L.pos + L.zero + L.neg + L.nan + L.inf;
   if (L.pos) {
-    const lo = Math.log2(L.minPos), hi = Math.log2(L.maxPos);
-    drPairs.push(['Full', range(lo, hi)]);
+    // RAW: the smallest positive Y is set by noise and interpolation, so only the max is shown.
+    if (!raw) drPairs.push(['Min … max', range(Math.log2(L.minPos), Math.log2(L.maxPos))]);
+    else drPairs.push(['Max', `${fmtValue(L.maxPos)} × ${raw.ref.name} white`]);
     for (const [a, b] of [[0.001, 0.999], [0.01, 0.99]]) {
       const pa = percentileEv(cum, a), pb = percentileEv(cum, b);
       drPairs.push([`${a * 100}–${b * 100}%`, range(pa, pb)]);
     }
     const med = percentileEv(cum, 0.5);
-    drPairs.push(['Median', raw ? `${fmtValue(2 ** med)} × white` : fmtLevel(med)]);
+    drPairs.push(['Median', raw ? `${fmtValue(2 ** med)} × ${raw.ref.name} white` : fmtLevel(med)]);
   }
-  rows.push('<h2>Luminance (Y) dynamic range</h2>', drPairs.length ? dl(drPairs) : '<p class="note">No positive values.</p>');
+  const heading = src.name === 'Y' ? 'Luminance (Y) range' : src.name === 'value' ? 'Range of R, G and B, pooled' : `${escapeHtml(src.name)} range`;
+  rows.push(`<h2>${heading}${area ? ` in ${escapeHtml(area.label)}` : ''}</h2>`, drPairs.length ? dl(drPairs) : '<p class="note">No positive values.</p>');
+  if (drPairs.length) {
+    // Only finite Y > 0 has a log₂; say how much is left out when anything is.
+    const left = allY - L.pos;
+    const share = (L.pos / allY) * 100;
+    const kept = share.toFixed(2) === '100.00' ? `all but ${left.toLocaleString()}` : `the ${share.toFixed(2)}%`;
+    const notes = [
+      left
+        ? `Percentiles and median are of ${kept} of ${q === 'value' ? 'values' : 'pixels'} with finite ${escapeHtml(q)} &gt; 0, since ${escapeHtml(q)} ≤ 0 has no log₂.`
+        : '',
+      // Normals, motion vectors and the like are signed; the log views and axis can't place negatives.
+      img.dataKind && L.neg
+        ? `Signed data: ${((L.neg / allY) * 100).toFixed(2)}% of ${q === 'value' ? 'values' : 'pixels'} are negative. Log₂ views and the histogram place only positive values; negatives are marked.`
+        : '',
+      raw ? 'No minimum for RAW: the smallest positive Y is set by noise and interpolation.' : '',
+    ].filter(Boolean);
+    if (notes.length) rows.push(`<p class="note">${notes.join(' ')}</p>`);
+  }
   if (SHOW_STOPS && drPairs.length) rows.push('<p class="note">Stops are relative to 0.18 middle grey.</p>');
 
   if (raw) {
@@ -580,7 +895,7 @@ function renderInfo() {
     const row = (label: string, f: (d: RawImage['dnStats'][number]) => string, title = '') =>
       `<tr title="${escapeHtml(title)}"><td>${label}</td>${cols.map((c) => `<td>${f(c.d)}</td>`).join('')}</tr>`;
     rows.push(
-      `<h2>${raw.kind === 'cfa' ? 'Photosites' : 'Pixels'} (raw DN)</h2>`,
+      `<h2>${raw.kind === 'cfa' ? 'Photosites' : 'Pixels'} (${raw.fileIntegers ? 'raw DN' : 'LibRaw integers'}) in ${escapeHtml(area?.label ?? '')}</h2>`,
       `<table><tr><th></th>${cols.map((c) => `<th class="k${names[c.k]}">${names[c.k]}</th>`).join('')}</tr>` +
         row('max', (d) => String(d.max)) +
         row('at max', (d) => pct(d.atMax, d.count), 'Share of photosites with exactly the maximum DN') +
@@ -590,7 +905,7 @@ function renderInfo() {
         '</table>',
     );
   } else {
-    const keys: ChannelKey[] = img.luminanceOnly ? ['L'] : ['R', 'G', 'B', 'L'];
+    const keys: ChannelKey[] = img.luminanceOnly ? ['L'] : dataRgb(img) ? ['R', 'G', 'B'] : ['R', 'G', 'B', 'L'];
     const totals = Object.fromEntries(keys.map((k) => {
       const s = img.histograms[k].stats;
       return [k, s.pos + s.zero + s.neg + s.nan + s.inf];
@@ -604,7 +919,7 @@ function renderInfo() {
     const pct = (n: number) => (n ? (n / total < 0.0001 ? n.toString() : `${((n / total) * 100).toFixed(2)}%`) : '·');
     rows.push(
       '<h2>Channels</h2>',
-      `<table><tr><th></th>${keys.map((k) => `<th>${k === 'L' ? 'Y' : k}</th>`).join('')}</tr>` +
+      `<table><tr><th></th>${keys.map((k) => `<th>${k === 'L' ? escapeHtml(grayName(img)) : k}</th>`).join('')}</tr>` +
         `<tr><td>max</td>${stat((s) => fmtLinear(s.maxPos))}</tr>` +
         `<tr><td>min &gt; 0</td>${stat((s) => fmtLinear(s.minPos))}</tr>` +
         `<tr><td>min</td>${stat((s) => (s.neg ? fmtLinear(s.minNeg) : s.zero ? fmtLinear(0) : fmtLinear(s.minPos)))}</tr>` +
@@ -629,11 +944,16 @@ function renderInfo() {
 function lumaSource(img: DecodedImage) {
   const raw = img.raw;
   if (raw) {
-    if (raw.mode === '709') return 'Rec.709 Y';
+    // A camera's RGB is not an exact linear transform of the CIE color matching functions (the
+    // Luther condition), so any 3×3 route to Y is an estimate.
+    const est = 'An estimate: cameras don\'t meet the Luther condition, so no 3×3 matrix gives true luminance';
+    if (raw.mode === '709') return `Rec.709 Y of the rgb_cam result. ${est}`;
     const on = raw.mode === 'cam' ? 'camera RGB without white balance' : 'white-balanced camera RGB';
-    return `Rec.709 Y after WB and LibRaw rgb_cam, applied to ${on} (negative weights and a sum ≠ 1 are expected there)`;
+    return `Rec.709 Y after WB and LibRaw rgb_cam, folded into weights for ${on} (negative weights and a sum ≠ 1 are expected there). ${est}`;
   }
-  return img.parts[img.part]?.chromaticities ? 'Y row of RGB → XYZ from the file\'s chromaticities' : 'Rec.709 Y (the file has no chromaticities)';
+  const c = img.parts[img.part]?.chromaticities;
+  if (!c) return 'Rec.709 Y (the file has no chromaticities)';
+  return usableChromaticities(c) ? 'Y row of RGB → XYZ from the file\'s chromaticities' : 'Rec.709 Y (the file\'s chromaticities are unusable)';
 }
 
 /** The RAW sections of the info panel: sensor areas, levels with their sources, and processing. */
@@ -651,13 +971,22 @@ function rawInfo(raw: RawImage): string[] {
   out.push('<h2>RAW</h2>', dlHtml(meta.map(([k, v]) => [esc(k), esc(v)])));
 
   // Sensor areas.
-  out.push('<h2>Sensor area</h2>', `<table class="src"><tr><th></th><th>size</th><th>origin</th></tr>${raw.areas
+  out.push('<h2 id="raw-area-section">Sensor area</h2>', `<table class="src"><tr><th></th><th>size</th><th>origin</th></tr>${raw.areas
     .map((a) => `<tr class="${a.id === raw.options.crop ? 'used' : ''}" title="${esc(a.source)}"><td>${esc(a.label)}</td><td>${a.w} × ${a.h}</td><td>${a.x}, ${a.y}</td></tr>`)
     .join('')}</table>`);
   const flipNote = raw.attributes.some((a) => a.name === 'Orientation') ? ' Sizes are in sensor orientation, before rotation.' : '';
-  out.push(`<p class="note">Full readout ${raw.rawSize[0]} × ${raw.rawSize[1]}. Hover a row for its source.${flipNote}</p>`);
+  const area = raw.areas.find((a) => a.id === raw.options.crop);
+  // The full readout only adds photosites when it is larger than the visible area.
+  const visible = raw.areas.find((a) => a.id === 'libraw');
+  const hasBorder = raw.options.crop === 'full' && !!visible && (visible.w < raw.rawSize[0] || visible.h < raw.rawSize[1]);
+  const border = hasBorder ? ' It includes the border outside the image area (masked photosites), so those are in the histogram and photosite statistics too.' : '';
+  out.push(
+    `<p class="note">Full readout ${raw.rawSize[0]} × ${raw.rawSize[1]}. Hover a row for its source.${flipNote} ` +
+      `The area shown is also the area measured: the histogram, photosite statistics, Y range, Auto window and Data max all cover ${esc(area?.label ?? '')}.${border} ` +
+      `${raw.noise ? 'The masked-border noise and the masked black come from the masked border, whatever the area.' : ''}</p>`,
+  );
   const crop = opt('crop', raw.areas, raw.options.crop);
-  if (crop) out.push(`<label class="pick">Show ${crop}</label>`);
+  if (crop) out.push(`<label class="pick">Show and measure ${crop}</label>`);
 
   // Levels: every candidate, per CFA color, with the one in use highlighted.
   const order = raw.cellColor.includes(3) ? [0, 1, 3, 2] : [0, 1, 2];
@@ -676,21 +1005,43 @@ function rawInfo(raw: RawImage): string[] {
 
   // Processing.
   const proc: [string, string][] = [];
-  const steps = ['value = (DN − black) ÷ (white − black)'];
+  const steps = [`value = (DN − black) ÷ ${fmtDnLevel(raw.ref.range)} (${raw.ref.name} white − ${raw.ref.name} black, shared by all photosites)`];
   if (raw.mode !== 'cam') steps.push('× WB');
   if (raw.mode === '709') steps.push('demosaic, then × rgb_cam');
   proc.push(['Readout', steps.join(', ')]);
+  const clipText = raw.clip
+    .map((c, k) => (c ? `${'RGB'[k]} ${fmtValue(c.value)}` : ''))
+    .filter(Boolean)
+    .join(' · ');
+  const isMax = raw.options.white === 'data';
+  proc.push([
+    isMax ? 'Data max' : 'Clip points',
+    `${clipText}: each channel's ${isMax ? 'highest DN in the area' : 'white'} − black${raw.mode !== 'cam' ? ', × WB' : ''}, on the shared scale${raw.mode === '709' ? ' (camera channels, before rgb_cam)' : ''}${isMax ? '. Not where the sensor clips' : ''}`,
+  ]);
   const { range } = greenLevels(raw);
-  if (raw.pattern !== 'demosaiced by LibRaw') proc.push(['Quantization', `${Math.log2(range).toFixed(2)} stops from 1 DN to white (G)`]);
+  if (raw.fileIntegers) proc.push(['Quantization', `${Math.log2(range).toFixed(2)} stops from 1 DN to white (G)`]);
   const n = rawNoise(raw);
   if (raw.noise && n) {
-    proc.push(['Read noise', `σ ${n.sigma.toFixed(2)} DN (MAD of ${raw.noise.region}, ${raw.noise.pixels.toLocaleString()} px)`]);
-    proc.push(['Engineering DR', `${n.dr.toFixed(2)} stops (white − black) ÷ σ, G`]);
+    const nz = raw.noise;
+    const kept = `${nz.used.toLocaleString()} of ${nz.pixels.toLocaleString()} px kept`;
+    proc.push(['Masked noise', n.measurable
+      ? `σ ${n.sigma.toFixed(2)} DN: standard deviation of ${nz.region} after 5σ clipping (${kept}), each CFA position about its own mean, pooled. Read noise plus ADC quantization, pattern noise and dark current`
+      : `σ ${n.sigma.toFixed(2)} DN, below the 1 DN quantization step, so the true noise can't be told from these integers (${nz.region}, ${kept})`]);
+    const line = (v: number | null) => (v === null ? 'too few lines to tell' : v === 0 ? 'not detected' : `σ ${v.toFixed(2)} DN`);
+    proc.push(['Row / column noise', `${line(nz.rowSigma)} / ${line(nz.colSigma)}: spread of masked row and column means, less the part the pixel noise explains`]);
+    if (n.dr !== null) proc.push(['Engineering DR', `${n.dr.toFixed(2)} stops: log₂((white − black) ÷ masked σ), green levels`]);
   } else if (raw.kind === 'cfa') {
-    proc.push(['Read noise', 'no masked border in this file']);
+    proc.push(['Masked noise', 'no usable masked border in this file']);
   }
   proc.push(['White balance', `R ${raw.wb[0].toFixed(4)} · G 1 · B ${raw.wb[2].toFixed(4)} — ${raw.wbSource}, normalized to G`]);
-  proc.push(['rgb_cam', [0, 1, 2].map((i) => raw.rgbCam.slice(i * 3, i * 3 + 3).map((v) => v.toFixed(4)).join(' ')).join('  |  ') + ' — LibRaw: white-balanced camera RGB → linear sRGB/Rec.709 primaries, D65']);
+  proc.push([
+    'rgb_cam',
+    [0, 1, 2].map((i) => raw.rgbCam.slice(i * 3, i * 3 + 3).map((v) => v.toFixed(4)).join(' ')).join('  |  ') +
+      " — LibRaw's white-balanced camera RGB → linear Rec.709 (D65 white) matrix. One matrix for every illuminant: for most cameras " +
+      "Adobe's D65 ColorMatrix from LibRaw's table, for DNG a ColorMatrix from the file; no interpolation between calibration " +
+      'illuminants. White balance stands in for chromatic adaptation, as gains on camera RGB rather than in a cone space such as ' +
+      "Bradford's. So colors are closest to right for scenes lit near D65.",
+  ]);
   proc.push(['Demosaic', raw.kind === 'cfa' ? 'bilinear (mean of same-color neighbors)' : 'none']);
   out.push('<h2>Processing</h2>', dl2(proc));
   for (const note of raw.notes) out.push(`<p class="note">${esc(note)}</p>`);
@@ -725,13 +1076,16 @@ function bindSeg(id: string, get: () => string, set: (v: string) => void) {
 
 const syncMode = bindSeg('mode', () => params.mode, (v) => (params.mode = v as DisplayMode));
 const syncY = bindSeg('yscale', () => hist.yScale, (v) => (hist.yScale = v as YScale));
-const syncX = bindSeg('xscale', () => hist.xScale, (v) => hist.setXScale(v as XScale));
+const syncX = bindSeg('xscale', () => hist.xScale, (v) => hist.setXScale((xScaleChosen = v as XScale)));
 
 const histChannels = $('hist-channels');
 histChannels.addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest('button');
   const k = b?.dataset.v as ChannelKey | undefined;
   if (!k) return;
+  // When none of the chosen curves exist here (Y on three-channel data), start from what is shown.
+  const avail = hist.availableKeys();
+  if (![...hist.channels].some((c) => avail.includes(c))) hist.channels = new Set(hist.shownKeys());
   if (hist.channels.has(k) && hist.channels.size > 1) hist.channels.delete(k);
   else hist.channels.add(k);
   syncControls();
@@ -742,6 +1096,14 @@ const transferSel = $<HTMLSelectElement>('transfer');
 transferSel.innerHTML = TRANSFERS.map((t) => `<option value="${t.id}" title="${t.title}">${t.label}</option>`).join('');
 transferSel.addEventListener('change', () => {
   params.transfer = transferSel.value as Transfer;
+  syncControls();
+  requestRender();
+});
+const logOfSel = $<HTMLSelectElement>('log-of');
+logOfSel.innerHTML = LOG_OF.map((t) => `<option value="${t.id}" title="${escapeHtml(t.title)}">${t.label}</option>`).join('');
+logOfSel.addEventListener('change', () => {
+  params.logOf = logOfSel.value as LogOf;
+  syncControls();
   requestRender();
 });
 
@@ -759,9 +1121,10 @@ sensorSel.addEventListener('change', () => {
 const channelSel = $<HTMLSelectElement>('channel');
 channelSel.addEventListener('change', () => {
   params.channel = channelSel.value as ViewChannel;
+  syncControls();
   requestRender();
 });
-for (const id of ['bands', 'clip', 'isolate'] as const) {
+for (const id of ['bands', 'clip', 'isolate', 'blackPoint'] as const) {
   $<HTMLInputElement>(id).addEventListener('change', (e) => {
     params[id] = (e.target as HTMLInputElement).checked;
     syncControls();
@@ -807,19 +1170,103 @@ $('win-full').addEventListener('click', () => {
 $('hist-fit').addEventListener('click', () => hist.fitView());
 
 $('part').addEventListener('change', (e) => reload?.(parseInt((e.target as HTMLSelectElement).value, 10)));
-$('layer').addEventListener('change', (e) => reload?.(image?.part ?? 0, (e.target as HTMLSelectElement).value));
+$('layer').addEventListener('change', (e) => {
+  const v = (e.target as HTMLSelectElement).value;
+  if (image?.raw) rawModeChosen = v as RawModeId;
+  reload?.(image?.part ?? 0, v);
+});
+
+/**
+ * Whether a channel below 0 with Y >= 0 is marked out of gamut rather than negative: in the RGB
+ * view of an EXR or of RAW Rec.709 RGB. Camera RGB has no gamut, so there a channel below 0 is
+ * simply below black.
+ */
+const gamutMarks = () =>
+  !!image && params.channel === 'rgb' && !image.luminanceOnly && !image.dataKind && (!image.raw || image.raw.mode === '709') && !mosaicShown();
+
+const legend = $('legend');
+legend.innerHTML = (['under', 'over', 'nan', 'negative', 'gamut'] as const)
+  .map((k) => `<span data-k="${k}"><i style="background-color: rgb(${CLIP_COLORS[k].map((c) => Math.round(c * 255)).join(' ')})"></i><b></b></span>`)
+  .join('');
+/** What the "negative" mark means here: [legend label, explanation]. Also labels the histogram's count. */
+function negativeMeaning(): [string, string] {
+  const raw = image?.raw;
+  const ch = params.channel;
+  if (!raw) {
+    if (ch !== 'rgb' || image?.luminanceOnly) return ['negative', 'Below 0'];
+    if (image?.dataKind) return ['negative', 'A component below 0'];
+    return ['negative', 'Luminance Y below 0'];
+  }
+  if (mosaicShown()) return ['below black', 'A photosite below the black level: noise around black'];
+  const y = ch === 'l' || (ch === 'rgb' && raw.mode === '709');
+  if (raw.mode === '709') {
+    return y
+      ? ['negative', 'Estimated Y below 0: darker than the black level, from noise']
+      : ['negative', 'A Rec.709 channel below 0: a color outside Rec.709, or noise near black'];
+  }
+  if (ch === 'l') return ['below black', 'Estimated Y below 0: darker than the black level, from noise'];
+  return ['below black', `${ch === 'rgb' ? 'A channel below' : 'Below'} the black level: noise around black`];
+}
+
+let legendKey = '';
+function syncLegend() {
+  legend.classList.toggle('off', !params.clip);
+  legend.classList.toggle('striped', params.mode === 'false');
+  // Under / over follow Y in false color and in log of Y, else each channel in the RGB view.
+  const data = !!image && dataRgb(image);
+  const byY =
+    params.channel === 'rgb' && (params.mode === 'false' || (params.mode === 'log' && params.logOf === 'luminance' && !data)) && !mosaicShown();
+  const perChannel = params.channel === 'rgb' && !byY && !image?.luminanceOnly && !mosaicShown();
+  const gamut = gamutMarks() && params.mode !== 'false';
+  const neg = negativeMeaning();
+  const negLabel = neg[0] === 'negative' ? 'neg' : neg[0];
+  if (hist.negLabel !== negLabel) {
+    hist.negLabel = negLabel;
+    hist.redraw();
+  }
+  const key = [byY, perChannel, gamut, data, ...neg].join('|');
+  if (key === legendKey) return;
+  legendKey = key;
+  const what = byY ? (data ? "The components' mix (by the Y coefficients)" : 'Y') : perChannel ? '' : mosaicShown() ? 'The photosite' : '';
+  const text: Record<string, [string, string]> = {
+    under: ['under', perChannel ? 'Every channel below the window low' : `${what || 'Value'} below the window low`],
+    over: ['over', perChannel ? 'Any channel above the window high, as shown on screen' : `${what || 'Value'} above the window high`],
+    nan: ['NaN/Inf', 'Not a number, or infinite'],
+    negative: neg,
+    gamut: [
+      'out of gamut',
+      image?.raw
+        ? 'A Rec.709 channel below 0 while Y ≥ 0: a color outside Rec.709, or noise near black. Clipped to 0 on screen'
+        : 'A channel below 0 on screen while Y ≥ 0: a color outside Rec.709, the screen\'s primaries. Clipped to 0 on screen',
+    ],
+  };
+  legend.querySelectorAll<HTMLElement>('span').forEach((s) => {
+    const [label, title] = text[s.dataset.k!];
+    s.querySelector('b')!.textContent = label;
+    s.title = title;
+    if (s.dataset.k === 'gamut') s.hidden = !gamut;
+  });
+}
 
 function syncControls() {
   syncMode();
   syncY();
   syncX();
+  const shown = hist.shownKeys();
   histChannels.querySelectorAll('button').forEach((b) =>
-    b.setAttribute('aria-pressed', String(hist.channels.has(b.dataset.v as ChannelKey))),
+    b.setAttribute('aria-pressed', String(shown.includes(b.dataset.v as ChannelKey))),
   );
   colormapSel.hidden = params.mode !== 'false';
   colormapSel.value = params.colormap;
   transferSel.hidden = params.mode !== 'linear';
   transferSel.value = params.transfer;
+  transferSel.title = `Display encoding for Linear mode: ${TRANSFERS.find((t) => t.id === params.transfer)?.title}`;
+  $('blackPoint').parentElement!.hidden = params.mode !== 'linear';
+  $<HTMLInputElement>('blackPoint').checked = params.blackPoint;
+  // Log of Y only differs from log of each channel in the RGB view.
+  logOfSel.hidden = params.mode !== 'log' || params.channel !== 'rgb' || (!!image && dataRgb(image));
+  logOfSel.value = params.logOf;
+  logOfSel.title = `Log₂ of what: ${LOG_OF.find((t) => t.id === params.logOf)?.title}`;
   $('bands').parentElement!.hidden = params.mode !== 'false';
   $<HTMLInputElement>('bands').checked = params.bands;
   $<HTMLInputElement>('clip').checked = params.clip;
@@ -828,7 +1275,7 @@ function syncControls() {
   sensorSel.value = sensorView;
   if (document.activeElement !== winLo) winLo.value = levelToInput(params.lo);
   if (document.activeElement !== winHi) winHi.value = levelToInput(params.hi);
-  document.querySelector('.legend')!.classList.toggle('off', !params.clip);
+  syncLegend();
 }
 
 const toggleInfo = () => {

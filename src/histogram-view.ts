@@ -1,7 +1,7 @@
 import { colormapLut } from './colormaps';
-import { CLIP_COLORS, clampWindow, evToDisplayT, MIN_WINDOW, type DisplayParams } from './display';
+import { CLIP_COLORS, clampWindow, evToDisplay, MIN_WINDOW, type DisplayParams } from './display';
 import { BINS_PER_STOP, cumAt, cumulative, EV_END, EV_ORIGIN, evToBin, exactBelow, percentileEv } from './histogram';
-import { fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, gridOrigin, rawReadout, SHOW_STOPS } from './format';
+import { escapeHtml, fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, gridOrigin, rawReadout, rawRefName, SHOW_STOPS } from './format';
 import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage } from './types';
 
 export type YScale = 'linear' | 'sqrt' | 'log';
@@ -74,6 +74,23 @@ export class HistogramView {
   yScale: YScale = 'sqrt';
   xScale: XScale = 'log';
   channels = new Set<ChannelKey>(['L']);
+  /** Label for the count of values below 0 ("below black" for camera RGB). */
+  negLabel = 'neg';
+  /** Name of the L curve: Y, or a single channel's own name ("Z"). */
+  lName = 'Y';
+  /** Data layers with three channels have no luminance: the L curve is left out. */
+  lHidden = false;
+
+  /** The curves this image has. */
+  availableKeys(): ChannelKey[] {
+    return (['L', 'R', 'G', 'B'] as ChannelKey[]).filter((k) => !(k === 'L' && this.lHidden));
+  }
+  /** The curves to draw: the chosen ones the image has, or all it has when none of those. */
+  shownKeys(): ChannelKey[] {
+    const have = this.availableKeys();
+    const keys = have.filter((k) => this.channels.has(k));
+    return keys.length ? keys : have;
+  }
   display!: DisplayParams;
 
   private probe: Partial<Record<ChannelKey, number>> | null = null;
@@ -93,12 +110,16 @@ export class HistogramView {
     new ResizeObserver(() => this.redraw()).observe(overview);
   }
 
-  setImage(img: DecodedImage) {
+  /**
+   * `l` replaces the image's L histogram, which the focus, the overview strip and the special
+   * counts follow: for data with three channels, the R, G and B values pooled.
+   */
+  setImage(img: DecodedImage, l?: ChannelHistogram) {
     this.tooltip.hidden = true; // its readout belonged to the previous image
     this.total = img.width * img.height;
     let lo = Infinity, hi = -Infinity;
     for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
-      const h = img.histograms[k];
+      const h = k === 'L' && l ? l : img.histograms[k];
       this.cum[k] = cumulative(h.bins);
       this.exact[k] = h.exact;
       this.stats[k] = h.stats;
@@ -592,7 +613,7 @@ export class HistogramView {
 
     // Histogram curves: compute densities per device pixel column.
     const cols = Math.max(1, Math.round(w * dpr));
-    const keys = (['L', 'R', 'G', 'B'] as ChannelKey[]).filter((k) => this.channels.has(k));
+    const keys = this.shownKeys();
     const dens: Record<string, Float64Array> = {};
     let max = 0;
     for (const k of keys) {
@@ -702,11 +723,14 @@ export class HistogramView {
     g.fillStyle = 'rgba(200,200,200,0.7)';
     const peakPct = (max / this.total) * 100; // per stop on the log axis
     const peak = `peak ${peakPct < 0.01 ? peakPct.toExponential(1) : peakPct.toPrecision(3)}% / stop · `;
-    g.fillText(`${SHOW_STOPS ? peak : ''}${this.yScale}`, 6, plotTop + 4);
+    // RAW: say what the x labels are, since there are two rows of them (or a scale that isn't DN).
+    const gn = rawRefName();
+    const xUnit = rawReadout() ? ` · x: ${gn} DN, × ${gn} white` : gn ? ` · x: × ${gn} white` : '';
+    g.fillText(`${SHOW_STOPS ? peak : ''}${this.yScale}${xUnit}`, 6, plotTop + 4);
     const s = this.stats.L!;
     const specials: [string, number, readonly number[]][] = [
       [rawReadout() ? 'at black' : 'zero', s.zero, CLIP_COLORS.under],
-      [rawReadout() ? 'below black' : 'neg', s.neg, CLIP_COLORS.negative],
+      [this.negLabel, s.neg, CLIP_COLORS.negative],
       ['NaN', s.nan, CLIP_COLORS.nan],
       ['Inf', s.inf, CLIP_COLORS.nan],
     ];
@@ -727,12 +751,12 @@ export class HistogramView {
     const img = g.createImageData(Math.max(1, Math.round(w)), 1);
     for (let x = 0; x < img.width; x++) {
       const ev = this.evOfU(this.uAt(x + 0.5));
-      const t = evToDisplayT(ev, p);
+      const { pos, level } = evToDisplay(ev, p);
       let rgb: readonly number[];
-      if (t < 0) rgb = p.clip ? CLIP_COLORS.under.map((c) => c * 0.6) : [0, 0, 0];
-      else if (t > 1) rgb = p.clip ? CLIP_COLORS.over.map((c) => c * 0.6) : [1, 1, 1];
+      if (pos < 0 && p.clip) rgb = CLIP_COLORS.under.map((c) => c * 0.6);
+      else if (pos > 1 && p.clip) rgb = CLIP_COLORS.over.map((c) => c * 0.6);
       else {
-        const i = Math.round(t * 255) * 4;
+        const i = Math.round(level * 255) * 4;
         rgb = [lut[i] / 255, lut[i + 1] / 255, lut[i + 2] / 255];
       }
       img.data[x * 4] = rgb[0] * 255;
@@ -811,12 +835,12 @@ export class HistogramView {
     else if (raw) {
       // Position on the axis: the value, and the green DN codes this pixel column spans.
       const d0 = Math.ceil(raw.black + a * raw.range - 1e-9), d1 = Math.ceil(raw.black + b * raw.range - 1e-9) - 1;
-      const span = d1 < d0 ? 'between G codes' : d1 === d0 ? `G DN ${d0}` : `G DN ${d0}–${d1}`;
-      head = `<b>${fmtValue(v)}</b> × white · ${span}`;
-    } else head = `<b>${fmtValue(v)}</b>`;
+      const gn = rawRefName();
+      const span = d1 < d0 ? `between ${gn} codes` : d1 === d0 ? `${gn} DN ${d0}` : `${gn} DN ${d0}–${d1}`;
+      head = `<b>${fmtValue(v)}</b> × ${gn} white · ${span}`;
+    } else head = `<b>${fmtValue(v)}</b>${rawRefName() ? ` × ${rawRefName()} white` : ''}`;
     const lines = [head];
-    for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
-      if (!this.channels.has(k)) continue;
+    for (const k of this.shownKeys()) {
       const st = this.stats[k]!;
       const total = this.totals[k]!;
       const perStop = (this.density(k, u - halfU, u + halfU) / total) * 100;
@@ -831,7 +855,7 @@ export class HistogramView {
       }
       // Binned data can't place its negatives, so left of zero it only knows the share at or below 0.
       const where = !this.exact[k] && a <= 0 ? `${(((st.neg + (a === 0 ? 0 : st.zero)) / total) * 100).toFixed(2)}% ≤ 0 (negatives not placed)` : `${below.toFixed(below > 99.99 && below < 100 ? 4 : 2)}% below`;
-      lines.push(`<span class="k k${k}">${k === 'L' ? 'Y' : k}</span> ${density}${where}${here}`);
+      lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${density}${where}${here}`);
     }
     const near = this.markers.filter((m) => Math.abs(this.xAt(this.uOfEv(m.ev)) - x) <= 4);
     for (const m of near) lines.push(`<span style="color:${m.color}">${m.title ?? m.label}</span>`);

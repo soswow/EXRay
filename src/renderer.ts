@@ -21,11 +21,14 @@ uniform float u_scale;     // device px per image px
 uniform float u_canvasH;
 uniform float u_lo, u_hi;  // window, log2 of value
 uniform int u_mode;        // 0 log, 1 linear, 2 false color
-uniform int u_transfer;    // linear mode encoding: 0 sRGB, 1 BT.1886 (1/2.4), 2 1/2.2, 3 none
+uniform int u_transfer;    // linear mode encoding: 0 sRGB, 1 x^(1/2.4), 2 x^(1/2.2), 3 none
+uniform bool u_blackPoint; // linear mode: window low is black; else exposure only (v / 2^hi)
+uniform bool u_logY;       // log mode, RGB view: log2 of Y sets brightness, R:G:B kept
 uniform int u_channel;     // 0 rgb, 1 r, 2 g, 3 b, 4 luminance, 5 alpha
 uniform bool u_clip, u_isolate, u_bands;
 uniform vec2 u_hover;      // log2 range highlighted from the histogram; x > y means off
 uniform vec3 u_weights;
+uniform mat3 u_toDisplay;  // RGB as stored → linear Rec.709 for the screen (identity when it already is)
 
 // Mosaic view of RAW sensor data: one value per photosite, shown in its own color.
 uniform bool u_mosaic;
@@ -33,7 +36,10 @@ uniform highp usampler2D u_cfa; // R16UI raw integers, rows top-down
 uniform sampler2D u_cell;       // RGBA32F per CFA cell: color index, black level, scale
 uniform ivec2 u_period;
 
-uniform vec3 c_under, c_over, c_nan, c_neg, c_hover;
+uniform vec3 c_under, c_over, c_nan, c_neg, c_gamut, c_hover;
+// RGB view: a channel below 0 while Y >= 0 is a color outside the primaries (out of gamut), and
+// only Y < 0 counts as negative. Off (camera RGB): any channel below 0 is below black.
+uniform bool u_gamut;
 
 uniform float u_gridOrigin; // log2 where bands start (see format.ts)
 
@@ -47,6 +53,7 @@ float srgb(float x) {
 }
 
 // Position of a value in the window; < 0 under, > 1 over. Non-positive values are "under".
+// Drives the under / over marks in every mode.
 float windowT(float v) {
   if (u_mode == 1) {
     float a = exp2(u_lo), b = exp2(u_hi);
@@ -66,7 +73,16 @@ float encode(float x) {
   return x;
 }
 
-float toDisplay(float t) { return u_mode == 1 ? encode(t) : clamp(t, 0.0, 1.0); }
+// Display code value for a value at window position t. Linear mode shows an exposure (v / 2^hi)
+// unless the black point is on; log and false color show t itself.
+float toDisplay(float v, float t) {
+  if (u_mode != 1) return clamp(t, 0.0, 1.0);
+  return encode(u_blackPoint ? t : v / exp2(u_hi));
+}
+
+float srgbDecode(float x) {
+  return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+}
 
 void main() {
   vec2 frag = vec2(gl_FragCoord.x, u_canvasH - gl_FragCoord.y);
@@ -116,7 +132,15 @@ void main() {
   else v = dot(px.rgb, u_weights);
 
   bool special = u_channel == 0 ? (isSpecial(px.r) || isSpecial(px.g) || isSpecial(px.b)) : isSpecial(v);
-  bool negative = u_channel == 0 ? (px.r < 0.0 || px.g < 0.0 || px.b < 0.0) : v < 0.0;
+  // What the screen gets in the RGB view: linear Rec.709, or the file's RGB when that already is.
+  vec3 disp = u_toDisplay * px.rgb;
+  bool negative, gamut = false;
+  if (u_channel != 0) negative = v < 0.0;
+  else if (u_gamut) {
+    negative = v < 0.0;
+    // False color shows Y only, so the gamut has no say there.
+    gamut = !negative && u_mode != 2 && any(lessThan(disp, vec3(0.0)));
+  } else negative = px.r < 0.0 || px.g < 0.0 || px.b < 0.0;
 
   vec3 color;
   bool over, under;
@@ -125,21 +149,42 @@ void main() {
     under = t < 0.0;
     over = t > 1.0;
     color = u_mode == 2 ? texture(u_lut, vec2((clamp(t, 0.0, 1.0) * 255.0 + 0.5) / 256.0, 0.5)).rgb
-                        : vec3(toDisplay(t));
+                        : vec3(toDisplay(v, t));
+  } else if (u_mode == 0 && u_logY && site < 0) {
+    // log2 of Y gives the code value a neutral of that Y would get. The screen RGB keeps its
+    // linear-light ratios and is scaled so its own Rec.709 luminance matches, then sRGB encoding.
+    // (Scaling by the screen RGB's Y, not v, keeps that true for camera RGB too.) Mosaic photosites
+    // have no Y: main.ts shows the demosaiced image in this mode.
+    vec3 rgb = disp;
+    float t = windowT(v);
+    float yd = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 lin = v > 0.0 && yd > 0.0 ? rgb * (srgbDecode(clamp(t, 0.0, 1.0)) / yd) : vec3(0.0);
+    under = t < 0.0;
+    // Only the window decides over; colors too saturated for the screen at this brightness clip unmarked.
+    over = t > 1.0;
+    color = vec3(srgb(lin.r), srgb(lin.g), srgb(lin.b));
   } else {
-    vec3 t = vec3(windowT(px.r), windowT(px.g), windowT(px.b));
+    // Only the RGB view is converted; values, single channels and Y stay in the file's RGB.
+    vec3 rgb = disp;
+    vec3 t = vec3(windowT(rgb.r), windowT(rgb.g), windowT(rgb.b));
     under = all(lessThan(t, vec3(0.0)));
     over = any(greaterThan(t, vec3(1.0)));
-    color = vec3(toDisplay(t.r), toDisplay(t.g), toDisplay(t.b));
+    color = vec3(toDisplay(rgb.r, t.r), toDisplay(rgb.g, t.g), toDisplay(rgb.b, t.b));
   }
 
-  if (u_clip) {
-    if (special) color = c_nan;
-    else if (negative) color = c_neg;
-    else if (over) color = c_over;
-    else if (under) color = c_under;
-  } else if (special) {
-    color = c_nan;
+  vec3 mark = vec3(-1.0);
+  if (special) mark = c_nan;  // shown even with Clipping off
+  else if (u_clip) {
+    if (negative) mark = c_neg;
+    else if (over) mark = c_over;
+    else if (under) mark = c_under;
+    else if (gamut) mark = c_gamut;
+  }
+  if (mark.r >= 0.0) {
+    // Striped in false color, so no colormap color passes for a mark: a dark 2 px line every
+    // 8 device px. Mostly the mark's own color, so lone marked pixels at low zoom usually show it.
+    if (u_mode == 2 && mod(floor((gl_FragCoord.x + gl_FragCoord.y) / 2.0), 4.0) < 1.0) mark *= 0.2;
+    color = mark;
   }
 
   if (u_isolate && (over || under || special || negative)) {
@@ -240,7 +285,15 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lut);
   }
 
-  render(view: ViewTransform, p: DisplayParams, hover: [number, number] | null, weights: [number, number, number], mosaic = false) {
+  render(
+    view: ViewTransform,
+    p: DisplayParams,
+    hover: [number, number] | null,
+    weights: [number, number, number],
+    mosaic = false,
+    toDisplay: number[] | null = null,
+    gamutMarks = false,
+  ) {
     const gl = this.gl;
     const { width, height } = this.canvas;
     gl.viewport(0, 0, width, height);
@@ -269,6 +322,8 @@ export class Renderer {
     gl.uniform1f(this.u('u_hi'), Math.max(p.hi, p.lo + 1e-4));
     gl.uniform1i(this.u('u_mode'), MODE[p.mode]);
     gl.uniform1i(this.u('u_transfer'), TRANSFER[p.transfer]);
+    gl.uniform1i(this.u('u_blackPoint'), p.blackPoint ? 1 : 0);
+    gl.uniform1i(this.u('u_logY'), p.logOf === 'luminance' ? 1 : 0);
     gl.uniform1i(this.u('u_channel'), CHANNEL[p.channel]);
     gl.uniform1i(this.u('u_clip'), p.clip ? 1 : 0);
     gl.uniform1i(this.u('u_isolate'), p.isolate ? 1 : 0);
@@ -276,10 +331,15 @@ export class Renderer {
     gl.uniform1f(this.u('u_gridOrigin'), gridOrigin());
     gl.uniform2f(this.u('u_hover'), hover ? hover[0] : 1, hover ? hover[1] : 0);
     gl.uniform3f(this.u('u_weights'), weights[0], weights[1], weights[2]);
+    // GLSL matrices are column-major; toDisplay is row-major.
+    const m = toDisplay ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    gl.uniformMatrix3fv(this.u('u_toDisplay'), false, [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
     gl.uniform3fv(this.u('c_under'), CLIP_COLORS.under);
     gl.uniform3fv(this.u('c_over'), CLIP_COLORS.over);
     gl.uniform3fv(this.u('c_nan'), CLIP_COLORS.nan);
     gl.uniform3fv(this.u('c_neg'), CLIP_COLORS.negative);
+    gl.uniform3fv(this.u('c_gamut'), CLIP_COLORS.gamut);
+    gl.uniform1i(this.u('u_gamut'), gamutMarks ? 1 : 0);
     gl.uniform3fv(this.u('c_hover'), CLIP_COLORS.hover);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);

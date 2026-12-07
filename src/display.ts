@@ -6,25 +6,51 @@ import { gridFloor } from './format';
  * (see SHOW_STOPS in format.ts for how the UI presents it).
  *  - log:    t = (log2(v) - lo) / (hi - lo), sent to the display as is: every stop in the window
  *            gets the same width. A plain log2, not a camera log curve (LogC, S-Log, ...).
- *  - linear: t = (v - 2^lo) / (2^hi - 2^lo), then encoded with `transfer`. Like an exposure + black point.
+ *            For RGB, `logOf` picks log2 of each channel, or of luminance Y with R:G:B kept.
+ *  - linear: v / 2^hi (an exposure), then encoded with `transfer`. With `blackPoint`,
+ *            (v - 2^lo) / (2^hi - 2^lo) instead: the window low becomes black.
  *  - false:  log t of the selected channel (luminance for RGB) through a colormap.
- * The canvas is treated as an sRGB display; there is no color management beyond that.
+ * Log maps the window low to black and false color to the colormap's first color; linear mode
+ * without the black point only uses it to mark values as under.
+ * The canvas is treated as an sRGB display. There is no tone curve or view transform: values
+ * above the window clip, each channel on its own.
  */
 export type DisplayMode = 'log' | 'linear' | 'false';
 
 /**
- * Encoding for linear mode, i.e. the inverse of the display's EOTF.
+ * Encoding for linear mode. The browser always decodes the canvas as sRGB, so only `srgb` shows
+ * linear light as linear light; the others show how values encoded another way would look on an
+ * sRGB screen.
  *  - srgb:   IEC 61966-2-1 piecewise curve
- *  - bt1886: 1 / 2.4 power (inverse of the BT.1886 EOTF with zero black)
- *  - g22:    1 / 2.2 power
- *  - none:   linear values written straight to the display
+ *  - bt1886: x^(1/2.4), the inverse of the BT.1886 EOTF with zero black (L_B = 0)
+ *  - g22:    x^(1/2.2)
+ *  - none:   linear values written as code values
  */
 export type Transfer = 'srgb' | 'bt1886' | 'g22' | 'none';
 export const TRANSFERS: { id: Transfer; label: string; title: string }[] = [
-  { id: 'srgb', label: 'sRGB', title: 'IEC 61966-2-1 piecewise sRGB encoding' },
-  { id: 'bt1886', label: 'BT.1886 (γ 2.4)', title: 'Inverse of the BT.1886 display EOTF: a 1/2.4 power' },
-  { id: 'g22', label: 'γ 2.2', title: 'A pure 1/2.2 power' },
-  { id: 'none', label: 'None (linear)', title: 'Linear values written to the display unencoded' },
+  { id: 'srgb', label: 'sRGB', title: 'IEC 61966-2-1 sRGB encoding: the right one for this canvas, which the browser shows as sRGB' },
+  {
+    id: 'bt1886',
+    label: 'x^(1/2.4)',
+    title: 'Inverse of a 2.4 power, the BT.1886 EOTF with zero black. The canvas is still shown as sRGB, so mid-tones come out lighter than with sRGB encoding: this is not a BT.1886 display',
+  },
+  { id: 'g22', label: 'x^(1/2.2)', title: 'Inverse of a pure 2.2 power. Shown as sRGB, it matches sRGB encoding except near black' },
+  { id: 'none', label: 'None', title: 'Linear values written as code values with no encoding. Shown as sRGB, mid-tones look far too dark: for comparing encodings, not for judging the image' },
+];
+
+/** What log mode takes the log2 of in the RGB view. */
+export type LogOf = 'channel' | 'luminance';
+export const LOG_OF: { id: LogOf; label: string; title: string }[] = [
+  {
+    id: 'channel',
+    label: 'Each channel',
+    title: 'log2 of R, G and B separately: equal stops in every channel, but colors lose saturation and shift hue, like log footage without a LUT',
+  },
+  {
+    id: 'luminance',
+    label: 'Y, keep hue',
+    title: "log2 of luminance Y sets the brightness on screen; R:G:B keep their linear-light ratios, then sRGB encoding. Colors too saturated for the screen at that brightness clip per channel, unmarked. RAW: shown demosaiced",
+  },
 ];
 export type ViewChannel = 'rgb' | 'r' | 'g' | 'b' | 'l' | 'a';
 
@@ -36,6 +62,10 @@ export interface DisplayParams {
   colormap: ColormapId;
   /** Encoding applied in linear mode. */
   transfer: Transfer;
+  /** Linear mode: the window low is black (subtracted from every channel). Off: exposure only. */
+  blackPoint: boolean;
+  /** Log mode, RGB view: log2 of each channel, or of luminance with R:G:B kept. */
+  logOf: LogOf;
   /** Quantize false color into one band per power of two, aligned to the grid origin (format.ts). */
   bands: boolean;
   /** Mark out-of-window and special values with solid colors. */
@@ -44,11 +74,16 @@ export interface DisplayParams {
   isolate: boolean;
 }
 
+/**
+ * Mark colors. In false color they are drawn striped with black, so no colormap color (Turbo's
+ * dark blue and red ends, say) can pass for a mark.
+ */
 export const CLIP_COLORS = {
   under: [0.1, 0.25, 1.0],
   over: [1.0, 0.1, 0.1],
   nan: [1.0, 0.0, 1.0],
   negative: [0.0, 0.75, 0.7],
+  gamut: [1.0, 0.55, 0.0],
   hover: [1.0, 0.95, 0.0],
 } as const;
 
@@ -85,13 +120,18 @@ export function encode(x: number, t: Transfer): number {
   }
 }
 
-/** Display intensity (0..1, may fall outside) for a value with the given log2. */
-export function evToDisplayT(ev: number, p: DisplayParams): number {
+/**
+ * For a neutral value with the given log2: its position in the window (`pos` < 0 under, > 1 over)
+ * and the display code value it gets (`level`, 0..1).
+ */
+export function evToDisplay(ev: number, p: DisplayParams): { pos: number; level: number } {
+  const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
   if (p.mode === 'linear') {
-    const a = 2 ** p.lo, b = 2 ** p.hi;
-    const t = (2 ** ev - a) / (b - a);
-    return t < 0 || t > 1 ? t : encode(t, p.transfer);
+    const a = 2 ** p.lo, b = 2 ** p.hi, v = 2 ** ev;
+    const pos = (v - a) / (b - a);
+    return { pos, level: encode(clamp01(p.blackPoint ? pos : v / b), p.transfer) };
   }
   const e = p.mode === 'false' && p.bands ? gridFloor(ev) + 0.5 : ev;
-  return (e - p.lo) / (p.hi - p.lo);
+  const pos = (e - p.lo) / (p.hi - p.lo);
+  return { pos, level: clamp01(pos) };
 }

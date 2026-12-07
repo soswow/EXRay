@@ -267,7 +267,7 @@ export function listLayers(channels: ExrChannel[]): ExrLayer[] {
       const map: Record<string, string> = { [p + 'R']: 'R', [p + 'G']: 'G', [p + 'B']: 'B' };
       if (names.has(p + 'A')) map[p + 'A'] = 'A';
       const kind = map[p + 'A'] ? 'RGBA' : 'RGB';
-      layers.push({ id: `rgb:${p}`, label: label ? `${label} (${kind})` : kind, map });
+      layers.push({ id: `rgb:${p}`, label: label ? `${label} (${kind})` : kind, map, data: label ? kindOfParts(label.split('.')) : undefined });
       Object.keys(map).forEach((n) => used.add(n));
     } else if (['Y', 'RY', 'BY'].every((s) => names.has(p + s))) {
       const map: Record<string, string> = { [p + 'Y']: 'Y', [p + 'RY']: 'RY', [p + 'BY']: 'BY' };
@@ -278,11 +278,53 @@ export function listLayers(channels: ExrChannel[]): ExrLayer[] {
   }
   for (const c of channels) {
     if (used.has(c.name)) continue;
-    layers.push({ id: `ch:${c.name}`, label: c.name, map: { [c.name]: 'Y' }, single: true });
+    layers.push({ id: `ch:${c.name}`, label: c.name, map: { [c.name]: 'Y' }, single: true, data: singleKind(c.name, names) });
   }
   // Prefer the un-prefixed RGB layer as the default.
   layers.sort((a, b) => rank(a) - rank(b));
   return layers;
+}
+
+/**
+ * Names that mark data rather than light, matched against each word of a channel name's parts
+ * after dropping a "VRay" prefix and "world" / "camera" affixes (VRayZDepth, Pworld, Nworld).
+ */
+const DATA_KINDS: [RegExp, string][] = [
+  [/^(z|zback|depth|zdepth|pz|distance)$/, 'depth'],
+  [/^(n|nn|ng|ns|(bump)?normals?)$/, 'normals'],
+  [/^(p|pref|position|wp)$/, 'positions'],
+  [/^(motion(vectors?)?|mv|vel|velocity|vector|forward|backward)$/, 'motion vectors'],
+  [/^disparity/, 'disparity'],
+  [/^(uvs?|st)$/, 'texture coordinates'],
+  [/^(id|objectid|materialid|renderid|indexob|indexma)$|^crypto/, 'IDs'],
+  [/^a$/, 'alpha coverage'],
+  [/^(mask|matte)$/, 'mask'],
+];
+function kindOfWord(word: string): string | undefined {
+  const w = word.toLowerCase().replace(/^vray/, '').replace(/^(world|camera)|(world|camera)$/g, '');
+  for (const [re, kind] of DATA_KINDS) if (re.test(w)) return kind;
+  return undefined;
+}
+/** The data kind of the first part (and then word) that names one: "Denoising Normal" → normals. */
+function kindOfParts(parts: string[]): string | undefined {
+  for (const p of parts) {
+    const k = kindOfWord(p) ?? p.split(/[\s_-]+/).map(kindOfWord).find(Boolean);
+    if (k) return k;
+  }
+  return undefined;
+}
+/**
+ * A single channel's data kind: from its prefix first ("Denoising Normal.Z" is a normal, not a
+ * depth), then its own last part ("Z", "depth", "A"). A bare Z next to X and Y is a coordinate.
+ */
+function singleKind(name: string, names: Set<string>): string | undefined {
+  const parts = name.split('.');
+  const last = parts.pop()!;
+  const fromPrefix = kindOfParts(parts);
+  if (fromPrefix) return fromPrefix;
+  const prefix = parts.length ? parts.join('.') + '.' : '';
+  if (last.toLowerCase() === 'z' && names.has(prefix + 'X') && names.has(prefix + 'Y')) return undefined;
+  return kindOfParts([last]);
 }
 
 const rank = (l: ExrLayer) => (l.id === 'rgb:' ? 0 : l.id === 'yc:' ? 1 : l.single ? 3 : 2);
@@ -353,13 +395,15 @@ export function remapLayer(buffer: ArrayBuffer, layout: ExrFileLayout, partIndex
 /** Rec.709 / sRGB primaries with D65 white, the OpenEXR default. */
 export const REC709_CHROMATICITIES = [0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329];
 
+/** CIE XYZ files use degenerate "primaries" (1,0), (0,1), (0,0): R, G, B already are X, Y, Z. */
+export const isXyz = (c: number[]) => c[0] === 1 && c[1] === 0 && c[2] === 0 && c[3] === 1 && c[4] === 0 && c[5] === 0;
+
 /**
- * Luminance weights (the Y row of the RGB→XYZ matrix) for the given chromaticities.
+ * RGB → XYZ (rows X, Y, Z) for the given chromaticities, scaled so RGB (1, 1, 1) is the white
+ * point with Y = 1. Null when the primaries are degenerate.
  */
-export function lumaWeights(chroma: number[] = REC709_CHROMATICITIES): [number, number, number] {
+function rgbToXyz(chroma: number[]): number[][] | null {
   const [rx, ry, gx, gy, bx, by, wx, wy] = chroma;
-  // CIE XYZ files use degenerate "primaries" (1,0), (0,1), (0,0): G already is Y.
-  if (rx === 1 && ry === 0 && gx === 0 && gy === 1 && bx === 0 && by === 0) return [0, 1, 0];
   // Columns: XYZ of each primary with Y = 1.
   const m = [
     [rx / ry, gx / gy, bx / by],
@@ -368,11 +412,67 @@ export function lumaWeights(chroma: number[] = REC709_CHROMATICITIES): [number, 
   ];
   const w = [wx / wy, 1, (1 - wx - wy) / wy];
   const inv = invert3(m);
-  if (!inv) return [0.2126, 0.7152, 0.0722];
+  if (!inv) return null;
   const s = [0, 1, 2].map((i) => inv[i][0] * w[0] + inv[i][1] * w[1] + inv[i][2] * w[2]);
-  // Y row of M * diag(S) is just S, because each primary's Y is 1.
-  if (s.some((x) => !Number.isFinite(x))) return [0.2126, 0.7152, 0.0722];
-  return [s[0], s[1], s[2]];
+  if (s.some((x) => !Number.isFinite(x))) return null;
+  return m.map((row) => row.map((v, j) => v * s[j]));
+}
+
+/** Whether the chromaticities give a usable RGB → XYZ (CIE XYZ files count). */
+export const usableChromaticities = (c: number[]) => isXyz(c) || rgbToXyz(c) !== null;
+
+/**
+ * Luminance weights (the Y row of the RGB→XYZ matrix) for the given chromaticities.
+ */
+export function lumaWeights(chroma: number[] = REC709_CHROMATICITIES): [number, number, number] {
+  if (isXyz(chroma)) return [0, 1, 0];
+  const m = rgbToXyz(chroma);
+  return m ? [m[1][0], m[1][1], m[1][2]] : [0.2126, 0.7152, 0.0722];
+}
+
+const mul3 = (a: number[][], b: number[][]) => a.map((row) => [0, 1, 2].map((j) => row[0] * b[0][j] + row[1] * b[1][j] + row[2] * b[2][j]));
+const IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+/** Bradford cone-response matrix (XYZ → sharpened LMS). */
+const BRADFORD = [
+  [0.8951, 0.2664, -0.1614],
+  [-0.7502, 1.7135, 0.0367],
+  [0.0389, -0.0685, 1.0296],
+];
+const whiteXyz = (x: number, y: number) => [x / y, 1, (1 - x - y) / y];
+export const D65_XY: [number, number] = [0.3127, 0.329];
+/** Whether the white point is D65 (to the 4 decimals Rec.709 states it with). */
+export const isD65White = (c: number[]) => Math.abs(c[6] - D65_XY[0]) < 1e-4 && Math.abs(c[7] - D65_XY[1]) < 1e-4;
+
+/** Bradford chromatic adaptation (XYZ → XYZ) from one white to another, both as XYZ with Y = 1. */
+function bradford(from: number[], to: number[]): number[][] {
+  const lms = (xyz: number[]) => BRADFORD.map((r) => r[0] * xyz[0] + r[1] * xyz[1] + r[2] * xyz[2]);
+  const a = lms(from), b = lms(to);
+  const scale = [0, 1, 2].map((i) => [0, 1, 2].map((j) => (i === j ? b[i] / a[i] : 0)));
+  return mul3(invert3(BRADFORD)!, mul3(scale, BRADFORD));
+}
+
+/**
+ * File RGB → linear Rec.709 RGB (sRGB primaries, D65 white), row-major, for showing the image on
+ * an sRGB canvas: RGB → XYZ from the file's chromaticities, a Bradford adaptation from the file's
+ * white to D65, then XYZ → Rec.709. CIE XYZ files are converted without adaptation (their white
+ * is not a scene white). Null when no conversion is needed or the chromaticities are unusable.
+ */
+export function displayMatrix(chroma?: number[]): number[] | null {
+  if (!chroma) return null;
+  const toXyz = isXyz(chroma) ? IDENTITY : rgbToXyz(chroma);
+  if (!toXyz) return null;
+  // A white within rounding of D65 needs no adaptation; Rec.709 is then built on the file's own
+  // white, so that white still maps to R = G = B exactly.
+  const sameWhite = !isXyz(chroma) && isD65White(chroma);
+  const target = sameWhite ? [...REC709_CHROMATICITIES.slice(0, 6), chroma[6], chroma[7]] : REC709_CHROMATICITIES;
+  const to709 = invert3(rgbToXyz(target)!);
+  if (!to709) return null;
+  const cat = isXyz(chroma) || sameWhite ? IDENTITY : bradford(whiteXyz(chroma[6], chroma[7]), whiteXyz(...D65_XY));
+  const m = mul3(to709, mul3(cat, toXyz));
+  if (m.flat().some((v) => !Number.isFinite(v))) return null;
+  // Rec.709 files come out as the identity (up to rounding): no conversion.
+  if (m.every((row, i) => row.every((v, j) => Math.abs(v - (i === j ? 1 : 0)) < 1e-5))) return null;
+  return m.flat();
 }
 
 function invert3(m: number[][]): number[][] | null {

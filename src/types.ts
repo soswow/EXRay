@@ -52,8 +52,10 @@ export interface ExrLayer {
   label: string;
   /** Source channel name → name the decoder understands (R, G, B, A, Y, RY, BY). */
   map: Record<string, string>;
-  /** A single channel shown as luminance. */
+  /** A single channel, shown as gray. */
   single?: boolean;
+  /** What the channels hold when it isn't light, guessed from their names ("depth", "normals"…). */
+  data?: string;
 }
 
 export interface ExrPart {
@@ -84,12 +86,21 @@ export interface DecodedImage {
   hasAlpha: boolean;
   /** True when the source only had a Y channel (R=G=B=Y). */
   luminanceOnly: boolean;
+  /** EXR: the source channel's name when the layer is a single channel (shown as gray). */
+  single: string | null;
+  /** EXR: what the layer holds when it isn't light (depth, normals…), from its channel names. */
+  dataKind: string | null;
   part: number;
   /** Id of the decoded layer within the part. */
   layer: string;
   parts: ExrPart[];
   /** Weights for computing luminance from RGB, derived from chromaticities. */
   lumaWeights: [number, number, number];
+  /**
+   * EXR: file RGB → linear Rec.709 for the screen (row-major 3×3), from the file's
+   * chromaticities; null when the file is already Rec.709 or has none, and for RAW files.
+   */
+  displayMatrix: number[] | null;
   histograms: Record<ChannelKey, ChannelHistogram>;
   timings: { decodeMs: number; histMs: number };
   /** Present for camera RAW files. `data` then holds the demosaiced, normalized image. */
@@ -161,8 +172,19 @@ export interface RawImage {
   cellColor: number[];
   cellBlack: number[];
   cellScale: number[];
-  /** White level per cell used for normalization: 1.0 in the display means this DN. */
+  /** White level per cell, in DN (the level in use). */
   cellWhite: number[];
+  /**
+   * The one scale all photosites share: value = (DN − cell black) × WB ÷ range, where range is
+   * white − black of the green photosite (`name`: G or G2) with the smallest one, so 1.0 is where
+   * green clips.
+   */
+  ref: { black: number; white: number; range: number; name: string };
+  /**
+   * Where each channel R, G, B clips, in displayed units (before rgb_cam): the lowest
+   * (white − black) × scale among its photosites, with that photosite's levels in DN.
+   */
+  clip: ({ value: number; white: number; black: number } | null)[];
   /** The levels and area actually used. */
   options: RawOptions;
   /** All black and white levels the file, LibRaw and the masked border offer, per CFA color. */
@@ -173,6 +195,8 @@ export interface RawImage {
   rawSize: [number, number];
   /** Raw integer statistics of the shown area per CFA color R, G (both), B. */
   dnStats: { max: number; atMax: number; min: number; atOrBelowBlack: number; count: number }[];
+  /** False when `dn` holds LibRaw's output integers (sRAW, LibRaw-demosaiced layouts), not the file's. */
+  fileIntegers: boolean;
   /** Short pattern name, e.g. "RGGB", "X-Trans". */
   pattern: string;
   make: string;
@@ -180,8 +204,12 @@ export interface RawImage {
   /** EXIF-like metadata for the info panel. */
   attributes: ExrAttribute[];
   notes: string[];
-  /** Read noise estimated from the sensor's masked border, when the file includes one. */
-  noise: { sigma: number; pixels: number; region: string } | null;
+  /**
+   * Noise of the sensor's masked (optical black) border, when the file includes one, in DN:
+   * σ after 5σ clipping (read noise plus quantization, pattern noise and dark current), and row
+   * and column offset noise (null when the border is too small to tell).
+   */
+  noise: { sigma: number; used: number; pixels: number; region: string; rowSigma: number | null; colSigma: number | null } | null;
   /** White balance multipliers R, G, B (normalized to G) and the camera → Rec.709 matrix, from LibRaw. */
   wb: [number, number, number];
   wbSource: string;

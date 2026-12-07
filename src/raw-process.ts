@@ -82,16 +82,80 @@ export function orientCell<T>(cell: T[], cw: number, ch: number, W: number, H: n
   return { cell: out, cw: nw, ch: nh };
 }
 
-// ---------- noise from masked (optical black) pixels ----------
+// ---------- noise from the masked border ----------
 
 export interface MaskedNoise {
-  /** Robust standard deviation (MAD × 1.4826) of masked photosites, in DN, pooled over CFA cells. */
+  /**
+   * Standard deviation of masked photosites in DN, after iterative 5σ clipping (which drops hot
+   * and dead photosites). Each region and CFA position is measured about its own mean, then the
+   * variances are pooled. Includes everything a dark photosite shows: read noise, ADC
+   * quantization, row/column pattern noise and dark current.
+   */
   sigma: number;
+  /** Photosites kept after clipping, and in total. */
+  used: number;
   pixels: number;
   region: string;
-  /** Mean DN and photosite count per CFA cell (same cell indexing as `cellIndex`). */
+  /**
+   * Row-to-row and column-to-column offset noise in DN (σ of row or column means, less the part
+   * the pixel noise explains): 0 when none is detected, null when no region has enough lines.
+   */
+  rowSigma: number | null;
+  colSigma: number | null;
+  /** Clipped mean DN and kept photosite count per CFA cell (same cell indexing as `cellIndex`). */
   cellMean: number[];
   cellCount: number[];
+}
+
+/** Clipping limit for the noise statistics, in standard deviations. */
+const CLIP_K = 5;
+
+/**
+ * Mean and standard deviation of a DN histogram after iterative CLIP_K·σ clipping, starting from
+ * the median and MAD. The standard deviation is computed from the kept values themselves, so it
+ * is not limited to whole DN the way a MAD of integer data is. `lo`/`hi` is the DN range the
+ * returned statistics were computed on.
+ */
+function clippedStats(h: Uint32Array, n: number) {
+  const quantile = (hist: Uint32Array, total: number, q: number) => {
+    const target = q * (total - 1);
+    let acc = 0;
+    for (let v = 0; v < hist.length; v++) {
+      acc += hist[v];
+      if (acc > target) return v;
+    }
+    return hist.length - 1;
+  };
+  const med = quantile(h, n, 0.5);
+  const dev = new Uint32Array(65536);
+  for (let v = 0; v < 65536; v++) if (h[v]) dev[Math.abs(v - med)] += h[v];
+  const mad = quantile(dev, n, 0.5);
+  // The MAD only sets the first clipping window; at least ±1 DN so tight data isn't cut.
+  let lo = Math.ceil(med - CLIP_K * Math.max(1, mad * 1.4826));
+  let hi = Math.floor(med + CLIP_K * Math.max(1, mad * 1.4826));
+  let out = { mean: med, sigma: 0, used: 0, lo, hi };
+  for (let it = 0; it < 30; it++) {
+    // Sums about the median keep the variance free of cancellation error.
+    let m = 0, s = 0, s2 = 0;
+    for (let v = Math.max(0, lo); v <= Math.min(65535, hi); v++) {
+      const k = h[v];
+      if (!k) continue;
+      const d = v - med;
+      m += k;
+      s += d * k;
+      s2 += d * d * k;
+    }
+    if (m < 2) break;
+    const md = s / m;
+    const mean = med + md;
+    const sigma = Math.sqrt(Math.max(0, (s2 - m * md * md) / (m - 1)));
+    out = { mean, sigma, used: m, lo, hi };
+    const nlo = Math.ceil(mean - CLIP_K * Math.max(sigma, 0.5));
+    const nhi = Math.floor(mean + CLIP_K * Math.max(sigma, 0.5));
+    if (nlo === lo && nhi === hi) break;
+    [lo, hi] = [nlo, nhi];
+  }
+  return out;
 }
 
 /** A rectangle of masked photosites, in raw coordinates; x1/y1 exclusive. */
@@ -105,8 +169,8 @@ export interface MaskedRegion {
 
 /**
  * Masked border regions: the camera's own optical-black areas when known, else LibRaw's left
- * and top margins. Rows/columns within `guard` of an edge are skipped, since they often hold
- * transition or dummy values.
+ * and top margins (which are not checked to be dark here). Rows/columns within `guard` of an
+ * edge are skipped, since they often hold transition or dummy values.
  */
 export function maskedRegions(
   rawW: number,
@@ -128,7 +192,13 @@ export function maskedRegions(
   return out;
 }
 
-/** Estimates read noise and per-cell black from masked photosites, which receive no light. */
+/**
+ * Noise of the masked border: σ pooled over regions and CFA positions, and row and column
+ * offset noise. Also returns the clipped per-cell mean, used as the measured black level.
+ *
+ * Each region is measured on its own (its own per-cell means, clipping windows and σ), since
+ * the left and top borders of a sensor can sit at slightly different levels.
+ */
 export function maskedNoise(
   raw: Uint16Array,
   rawW: number,
@@ -136,53 +206,91 @@ export function maskedNoise(
   cellIndex: (x: number, y: number) => number,
   cells: number,
 ): MaskedNoise | null {
-  if (!regions.length) return null;
-  // Per-cell histograms of DN, so median and MAD are exact.
-  const hists = Array.from({ length: cells }, () => new Uint32Array(65536));
-  const counts = new Array(cells).fill(0);
-  let pixels = 0;
+  const pixels = regions.reduce((n, r) => n + (r.x1 - r.x0) * (r.y1 - r.y0), 0);
+  if (pixels < 2000) return null;
+
+  let varSum = 0, dof = 0, kept = 0;
+  const meanSum = new Array(cells).fill(0), meanN = new Array(cells).fill(0);
+  // Row/column excess variance, summed over regions as Σ (excess × lines) and Σ lines.
+  const line = { row: { num: 0, den: 0 }, col: { num: 0, den: 0 } };
+
   for (const r of regions) {
+    // Per-cell histograms of DN, so the statistics are exact.
+    const hists = Array.from({ length: cells }, () => new Uint32Array(65536));
+    const counts = new Array(cells).fill(0);
     for (let y = r.y0; y < r.y1; y++) {
       for (let x = r.x0; x < r.x1; x++) {
         const c = cellIndex(x, y);
         hists[c][raw[y * rawW + x]]++;
         counts[c]++;
-        pixels++;
       }
     }
-  }
-  if (pixels < 2000) return null;
-
-  const quantile = (h: Uint32Array, n: number, q: number) => {
-    const target = q * (n - 1);
-    let acc = 0;
-    for (let v = 0; v < h.length; v++) {
-      acc += h[v];
-      if (acc > target) return v;
+    // Per cell: clipped mean and the kept DN range. An empty range (hi < lo) leaves the cell out.
+    const center = new Array(cells).fill(0), keepLo = new Array(cells).fill(0), keepHi = new Array(cells).fill(-1);
+    let rVar = 0, rDof = 0;
+    for (let c = 0; c < cells; c++) {
+      if (counts[c] < 100) continue;
+      const st = clippedStats(hists[c], counts[c]);
+      if (st.used < 2) continue;
+      center[c] = st.mean;
+      keepLo[c] = st.lo;
+      keepHi[c] = st.hi;
+      rVar += st.sigma * st.sigma * (st.used - 1);
+      rDof += st.used - 1;
+      kept += st.used;
+      meanSum[c] += st.mean * st.used;
+      meanN[c] += st.used;
     }
-    return h.length - 1;
-  };
-  let varSum = 0, used = 0;
-  const cellMean: number[] = [];
-  for (let c = 0; c < cells; c++) {
-    const n = counts[c], h = hists[c];
-    let s = 0, s2 = 0;
-    for (let v = 0; v < 65536; v++) if (h[v]) { s += v * h[v]; s2 += v * v * h[v]; }
-    cellMean.push(n ? s / n : NaN);
-    if (n < 100) continue;
-    const med = quantile(h, n, 0.5);
-    // MAD from a histogram of |v - med|.
-    const dev = new Uint32Array(65536);
-    for (let v = 0; v < 65536; v++) if (h[v]) dev[Math.abs(v - med)] += h[v];
-    const mad = quantile(dev, n, 0.5);
-    // With integer data and very low noise the MAD can be 0; fall back to the standard deviation.
-    let sigma = mad * 1.4826;
-    if (sigma < 0.5) sigma = Math.sqrt(Math.max(0, s2 / n - (s / n) ** 2));
-    varSum += sigma * sigma * n;
-    used += n;
+    if (!rDof) continue;
+    varSum += rVar;
+    dof += rDof;
+    const rSigma2 = rVar / rDof;
+
+    // Row and column offsets: the spread of row (column) means of the kept photosites, each
+    // taken relative to its cell's mean. A mean of m photosites also carries pixel noise of
+    // variance σ²/m, which is subtracted (σ² is the region's total pixel variance, which also
+    // holds the line noise, so this slightly over-subtracts).
+    for (const rows of [true, false]) {
+      const [a0, a1, b0, b1] = rows ? [r.y0, r.y1, r.x0, r.x1] : [r.x0, r.x1, r.y0, r.y1];
+      const means: number[] = [];
+      let inv = 0;
+      for (let a = a0; a < a1; a++) {
+        let s = 0, m = 0;
+        for (let b = b0; b < b1; b++) {
+          const x = rows ? b : a, y = rows ? a : b;
+          const c = cellIndex(x, y), v = raw[y * rawW + x];
+          if (v < keepLo[c] || v > keepHi[c]) continue;
+          s += v - center[c];
+          m++;
+        }
+        if (m >= 8) {
+          means.push(s / m);
+          inv += 1 / m;
+        }
+      }
+      // A region needs enough lines for their spread to mean anything.
+      if (means.length < 16) continue;
+      const mu = means.reduce((p, q) => p + q, 0) / means.length;
+      const spread = means.reduce((p, q) => p + (q - mu) ** 2, 0) / (means.length - 1);
+      const acc = rows ? line.row : line.col;
+      acc.num += (spread - rSigma2 * (inv / means.length)) * means.length;
+      acc.den += means.length;
+    }
   }
-  if (!used) return null;
-  return { sigma: Math.sqrt(varSum / used), pixels, region: regions.map((r) => r.name).join(' + '), cellMean, cellCount: counts };
+  if (!dof) return null;
+  // Pooled excess variance; a negative pool means nothing detectable, reported as 0.
+  const lineSigma = (a: { num: number; den: number }) => (a.den ? Math.sqrt(Math.max(0, a.num / a.den)) : null);
+
+  return {
+    sigma: Math.sqrt(varSum / dof),
+    used: kept,
+    pixels,
+    region: regions.map((r) => r.name).join(' + '),
+    rowSigma: lineSigma(line.row),
+    colSigma: lineSigma(line.col),
+    cellMean: meanSum.map((s, c) => (meanN[c] ? s / meanN[c] : NaN)),
+    cellCount: meanN,
+  };
 }
 
 /** The same repeating cell, re-anchored so that its (0, 0) is the old cell's (ox, oy). */

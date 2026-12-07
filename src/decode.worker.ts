@@ -1,6 +1,6 @@
 import { FloatType } from 'three';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
-import { lumaWeights, parseExrLayout, pixelTypeName, remapLayer } from './exr-header';
+import { displayMatrix, lumaWeights, parseExrLayout, pixelTypeName, remapLayer } from './exr-header';
 import { canDecodeNatively, decodeNative } from './exr-decode';
 import { HistogramAccumulator } from './histogram';
 import { decodeRaw, isExr } from './raw-decode';
@@ -26,7 +26,7 @@ ctx.onmessage = async (e) => {
 };
 
 async function decode(buffer: ArrayBuffer, name: string, part: number, layerId?: string, rawOptions?: Partial<RawOptions>): Promise<DecodedImage> {
-  if (!isExr(buffer)) return decodeRawImage(buffer, name, (layerId as RawModeId | undefined) ?? 'cam', rawOptions);
+  if (!isExr(buffer)) return decodeRawImage(buffer, name, (layerId as RawModeId | undefined) ?? 'wb', rawOptions);
   const layout = parseExrLayout(buffer);
   const parts = layout.parts;
   const header: ExrPart | undefined = parts[part];
@@ -46,6 +46,7 @@ async function decode(buffer: ArrayBuffer, name: string, part: number, layerId?:
   const targets = new Set(Object.values(layer.map));
   const hasAlpha = targets.has('A');
   const luminanceOnly = !targets.has('R') && !targets.has('RY');
+  const dataKind = layer.data ?? null;
 
   const t0 = performance.now();
   let data: Float32Array, width: number, height: number;
@@ -81,10 +82,14 @@ async function decode(buffer: ArrayBuffer, name: string, part: number, layerId?:
     data,
     hasAlpha,
     luminanceOnly,
+    single: layer.single ? Object.keys(layer.map)[0] : null,
+    dataKind,
     part,
     layer: layer.id,
     parts,
     lumaWeights: weights,
+    // A single channel is shown as gray, and data has no primaries: nothing to convert.
+    displayMatrix: luminanceOnly || dataKind ? null : displayMatrix(header.chromaticities),
     histograms,
     timings: { decodeMs: t1 - t0, histMs: t2 - t1 },
   };
@@ -104,10 +109,13 @@ async function decodeRawImage(buffer: ArrayBuffer, name: string, mode: RawModeId
     data: r.data,
     hasAlpha: false,
     luminanceOnly: false,
+    single: null,
+    dataKind: null,
     part: 0,
     layer: mode,
     parts: [],
     lumaWeights: r.lumaWeights,
+    displayMatrix: null,
     histograms,
     timings: { decodeMs: t1 - t0, histMs: t2 - t1 },
     raw: r.raw,

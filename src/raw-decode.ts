@@ -73,6 +73,8 @@ interface Unpacked {
   attributes: ExrAttribute[];
   notes: string[];
   noise: MaskedNoise | null;
+  /** False when the integers are LibRaw's output (sRAW, LibRaw-demosaiced layouts), not the file's. */
+  fileIntegers: boolean;
 }
 
 let cache: Unpacked | null = null;
@@ -277,12 +279,22 @@ function read(lr: LibRawClass, key: string): Unpacked {
     areas.push({ id: 'libraw', label: 'LibRaw visible area', source: 'LibRaw raw size minus its margins', x: left, y: top, w: width, h: height });
     areas.push({ id: 'full', label: 'Full readout', source: 'Everything in the file, including the masked border', x: 0, y: 0, w: rawW, h: rawH });
 
-    // Read noise and measured black from the masked border.
+    // Noise and measured black from the masked border.
     const known = [
       a?.leftOB && { ...a.leftOB, name: `Canon left optical black ${a.leftOB.w} px` },
       a?.topOB && { ...a.topOB, name: `Canon top optical black ${a.topOB.h} px` },
     ].filter((r): r is Rect & { name: string } => !!r);
-    const noise = maskedNoise(src, rawW, maskedRegions(rawW, rawH, left, top, known), cellIndex, cellW * cellH);
+    let noise = maskedNoise(src, rawW, maskedRegions(rawW, rawH, left, top, known), cellIndex, cellW * cellH);
+    // A border that isn't dark (lit or dummy photosites, as LibRaw's margin can be) would give
+    // meaningless noise and black numbers: require its mean to sit near LibRaw's black.
+    if (noise) {
+      const lr = shiftCell(visBlack, cellW, cellH, -left, -top);
+      const off = Math.max(...noise.cellMean.map((m, i) => (Number.isFinite(m) ? Math.abs(m - lr[i]) : 0)));
+      if (off > Math.max(8, 5 * noise.sigma)) {
+        notes.push(`The masked border (${noise.region}) averages ${off.toFixed(1)} DN away from LibRaw's black level, so it is probably not dark: no noise or measured black from it.`);
+        noise = null;
+      }
+    }
 
     // Black candidates per color.
     const perColor = (cellValues: number[], weights?: number[]) =>
@@ -314,7 +326,7 @@ function read(lr: LibRawClass, key: string): Unpacked {
       blacks.push({
         id: 'masked',
         label: 'Masked mean',
-        source: `Measured here: mean DN of the masked border (${noise.region}, ${noise.pixels.toLocaleString()} px)`,
+        source: `Measured here: mean DN of the masked border after 5σ clipping (${noise.region}, ${noise.used.toLocaleString()} of ${noise.pixels.toLocaleString()} px kept)`,
         values: perColor(noise.cellMean, noise.cellCount),
       });
     }
@@ -335,6 +347,7 @@ function read(lr: LibRawClass, key: string): Unpacked {
       blacks,
       pattern: patternName(visColor, cellW, cellH, filters === 9),
       noise,
+      fileIntegers: true,
     };
   }
 
@@ -351,7 +364,15 @@ function read(lr: LibRawClass, key: string): Unpacked {
         src[d + 2] = s[i + 2];
       }
     }
-    notes.push(ip.is_foveon ? 'Foveon sensor: three values per pixel, no mosaic.' : 'This file stores already demosaiced (linear) RGB, so there is no mosaic to show.');
+    // Canon sRAW stores subsampled YCbCr; LibRaw turns it into RGB and interpolates the chroma.
+    const sraw = /sraw/i.test(lr.unpackFunctionName());
+    notes.push(
+      ip.is_foveon
+        ? 'Foveon sensor: three values per pixel, no mosaic.'
+        : sraw
+          ? 'Canon sRAW: the file stores subsampled YCbCr, which LibRaw converts to RGB (interpolating the chroma). These integers are LibRaw\'s, not the file\'s, so no DN readout.'
+          : 'This file stores already demosaiced (linear) RGB, so there is no mosaic to show.',
+    );
     const bl = [0, 1, 2].map((c) => lr.getBlackLevel(c));
     return {
       ...common,
@@ -367,8 +388,9 @@ function read(lr: LibRawClass, key: string): Unpacked {
       cellColor: [0, 1, 2],
       cellBlacks: { libraw: bl },
       blacks: [{ id: 'libraw', label: 'LibRaw', source: 'LibRaw black level per channel', values: [bl[0], bl[1], bl[2], null] }],
-      pattern: ip.is_foveon ? 'Foveon' : 'linear RGB',
+      pattern: ip.is_foveon ? 'Foveon' : sraw ? 'Canon sRAW (RGB from LibRaw)' : 'linear RGB',
       noise: null,
+      fileIntegers: !sraw,
     };
   }
 
@@ -410,6 +432,7 @@ function read(lr: LibRawClass, key: string): Unpacked {
     blacks: [{ id: 'libraw', label: 'LibRaw output', source: 'Black already subtracted by LibRaw', values: [0, 0, 0, null] }],
     pattern: 'demosaiced by LibRaw',
     noise: null,
+    fileIntegers: false,
   };
 }
 
@@ -479,7 +502,34 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
 
   const wb: [number, number, number] = mode === 'cam' ? [1, 1, 1] : u.wb;
   const chOf = (c: number) => (c === 3 ? 1 : c);
-  const cellScale = cellColor.map((c, i) => wb[chOf(c)] / Math.max(1e-9, cellWhite[i] - cellBlack[i]));
+  // One scale for every photosite: 1.0 is the green white level. Each photosite keeps its own
+  // black, but no channel is stretched to its own white, so channel ratios stay as recorded
+  // (times WB). Where each channel clips is reported separately (`clip`).
+  // The reference is the green photosite with the smallest white − black, so green's clip point
+  // is exactly 1.0 even when G and G2 have different levels.
+  let gi = -1;
+  for (let i = 0; i < cells; i++) {
+    if (chOf(cellColor[i]) !== 1) continue;
+    if (gi < 0 || cellWhite[i] - cellBlack[i] < cellWhite[gi] - cellBlack[gi]) gi = i;
+  }
+  gi = Math.max(0, gi);
+  const ref = {
+    black: cellBlack[gi],
+    white: cellWhite[gi],
+    range: Math.max(1e-9, cellWhite[gi] - cellBlack[gi]),
+    name: cellColor[gi] === 3 ? 'G2' : 'G',
+  };
+  const cellScale = cellColor.map((c) => wb[chOf(c)] / ref.range);
+  // Per channel R, G, B: the lowest clip point among its photosites, in displayed units.
+  const clip = [0, 1, 2].map((k) => {
+    let best: RawImage['clip'][number] = null;
+    for (let i = 0; i < cells; i++) {
+      if (chOf(cellColor[i]) !== k) continue;
+      const value = (cellWhite[i] - cellBlack[i]) * cellScale[i];
+      if (!best || value < best.value) best = { value, white: cellWhite[i], black: cellBlack[i] };
+    }
+    return best;
+  });
 
   const dnStats = [0, 1, 2].map((k) => {
     let max = -1, atMaxK = 0, min = 65536, low = 0, count = 0;
@@ -582,6 +632,8 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
       cellBlack: oBlack,
       cellScale: oScale,
       cellWhite: oWhite,
+      ref,
+      clip,
       options: { black: blackId, white: whiteId, crop: area.id },
       blacks: u.blacks,
       whites,
@@ -593,7 +645,15 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
       model: u.model,
       attributes: u.attributes,
       notes,
-      noise: u.noise && { sigma: u.noise.sigma, pixels: u.noise.pixels, region: u.noise.region },
+      fileIntegers: u.fileIntegers,
+      noise: u.noise && {
+        sigma: u.noise.sigma,
+        used: u.noise.used,
+        pixels: u.noise.pixels,
+        region: u.noise.region,
+        rowSigma: u.noise.rowSigma,
+        colSigma: u.noise.colSigma,
+      },
       wb: u.wb,
       wbSource: u.wbSource,
       rgbCam: u.rgbCam,

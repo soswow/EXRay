@@ -11,7 +11,7 @@ export function fmtValue(v: number): string {
 /**
  * Readout toggle. Internally everything is plain log2(value) either way.
  *  - true:  levels are shown as stops relative to 0.18 middle grey (0 is 0.18, +1 is 0.36).
- *  - false: only linear values are shown; the word "stops" never appears.
+ *  - false: levels are shown as linear values; stops only appear as the width of a span.
  */
 export const SHOW_STOPS = false;
 
@@ -19,8 +19,9 @@ export const SHOW_STOPS = false;
 export const MID_GREY = 0.18;
 export const GREY_LOG2 = Math.log2(MID_GREY);
 /**
- * RAW readout: while a camera RAW file is shown, linear values are read out as the raw integer
- * they stand for, DN = black + value × range (value 1.0 is the white level).
+ * RAW readout: while a camera RAW file is shown in a camera-RGB mode, linear values are read out
+ * as the green raw integer they stand for, DN = black + value × range (value 1.0 is the green
+ * white level). In Rec.709 mode the values mix all three channels, so no DN is shown.
  */
 let rawScale: { black: number; range: number } | null = null;
 
@@ -32,12 +33,23 @@ let rawScale: { black: number; range: number } | null = null;
 let gridOriginLog2 = SHOW_STOPS ? GREY_LOG2 : 0;
 export const gridOrigin = () => gridOriginLog2;
 
-/** Switches readouts to raw integers for a RAW file, or back to plain values (null). */
-export function setRawReadout(scale: { black: number; range: number } | null) {
-  rawScale = scale;
-  gridOriginLog2 = SHOW_STOPS ? GREY_LOG2 : scale ? -Math.log2(scale.range) : 0;
+/** While a camera RAW file is shown: the reference green (G or G2) its scale is based on. */
+let rawRef: string | null = null;
+
+/**
+ * Switches readouts for a RAW file: as green DN when `dn` is true (the values are camera green
+ * photosites, or levels on their scale), else as plain values on the green-white scale. Null
+ * switches back to plain values for other files.
+ */
+export function setRawReadout(scale: { black: number; range: number; name: string } | null, dn = true) {
+  rawRef = scale ? scale.name : null;
+  rawScale = scale && dn ? scale : null;
+  gridOriginLog2 = SHOW_STOPS ? GREY_LOG2 : rawScale ? -Math.log2(rawScale.range) : 0;
 }
+/** The green DN scale while levels read out as DN, else null. */
 export const rawReadout = () => rawScale;
+/** The reference green's name while a RAW file is shown, else null. */
+export const rawRefName = () => rawRef;
 
 /** Rounds a log2 level down/up to the grid, in steps of 1/perStop. */
 export const gridFloor = (log2v: number, perStop = 1) => gridOriginLog2 + Math.floor((log2v - gridOriginLog2) * perStop) / perStop;
