@@ -17,6 +17,7 @@ import type {
   BlackSource,
   ChannelHistogram,
   CropId,
+  DnSource,
   ExrAttribute,
   LevelCandidate,
   RawArea,
@@ -552,16 +553,19 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
   let photositeHistograms: RawDecoded['photositeHistograms'];
   if (mode !== '709') {
     const per = [0, 1, 2].map((k) => {
-      const vals: number[] = [], cnt: number[] = [];
+      const vals: number[] = [], cnt: number[] = [], steps: number[] = [], sources: DnSource[] = [];
       counts.forEach((h, i) => {
         if (chOf(cellColor[i]) !== k) return;
         for (let v = 0; v < 65536; v++) {
           if (!h[v]) continue;
           vals.push((v - cellBlack[i]) * cellScale[i]);
           cnt.push(h[v]);
+          steps.push(cellScale[i]);
+          sources.push({ cell: ['R', 'G', 'B', 'G2'][cellColor[i]], dn: v });
         }
       });
-      return exactHistogram(Float64Array.from(vals), Float64Array.from(cnt));
+      const f = (a: number[]) => Float64Array.from(a);
+      return exactHistogram(f(vals), f(cnt), f(steps), sources);
     });
     photositeHistograms = { R: per[0], G: per[1], B: per[2] };
   }

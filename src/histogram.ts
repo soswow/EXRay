@@ -1,4 +1,4 @@
-import type { ChannelHistogram, ChannelStats } from './types';
+import type { ChannelHistogram, ChannelStats, DnSource, ExactDistribution } from './types';
 
 /**
  * Histogram layout: bins are uniform in log2 space ("stops" / EV), covering the
@@ -157,12 +157,17 @@ export function percentileEv(cum: Float64Array, fraction: number): number {
  * `counts[i]` times. Values need not be sorted or distinct. `exact` keeps every finite value,
  * including zero and negatives (below black), so a linear axis can show them. The log2 bins hold
  * the positive ones, so code that only knows bins still works.
+ *
+ * `steps[i]` is the value of one raw integer step where `values[i]` comes from, and `sources[i]`
+ * that raw integer and the photosite color it was read from. Each distinct value then gets a bar: one step wide, centered on the value, and
+ * narrowed to the midpoint where a neighbor is closer than half a step (two photosite colors on
+ * slightly different scales), so bars never overlap.
  */
-export function exactHistogram(values: Float64Array, counts: Float64Array): ChannelHistogram {
+export function exactHistogram(values: Float64Array, counts: Float64Array, steps?: Float64Array, sources?: DnSource[]): ChannelHistogram {
   const order = Array.from(values.keys()).sort((a, b) => values[a] - values[b]);
   const stats = emptyStats();
   const bins = new Uint32Array(NUM_BINS);
-  const fv: number[] = [], fc: number[] = [];
+  const fv: number[] = [], fc: number[] = [], fs: number[] = [], fd: DnSource[][] = [];
   for (const i of order) {
     const v = values[i], n = counts[i];
     if (!n) continue;
@@ -184,19 +189,42 @@ export function exactHistogram(values: Float64Array, counts: Float64Array): Chan
       stats.maxPos = v;
       bins[Math.floor((Math.log2(v) - EV_ORIGIN) * BINS_PER_STOP)] += n;
     }
-    if (fv.length && fv[fv.length - 1] === v) fc[fc.length - 1] += n;
-    else {
+    const step = steps ? steps[i] : NaN, src = sources?.[i];
+    const last = fv.length - 1;
+    if (last >= 0 && fv[last] === v) {
+      fc[last] += n;
+      fs[last] = Math.min(fs[last], step);
+      // The same value can come from other raw integers on cells with other black levels.
+      if (src && !fd[last].some((d) => d.cell === src.cell && d.dn === src.dn)) fd[last].push(src);
+    } else {
       fv.push(v);
       fc.push(n);
+      fs.push(step);
+      fd.push(src ? [src] : []);
     }
   }
-  const cum = new Float64Array(fv.length + 1);
-  for (let i = 0; i < fv.length; i++) cum[i + 1] = cum[i] + fc[i];
-  return { bins, stats, exact: { values: Float64Array.from(fv), cum } };
+  const n = fv.length;
+  const cum = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) cum[i + 1] = cum[i] + fc[i];
+  // Without steps, the smallest gap between values stands in for one.
+  let minGap = Infinity;
+  for (let i = 1; i < n; i++) minGap = Math.min(minGap, fv[i] - fv[i - 1]);
+  if (!Number.isFinite(minGap)) minGap = Math.abs(fv[0] ?? 1) || 1;
+  const lo = new Float64Array(n), hi = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const half = (Number.isFinite(fs[i]) && fs[i] > 0 ? fs[i] : minGap) / 2;
+    lo[i] = i > 0 ? Math.max(fv[i] - half, (fv[i - 1] + fv[i]) / 2) : fv[i] - half;
+    hi[i] = i < n - 1 ? Math.min(fv[i] + half, (fv[i] + fv[i + 1]) / 2) : fv[i] + half;
+  }
+  return {
+    bins,
+    stats,
+    exact: { values: Float64Array.from(fv), cum, lo, hi, sources: sources ? fd : undefined },
+  };
 }
 
 /** Number of finite values below `v` (strictly), from an exact distribution. */
-export function exactBelow(exact: { values: Float64Array; cum: Float64Array }, v: number): number {
+export function exactBelow(exact: ExactDistribution, v: number): number {
   const a = exact.values;
   let lo = 0, hi = a.length;
   while (lo < hi) {
@@ -205,4 +233,27 @@ export function exactBelow(exact: { values: Float64Array; cum: Float64Array }, v
     else hi = mid;
   }
   return exact.cum[lo];
+}
+
+/** Index of the first bar that ends above `v` (bars are sorted and don't overlap); n when none. */
+export function barAfter(exact: ExactDistribution, v: number): number {
+  const a = exact.hi;
+  let lo = 0, hi = a.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (a[mid] <= v) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Like exactBelow, but each value's count is spread evenly over its bar, so a drawn density
+ * shows bars as wide as one raw integer step instead of spikes of zero width.
+ */
+export function spreadBelow(exact: ExactDistribution, v: number): number {
+  const j = barAfter(exact, v);
+  const { cum, lo, hi } = exact;
+  if (j >= lo.length || v <= lo[j]) return cum[j];
+  return cum[j] + ((cum[j + 1] - cum[j]) * (v - lo[j])) / (hi[j] - lo[j]);
 }

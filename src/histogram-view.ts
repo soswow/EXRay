@@ -1,8 +1,8 @@
 import { colormapLut } from './colormaps';
 import { CLIP_COLORS, clampWindow, evToDisplay, MIN_WINDOW, type DisplayParams } from './display';
-import { BINS_PER_STOP, cumAt, cumulative, EV_END, EV_ORIGIN, evToBin, exactBelow, percentileEv } from './histogram';
-import { escapeHtml, fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, gridOrigin, rawReadout, rawRefName, SHOW_STOPS } from './format';
-import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage } from './types';
+import { barAfter, BINS_PER_STOP, cumAt, cumulative, EV_END, EV_ORIGIN, evToBin, exactBelow, percentileEv, spreadBelow } from './histogram';
+import { escapeHtml, fmtDn, fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, gridOrigin, rawReadout, rawRefName, SHOW_STOPS } from './format';
+import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage, ExactDistribution } from './types';
 
 export type YScale = 'linear' | 'sqrt' | 'log';
 /**
@@ -23,6 +23,10 @@ const AXIS = 32; // tick labels at the bottom
 const EDGE_GRAB = 6;
 const MIN_SPAN = 1 / 8;
 const MAX_SPAN = EV_END - EV_ORIGIN;
+/** Exact values are drawn as separate bars once each is this many CSS px wide. */
+const MIN_BAR = 3;
+/** In a gap between exact values, the hover snaps to a bar this close, CSS px. */
+const SNAP_PX = 10;
 
 const CHANNEL_STYLE: Record<ChannelKey, { stroke: string; fill: string }> = {
   L: { stroke: 'rgba(235,235,235,0.9)', fill: 'rgba(235,235,235,0.22)' },
@@ -39,6 +43,18 @@ export interface HistMarker {
   color: string;
   /** Longer explanation for the tooltip. */
   title?: string;
+}
+
+/**
+ * The hovered exact values (RAW photosites): per channel, the index of the bar under the cursor,
+ * and their union in values and canvas x.
+ */
+interface Snap {
+  bars: Partial<Record<ChannelKey, number>>;
+  lo: number;
+  hi: number;
+  x0: number;
+  x1: number;
 }
 
 type Drag =
@@ -60,7 +76,7 @@ type Drag =
 export class HistogramView {
   private cum: Partial<Record<ChannelKey, Float64Array>> = {};
   /** Exact distributions (RAW photosites), used instead of the log2 bins when present. */
-  private exact: Partial<Record<ChannelKey, ChannelHistogram['exact']>> = {};
+  private exact: Partial<Record<ChannelKey, ExactDistribution>> = {};
   private stats: Partial<Record<ChannelKey, ChannelStats>> = {};
   private total = 0;
   /** Values per channel; RAW photosite channels have fewer values than pixels. */
@@ -95,6 +111,7 @@ export class HistogramView {
 
   private probe: Partial<Record<ChannelKey, number>> | null = null;
   private hoverX: number | null = null;
+  private snap: Snap | null = null;
   private drag: Drag | null = null;
   private frame = 0;
 
@@ -352,8 +369,8 @@ export class HistogramView {
         }
       }
       this.hoverX = d && d.kind !== 'pan' ? null : x;
-      this.updateTooltip(x, y);
       this.emitHover();
+      this.updateTooltip(x, y);
       this.redraw();
     });
 
@@ -396,8 +413,15 @@ export class HistogramView {
   }
 
   private emitHover() {
+    this.snap = this.hoverX === null || !this.cum.L ? null : this.computeSnap(this.hoverX);
     if (this.hoverX === null || !this.cum.L) {
       this.cb.onHover(null);
+      return;
+    }
+    if (this.snap) {
+      // Exactly the hovered values. Those at or below zero have no log2: -1e9 means "all of them".
+      const { lo, hi } = this.snap;
+      this.cb.onHover(hi > 0 ? [lo > 0 ? Math.log2(lo) : -1e9, Math.log2(hi)] : null);
       return;
     }
     // Highlight what sits under the cursor: ±3 CSS px (log axis: at least one bin).
@@ -411,6 +435,65 @@ export class HistogramView {
       const a = this.evOfU(u - halfU), b = this.evOfU(u + halfU);
       this.cb.onHover(b === -Infinity ? null : [Math.max(-1e9, a), b]);
     }
+  }
+
+  /** Canvas x span of bar j; on the log axis a bar reaching zero starts at half its value. */
+  private barX(ex: ExactDistribution, j: number): [number, number] {
+    const lo = this.xScale === 'log' && ex.lo[j] <= 0 ? ex.values[j] / 2 : ex.lo[j];
+    return [this.xAt(this.toU(lo)), this.xAt(this.toU(ex.hi[j]))];
+  }
+
+  /**
+   * Exact channels: the bar under the cursor, or the nearest one within SNAP_PX when the cursor
+   * is in a gap between values. A channel whose bars there are under a pixel wide doesn't snap
+   * (its values blend into a curve); null when none snaps.
+   */
+  private computeSnap(x: number): Snap | null {
+    const c = this.fromU(this.uAt(x));
+    const snap: Snap = { bars: {}, lo: Infinity, hi: -Infinity, x0: Infinity, x1: -Infinity };
+    for (const k of this.shownKeys()) {
+      const ex = this.exact[k];
+      if (!ex) continue;
+      const n = ex.values.length;
+      // Values at or below zero aren't on the log axis.
+      const first = this.xScale === 'log' ? barAfter(ex, 0) : 0;
+      let j = Math.max(first, barAfter(ex, c));
+      if (j >= n || ex.lo[j] > c) {
+        // In a gap: the nearer neighbor, if close enough.
+        const dl = j - 1 >= first ? x - this.barX(ex, j - 1)[1] : Infinity;
+        const dr = j < n ? this.barX(ex, j)[0] - x : Infinity;
+        if (Math.min(dl, dr) > SNAP_PX) continue;
+        if (dl <= dr) j--;
+      }
+      const [x0, x1] = this.barX(ex, j);
+      if (x1 - x0 < 1) continue;
+      snap.bars[k] = j;
+      snap.lo = Math.min(snap.lo, ex.lo[j]);
+      snap.hi = Math.max(snap.hi, ex.hi[j]);
+      snap.x0 = Math.min(snap.x0, x0);
+      snap.x1 = Math.max(snap.x1, x1);
+    }
+    return Object.keys(snap.bars).length ? snap : null;
+  }
+
+  /**
+   * Bars of exact channel k in view with their density, when each is at least MIN_BAR px wide;
+   * null otherwise (the values are drawn as a curve).
+   */
+  private visibleBars(k: ChannelKey, w: number): { x0: number; x1: number; d: number }[] | null {
+    const ex = this.exact[k];
+    if (!ex) return null;
+    const vB = this.fromU(this.v1), out = [];
+    const per = this.total / this.totals[k]!;
+    for (let j = barAfter(ex, this.fromU(this.v0)); j < ex.values.length && ex.lo[j] < vB; j++) {
+      if (this.xScale === 'log' && ex.values[j] <= 0) continue;
+      const [x0, x1] = this.barX(ex, j);
+      if (x1 - x0 < MIN_BAR || out.length > w / MIN_BAR) return null;
+      // Values per axis unit, as the curve has.
+      const d = ((ex.cum[j + 1] - ex.cum[j]) / (((x1 - x0) / w) * (this.v1 - this.v0))) * per;
+      out.push({ x0, x1, d });
+    }
+    return out;
   }
 
   // ---------- interaction: overview ----------
@@ -488,33 +571,43 @@ export class HistogramView {
     return st.neg + st.zero + cumAt(this.cum[k]!, evToBin(Math.log2(v)));
   }
 
-  /** Values of channel k per axis unit over [u0, u1) (per stop on the log axis). */
+  /**
+   * Values of channel k per axis unit over [u0, u1) (per stop on the log axis). Exact values
+   * count as spread over their bars, so zoomed in they make bars, not spikes between empty columns.
+   */
   private density(k: ChannelKey, u0: number, u1: number) {
-    return (this.below(k, this.fromU(u1)) - this.below(k, this.fromU(u0))) / Math.max(1e-300, u1 - u0);
+    const ex = this.exact[k];
+    const below = (v: number) => (ex ? spreadBelow(ex, v) : this.below(k, v));
+    return (below(this.fromU(u1)) - below(this.fromU(u0))) / Math.max(1e-300, u1 - u0);
   }
 
   /**
    * Axis ticks as values. Log: a power-of-two grid from the grid origin (RAW: black + 1, 2, 4 …
-   * DN). Linear/sqrt: round numbers in what the label shows (RAW: green DN, else the value).
+   * DN) while ticks are a stop or more apart. Zoomed further, and on the linear and sqrt axes:
+   * round numbers in what the label shows (RAW: green DN, which are whole numbers, else the value).
    */
   private ticks(w: number): { v: number; major: boolean; fine?: boolean }[] {
     if (this.xScale === 'log') {
       const pxPerStop = w / (this.v1 - this.v0);
-      const step = [1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 2, 5, 10, 20, 50].find((s) => s * pxPerStop >= 64) ?? 50;
-      const origin = gridOrigin();
-      const out = [];
-      for (let i = Math.ceil((this.v0 - origin) / step); i * step <= this.v1 - origin; i++) {
-        out.push({ v: 2 ** (i * step + origin), major: i === 0, fine: step < 1 });
+      const step = [1, 2, 5, 10, 20, 50].find((s) => s * pxPerStop >= 64) ?? 50;
+      if (pxPerStop < 128) {
+        const origin = gridOrigin();
+        const out = [];
+        for (let i = Math.ceil((this.v0 - origin) / step); i * step <= this.v1 - origin; i++) {
+          out.push({ v: 2 ** (i * step + origin), major: i === 0 });
+        }
+        return out;
       }
-      return out;
     }
     const raw = rawReadout();
     const toL = (v: number) => (raw ? raw.black + v * raw.range : v);
     const fromL = (l: number) => (raw ? (l - raw.black) / raw.range : l);
     const nice = (x: number) => {
+      // RAW DN are integers: no tick between two of them.
       if (!(x > 0)) return 1;
       const p = 10 ** Math.floor(Math.log10(x));
-      return [1, 2, 5, 10].map((m) => m * p).find((m) => m >= x)!;
+      const m = [1, 2, 5, 10].map((m) => m * p).find((m) => m >= x)!;
+      return raw ? Math.max(1, Math.round(m)) : m;
     };
     const lAtX = (x: number) => toL(this.fromU(this.uAt(x)));
     const GAP = 90;
@@ -523,18 +616,18 @@ export class HistogramView {
       const step = nice(Math.abs(lAtX(GAP) - lAtX(0)));
       for (let i = Math.ceil(lAtX(0) / step); i * step <= lAtX(w); i++) ls.push(i * step);
     } else {
-      // Square root: spacing varies, so round closely spaced positions to local round numbers;
-      // the overlap pass below thins them out.
+      // Log and square root: spacing varies, so round closely spaced positions to local round
+      // numbers; the overlap pass below thins them out.
       for (let x = 0; x <= w; x += GAP / 3) {
         const step = nice(Math.abs(lAtX(x + GAP) - lAtX(x)) / 2);
         ls.push(Math.round(lAtX(x) / step) * step);
       }
     }
-    ls.push(toL(0)); // zero: black for RAW
-    const ticks: { v: number; major: boolean; x: number }[] = [];
+    if (this.xScale !== 'log') ls.push(toL(0)); // zero: black for RAW
+    const ticks: { v: number; major: boolean; fine: boolean; x: number }[] = [];
     for (const l of [...new Set(ls)]) {
       const v = fromL(l), x = this.xAt(this.toU(v));
-      if (x >= -1 && x <= w + 1) ticks.push({ v, major: Math.abs(v) < 1e-12, x });
+      if (x >= -1 && x <= w + 1) ticks.push({ v, major: Math.abs(v) < 1e-12, fine: true, x });
     }
     ticks.sort((a, b) => a.x - b.x);
     // Keep labels apart; zero (black) wins over its neighbors.
@@ -611,12 +704,20 @@ export class HistogramView {
       }
     }
 
-    // Histogram curves: compute densities per device pixel column.
+    // Histogram curves: compute densities per device pixel column. Exact values wide enough to
+    // tell apart are drawn as one bar each instead.
     const cols = Math.max(1, Math.round(w * dpr));
     const keys = this.shownKeys();
     const dens: Record<string, Float64Array> = {};
+    const barsOf: Partial<Record<ChannelKey, { x0: number; x1: number; d: number }[]>> = {};
     let max = 0;
     for (const k of keys) {
+      const bars = this.visibleBars(k, w);
+      if (bars) {
+        barsOf[k] = bars;
+        for (const b of bars) max = Math.max(max, b.d);
+        continue;
+      }
       const arr = new Float64Array(cols);
       for (let c = 0; c < cols; c++) {
         const e0 = this.v0 + (c / cols) * (this.v1 - this.v0);
@@ -628,17 +729,27 @@ export class HistogramView {
       dens[k] = arr;
     }
     for (const k of keys) {
-      const arr = dens[k];
+      const arr = dens[k], bars = barsOf[k];
       const style = CHANNEL_STYLE[k];
       g.beginPath();
-      g.moveTo(0, plotBottom);
-      for (let c = 0; c < cols; c++) {
-        const y = plotBottom - this.yMap(arr[c], max) * (plotH - 4);
-        g.lineTo(c / dpr, y);
-        g.lineTo((c + 1) / dpr, y);
+      if (bars) {
+        for (const b of bars) {
+          // A gap between neighbors that their outlines don't close, on whole device pixels.
+          const inset = b.x1 - b.x0 >= 8 ? 1.5 : 0.5;
+          const x0 = Math.round((b.x0 + inset) * dpr) / dpr, x1 = Math.round((b.x1 - inset) * dpr) / dpr;
+          const y = plotBottom - Math.min(1, this.yMap(b.d, max)) * (plotH - 4);
+          g.rect(x0, y, Math.max(1 / dpr, x1 - x0), plotBottom - y);
+        }
+      } else {
+        g.moveTo(0, plotBottom);
+        for (let c = 0; c < cols; c++) {
+          const y = plotBottom - this.yMap(arr[c], max) * (plotH - 4);
+          g.lineTo(c / dpr, y);
+          g.lineTo((c + 1) / dpr, y);
+        }
+        g.lineTo(w, plotBottom);
+        g.closePath();
       }
-      g.lineTo(w, plotBottom);
-      g.closePath();
       g.fillStyle = keys.length === 1 || k === 'L' ? style.fill : 'transparent';
       g.fill();
       g.strokeStyle = style.stroke;
@@ -707,13 +818,20 @@ export class HistogramView {
       }
     }
 
-    // Hover crosshair.
+    // Hover crosshair; on exact values it sticks to the hovered bar, which lights up.
     if (this.hoverX !== null && !this.drag) {
+      let cx = this.hoverX + 0.5;
+      if (this.snap) {
+        const { x0, x1 } = this.snap;
+        g.fillStyle = 'rgba(255,240,0,0.16)';
+        g.fillRect(x0, plotTop, Math.max(1, x1 - x0), plotH);
+        cx = Math.round((x0 + x1) / 2) + 0.5;
+      }
       g.strokeStyle = 'rgba(255,240,0,0.8)';
       g.lineWidth = 1;
       g.beginPath();
-      g.moveTo(this.hoverX + 0.5, plotTop);
-      g.lineTo(this.hoverX + 0.5, plotBottom);
+      g.moveTo(cx, plotTop);
+      g.lineTo(cx, plotBottom);
       g.stroke();
     }
 
@@ -827,35 +945,54 @@ export class HistogramView {
     }
     const u = this.uAt(x), v = this.fromU(u), ev = this.evOfU(u);
     const halfU = ((this.v1 - this.v0) / this.width) * 3;
-    // The hovered pixel column covers values [a, b).
-    const a = this.fromU(this.uAt(Math.floor(x))), b = this.fromU(this.uAt(Math.floor(x) + 1));
+    const snap = this.snap;
+    // The hovered values [a, b): the snapped bars, or what the pixel column covers.
+    const a = snap ? snap.lo : this.fromU(this.uAt(Math.floor(x)));
+    const b = snap ? snap.hi : this.fromU(this.uAt(Math.floor(x) + 1));
     const raw = rawReadout();
+    const gn = rawRefName();
+    const white = gn ? ` × ${gn} white` : '';
     let head: string;
-    if (SHOW_STOPS && v > 0) head = `<b>${fmtLevel(ev)}</b> · ${fmtLinear(v)}`;
+    if (snap) {
+      // The hovered value itself (or values, when channels on different scales snap apart).
+      const vs = (Object.entries(snap.bars) as [ChannelKey, number][]).map(([k, j]) => this.exact[k]!.values[j]);
+      const v0 = Math.min(...vs), v1 = Math.max(...vs);
+      const dn = (w: number) => (raw ? fmtDn(raw.black + w * raw.range) : '');
+      head = v0 === v1
+        ? `<b>${fmtValue(v0)}</b>${white}${raw ? ` · ${gn} DN ${dn(v0)}` : ''}`
+        : `<b>${fmtValue(v0)} – ${fmtValue(v1)}</b>${white}${raw ? ` · ${gn} DN ${dn(v0)} – ${dn(v1)}` : ''}`;
+    } else if (SHOW_STOPS && v > 0) head = `<b>${fmtLevel(ev)}</b> · ${fmtLinear(v)}`;
     else if (raw) {
       // Position on the axis: the value, and the green DN codes this pixel column spans.
       const d0 = Math.ceil(raw.black + a * raw.range - 1e-9), d1 = Math.ceil(raw.black + b * raw.range - 1e-9) - 1;
-      const gn = rawRefName();
       const span = d1 < d0 ? `between ${gn} codes` : d1 === d0 ? `${gn} DN ${d0}` : `${gn} DN ${d0}–${d1}`;
-      head = `<b>${fmtValue(v)}</b> × ${gn} white · ${span}`;
-    } else head = `<b>${fmtValue(v)}</b>${rawRefName() ? ` × ${rawRefName()} white` : ''}`;
+      head = `<b>${fmtValue(v)}</b>${white} · ${span}`;
+    } else head = `<b>${fmtValue(v)}</b>${white}`;
     const lines = [head];
     for (const k of this.shownKeys()) {
       const st = this.stats[k]!;
       const total = this.totals[k]!;
+      const ex = this.exact[k], bars = snap?.bars[k];
+      // A channel's own snapped bars, else the hovered range.
+      const ka = ex && bars !== undefined ? ex.lo[bars] : a, kb = ex && bars !== undefined ? ex.hi[bars] : b;
       const perStop = (this.density(k, u - halfU, u + halfU) / total) * 100;
-      const below = (this.below(k, a) / total) * 100;
+      const below = (this.below(k, ka) / total) * 100;
       const density = SHOW_STOPS && this.xScale === 'log' ? `${perStop.toPrecision(3)}%/stop · ` : '';
-      // Exact channels also count what lies in this column and above it, so a single photosite shows.
-      let here = '';
-      if (this.exact[k]) {
-        const at = this.below(k, b) - this.below(k, a);
-        const above = st.pos + st.zero + st.neg - this.below(k, b);
-        here = ` · ${at.toLocaleString()} here · ${above.toLocaleString()} above`;
+      const pctBelow = `${below.toFixed(below > 99.99 && below < 100 ? 4 : 2)}%`;
+      // Exact channels also count what lies here and above, so a single photosite shows, and
+      // name the channel's own raw integer.
+      if (ex) {
+        const at = this.below(k, kb) - this.below(k, ka);
+        const above = st.pos + st.zero + st.neg - this.below(k, kb);
+        const src = bars === undefined ? [] : ex.sources?.[bars] ?? [];
+        const one = src.every((d) => d.dn === src[0].dn);
+        const dn = !src.length ? '' : one ? `DN ${src[0].dn} · ` : `${src.map((d) => `${d.cell} DN ${d.dn}`).join(' · ')} · `;
+        lines.push(`<span class="k k${k}">${k}</span> ${dn}${density}${pctBelow} below · ${at.toLocaleString()} here · ${above.toLocaleString()} above`);
+        continue;
       }
       // Binned data can't place its negatives, so left of zero it only knows the share at or below 0.
-      const where = !this.exact[k] && a <= 0 ? `${(((st.neg + (a === 0 ? 0 : st.zero)) / total) * 100).toFixed(2)}% ≤ 0 (negatives not placed)` : `${below.toFixed(below > 99.99 && below < 100 ? 4 : 2)}% below`;
-      lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${density}${where}${here}`);
+      const where = ka <= 0 ? `${(((st.neg + (ka === 0 ? 0 : st.zero)) / total) * 100).toFixed(2)}% ≤ 0 (negatives not placed)` : `${pctBelow} below`;
+      lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${density}${where}`);
     }
     const near = this.markers.filter((m) => Math.abs(this.xAt(this.uOfEv(m.ev)) - x) <= 4);
     for (const m of near) lines.push(`<span style="color:${m.color}">${m.title ?? m.label}</span>`);

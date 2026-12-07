@@ -24,11 +24,31 @@ export interface ChannelHistogram {
   bins: Uint32Array;
   stats: ChannelStats;
   /**
-   * Exact distribution, for data that only takes a few distinct values (RAW photosites):
-   * every distinct finite value (zero and negatives included) in ascending order, and
-   * cumulative counts (length n + 1). When present, counts come from here, not from the log2 bins.
+   * Exact distribution, for data that only takes a few distinct values (RAW photosites). When
+   * present, counts come from here, not from the log2 bins.
    */
-  exact?: { values: Float64Array; cum: Float64Array };
+  exact?: ExactDistribution;
+}
+
+/** Every distinct finite value (zero and negatives included) of a channel, in ascending order. */
+export interface ExactDistribution {
+  values: Float64Array;
+  /** Cumulative counts, length n + 1: values[i] occurs cum[i + 1] − cum[i] times. */
+  cum: Float64Array;
+  /** Each value's bar, [lo, hi): one raw integer step around it, never overlapping a neighbor. */
+  lo: Float64Array;
+  hi: Float64Array;
+  /**
+   * The raw integers each value comes from: usually one, more where photosites of the same color
+   * have different black levels (G and G2 on many Canons).
+   */
+  sources?: DnSource[][];
+}
+
+/** A raw integer and the CFA color it was read from (R, G, B or G2). */
+export interface DnSource {
+  cell: string;
+  dn: number;
 }
 
 export interface ExrChannel {
