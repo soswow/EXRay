@@ -1,28 +1,48 @@
 import type { ChannelHistogram, ChannelStats, DnSource, ExactDistribution } from './types';
 
 /**
- * Histogram layout: bins are uniform in log2 space ("stops" / EV), covering the
- * entire positive float32 range, including denormals:
+ * Histogram layout: BINS_PER_STOP bins per stop (EV), covering the entire positive float32 range,
+ * including denormals, so nothing is ever clamped or lost. Zero, negative, NaN and Inf values
+ * can't be placed on a log axis; they're counted separately in ChannelStats.
  *
- *   bin i covers  [EV_ORIGIN + i / BINS_PER_STOP,  EV_ORIGIN + (i + 1) / BINS_PER_STOP)
- *
- * so nothing is ever clamped or lost. Zero, negative, NaN and Inf values can't be
- * placed on a log axis; they're counted separately in ChannelStats.
+ * Inside a stop [2^e, 2^(e+1)), bin k covers the values 2^e * (1 + [SUB_START[k], SUB_START[k+1]) / 1024):
+ * nominally 1/BINS_PER_STOP of a stop, with its edges moved to the nearest of 1024 evenly spaced
+ * points. Those points are where half-float codes lie (10-bit mantissa), and most EXR data is half
+ * or was half before. A bin then holds a whole number of codes (11 … 22), and evToBin / binToEv use
+ * each bin's true width. With exact log2 edges instead, bins would catch ±1 code of 11 … 22 and
+ * half data would draw a ±5 % saw repeating every stop.
  */
 export const BINS_PER_STOP = 64;
 export const EV_ORIGIN = -150; // smallest float32 denormal is 2^-149
 export const EV_END = 129; // largest float32 is just under 2^128
 export const NUM_BINS = (EV_END - EV_ORIGIN) * BINS_PER_STOP;
 
-/** Maps the top 10 mantissa bits to the sub-stop bin: floor(log2(1.m) * BINS_PER_STOP). */
+/** SUB_START[k]: the first of the 1024 mantissa slots in sub-stop bin k; SUB_START[BINS_PER_STOP] = 1024. */
+const SUB_START = (() => {
+  const s = new Uint16Array(BINS_PER_STOP + 1);
+  for (let k = 0; k <= BINS_PER_STOP; k++) s[k] = Math.round((2 ** (k / BINS_PER_STOP) - 1) * 1024);
+  return s;
+})();
+
+/** Maps the top 10 mantissa bits (a slot) to its sub-stop bin. */
 const SUB_LUT = (() => {
   const lut = new Uint8Array(1024);
+  let k = 0;
   for (let i = 0; i < 1024; i++) {
-    const v = Math.floor(Math.log2(1 + (i + 0.5) / 1024) * BINS_PER_STOP);
-    lut[i] = Math.min(BINS_PER_STOP - 1, v);
+    while (SUB_START[k + 1] <= i) k++;
+    lut[i] = k;
   }
   return lut;
 })();
+
+/** Bin of a positive finite value. The slow path, for denormals and exact histograms. */
+function binOf(v: number): number {
+  let e = Math.floor(Math.log2(v));
+  let r = v / 2 ** e;
+  if (r < 1) (e--, (r *= 2));
+  else if (r >= 2) (e++, (r /= 2));
+  return (e - EV_ORIGIN) * BINS_PER_STOP + SUB_LUT[Math.min(1023, Math.floor((r - 1) * 1024))];
+}
 
 export function emptyStats(): ChannelStats {
   return { zero: 0, neg: 0, nan: 0, inf: 0, pos: 0, minPos: 0, maxPos: 0, minNeg: 0 };
@@ -74,7 +94,7 @@ export class HistogramAccumulator {
       let bin: number;
       if (exp === 0) {
         // Denormal: rare, so the slow path is fine.
-        bin = Math.floor((Math.log2(f32[i]) - EV_ORIGIN) * BINS_PER_STOP);
+        bin = binOf(f32[i]);
       } else {
         bin = (exp - 127 - EV_ORIGIN) * BINS_PER_STOP + SUB_LUT[(bits >>> 13) & 1023];
       }
@@ -132,8 +152,26 @@ export function cumAt(cum: Float64Array, binPos: number): number {
   return cum[i] + f * (cum[i + 1] - cum[i]);
 }
 
-export const evToBin = (ev: number) => (ev - EV_ORIGIN) * BINS_PER_STOP;
-export const binToEv = (bin: number) => bin / BINS_PER_STOP + EV_ORIGIN;
+/**
+ * Fractional bin position of an EV: the bin it falls in, plus how far into that bin's true width
+ * it lies, linear in value (half codes are evenly spaced in value inside a bin).
+ */
+export function evToBin(ev: number): number {
+  const e = Math.floor(ev);
+  const s = (2 ** (ev - e) - 1) * 1024;
+  const k = SUB_LUT[Math.min(1023, Math.floor(s))];
+  const f = (s - SUB_START[k]) / (SUB_START[k + 1] - SUB_START[k]);
+  return (e - EV_ORIGIN) * BINS_PER_STOP + k + f;
+}
+
+/** Inverse of evToBin. */
+export function binToEv(bin: number): number {
+  const i = Math.floor(bin);
+  const stop = Math.floor(i / BINS_PER_STOP);
+  const k = i - stop * BINS_PER_STOP;
+  const s = SUB_START[k] + (bin - i) * (SUB_START[k + 1] - SUB_START[k]);
+  return stop + EV_ORIGIN + Math.log2(1 + s / 1024);
+}
 
 /** EV at which the given fraction (0..1) of positive values lies below. */
 export function percentileEv(cum: Float64Array, fraction: number): number {
@@ -187,7 +225,7 @@ export function exactHistogram(values: Float64Array, counts: Float64Array, steps
       stats.pos += n;
       if (!stats.minPos) stats.minPos = v;
       stats.maxPos = v;
-      bins[Math.floor((Math.log2(v) - EV_ORIGIN) * BINS_PER_STOP)] += n;
+      bins[binOf(v)] += n;
     }
     const step = steps ? steps[i] : NaN, src = sources?.[i];
     const last = fv.length - 1;

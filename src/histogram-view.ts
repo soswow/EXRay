@@ -54,7 +54,7 @@ interface HoverSteps {
 type Drag =
   | { kind: 'pan'; startX: number; v0: number; v1: number }
   | { kind: 'lo' | 'hi' }
-  | { kind: 'move'; startEv: number; lo: number; hi: number }
+  | { kind: 'move'; startU: number; loU: number; hiU: number }
   | { kind: 'select'; anchor: number }
   | { kind: 'ov-pan'; startX: number; v0: number; v1: number }
   | { kind: 'ov-lo' | 'ov-hi' };
@@ -308,6 +308,18 @@ export class HistogramView {
     this.cb.onWindow(...clampWindow(lo, hi, this.range, keepSpan));
   }
 
+  /**
+   * Shifts the window by du axis units, keeping its span in axis units: a fixed number of stops on a
+   * log axis, a fixed value difference on a linear one. Stops at the ends of the data range.
+   */
+  private moveWindow(loU: number, hiU: number, du: number) {
+    if (!this.range) return;
+    const a = this.uOfEv(this.range[0]), b = this.uOfEv(Math.max(this.range[1], this.range[0] + MIN_WINDOW));
+    const span = Math.min(hiU - loU, b - a);
+    const lo = Math.min(Math.max(loU + du, a), b - span);
+    this.setWindow(this.evOfU(lo), this.evOfU(lo + span));
+  }
+
   // ---------- interaction: main ----------
 
   private bindMain() {
@@ -337,7 +349,10 @@ export class HistogramView {
       el.setPointerCapture(e.pointerId);
       switch (kind) {
         case 'pan': this.drag = { kind, startX: x, v0: this.v0, v1: this.v1 }; el.style.cursor = 'grabbing'; break;
-        case 'move': this.drag = { kind, startEv: ev, lo: this.display.lo, hi: this.display.hi }; el.style.cursor = 'grabbing'; break;
+        case 'move':
+          this.drag = { kind, startU: this.uAt(x), loU: this.uOfEv(this.display.lo), hiU: this.uOfEv(this.display.hi) };
+          el.style.cursor = 'grabbing';
+          break;
         case 'select': this.drag = { kind, anchor: ev }; break;
         default: this.drag = { kind: kind as 'lo' | 'hi' };
       }
@@ -358,7 +373,7 @@ export class HistogramView {
           }
           case 'lo': this.setWindow(Math.min(ev, this.display.hi - MIN_WINDOW), this.display.hi); break;
           case 'hi': this.setWindow(this.display.lo, Math.max(ev, this.display.lo + MIN_WINDOW)); break;
-          case 'move': this.setWindow(d.lo + ev - d.startEv, d.hi + ev - d.startEv, true); break;
+          case 'move': this.moveWindow(d.loU, d.hiU, this.uAt(x) - d.startU); break;
           case 'select': this.setWindow(d.anchor, ev); break;
         }
       }
@@ -541,7 +556,10 @@ export class HistogramView {
    */
   private density(k: ChannelKey, u0: number, u1: number) {
     const ex = this.exact[k];
-    const below = (v: number) => (ex ? spreadBelow(ex, v) : this.below(k, v));
+    // Binned data: positive values only. Exact zeros are a point mass with no width, so on the
+    // linear axis they'd make one column as tall as their count ÷ the column width, and the
+    // curve scaled to that spike would flatten (they're listed in the stats instead).
+    const below = (v: number) => (ex ? spreadBelow(ex, v) : v > 0 ? cumAt(this.cum[k]!, evToBin(Math.log2(v))) : 0);
     return (below(this.fromU(u1)) - below(this.fromU(u0))) / Math.max(1e-300, u1 - u0);
   }
 
