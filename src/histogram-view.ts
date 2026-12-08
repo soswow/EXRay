@@ -777,13 +777,19 @@ export class HistogramView {
     }
     g.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
 
-    // Probe markers: where the hovered image pixel sits.
+    // Probe markers: where the hovered image pixel sits. A value the plot can't show (at or below
+    // 0 on the log axis, or outside the view) gets a label at that edge instead, so no channel
+    // goes missing.
     if (this.probe) {
+      const off: { k: ChannelKey; v: number; left: boolean }[] = [];
       for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
         const v = this.probe[k];
-        if (v === undefined || !Number.isFinite(v) || (this.xScale === 'log' && !(v > 0))) continue;
-        const x = this.xAt(this.toU(v));
-        if (x < 0 || x > w) continue;
+        if (v === undefined || !Number.isFinite(v)) continue;
+        const x = this.xScale === 'log' && !(v > 0) ? -Infinity : this.xAt(this.toU(v));
+        if (x < 0 || x > w) {
+          off.push({ k, v, left: x < 0 });
+          continue;
+        }
         g.strokeStyle = CHANNEL_STYLE[k].stroke;
         g.lineWidth = k === 'L' ? 2 : 1.5;
         g.setLineDash(k === 'L' ? [] : [3, 3]);
@@ -793,6 +799,22 @@ export class HistogramView {
         g.stroke();
         g.setLineDash([]);
       }
+      g.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      g.textBaseline = 'top';
+      const rows = { left: 0, right: 0 };
+      for (const { k, v, left } of off) {
+        const name = k === 'L' ? this.lName : k;
+        const why = this.xScale === 'log' && !(v > 0) ? ', not on log₂' : '';
+        const text = left ? `◀ ${name} ${fmtValue(v)}${why}` : `${name} ${fmtValue(v)} ▶`;
+        const tw = g.measureText(text).width;
+        const x0 = left ? 3 : w - 3 - tw - 6, y0 = plotBottom - 16 - 13 * rows[left ? 'left' : 'right']++;
+        g.fillStyle = 'rgba(0,0,0,0.7)';
+        g.fillRect(x0, y0, tw + 6, 12);
+        g.fillStyle = CHANNEL_STYLE[k].stroke;
+        g.textAlign = 'left';
+        g.fillText(text, x0 + 3, y0 + 1);
+      }
+      g.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
     }
 
     // Hover crosshair.
