@@ -2,13 +2,15 @@ import type { ColormapId } from './colormaps';
 import { gridFloor } from './format';
 
 /**
- * How float values become display colors. The window [lo, hi] is in log2 of the value
- * (see SHOW_STOPS in format.ts for how the UI presents it).
- *  - log:    t = (log2(v) - lo) / (hi - lo), sent to the display as is: every stop in the window
- *            gets the same width. A plain log2, not a camera log curve (LogC, S-Log, ...).
- *            For RGB, `logOf` picks log2 of each channel, or of luminance Y with R:G:B kept.
- *  - linear: v / 2^hi (an exposure), then encoded with `transfer`. With `blackPoint`,
- *            (v - 2^lo) / (2^hi - 2^lo) instead: the window low becomes black.
+ * How float values become display colors. The window [lo, hi] holds values, like the pixels
+ * (see SHOW_STOPS in format.ts for how the UI presents them); hi is always above 0, lo may be 0
+ * or below. Log and false color take log2 of the window (logWindow), from the smallest positive
+ * value in the image where lo is at or below 0.
+ *  - log:    t = (log2(v) - log2(lo)) / (log2(hi) - log2(lo)), sent to the display as is: every
+ *            stop in the window gets the same width. A plain log2, not a camera log curve (LogC,
+ *            S-Log, ...). For RGB, `logOf` picks log2 of each channel, or of luminance Y with R:G:B kept.
+ *  - linear: v / hi (an exposure), then encoded with `transfer`. With `blackPoint`,
+ *            (v - lo) / (hi - lo) instead: the window low becomes black, also when it is below 0.
  *  - false:  log t of the selected channel (luminance for RGB) through a colormap.
  * Log maps the window low to black and false color to the colormap's first color; linear mode
  * without the black point only uses it to mark values as under.
@@ -57,14 +59,11 @@ export type ViewChannel = 'rgb' | 'r' | 'g' | 'b' | 'l' | 'a';
 export interface DisplayParams {
   mode: DisplayMode;
   channel: ViewChannel;
+  /** The window, as values: lo < hi, hi > 0. */
   lo: number;
   hi: number;
-  /**
-   * Linear mode only: the window low as a value at or below 0, which `lo` (a log2) can't hold, e.g.
-   * to lift negative Rec.709 channels out of black. `lo` then stays at the bottom of the positive
-   * data range, for the log modes. null: the low is 2^lo.
-   */
-  loValue: number | null;
+  /** Smallest positive value in the image: where log and false color start when lo is at or below 0. */
+  minPos: number;
   colormap: ColormapId;
   /** Encoding applied in linear mode. */
   transfer: Transfer;
@@ -93,29 +92,40 @@ export const CLIP_COLORS = {
   hover: [1.0, 0.95, 0.0],
 } as const;
 
-/** Narrowest display window, in log2 units. */
+/** Narrowest display window, in stops (log2 units). */
 export const MIN_WINDOW = 1 / 64;
 
+/** The values in an image a window may span: from the lowest (0 or below where there are any) to the largest. */
+export interface DataBounds {
+  /** Lowest finite value in any channel: minPos when every value is positive. */
+  floor: number;
+  /** Smallest and largest positive value in any channel. */
+  minPos: number;
+  max: number;
+}
+
 /**
- * Keeps a window [lo, hi] (log2) inside the image's data range [min, max] (log2 of the
- * smallest and largest positive value in any channel). keepSpan shifts the window instead
- * of shrinking it, for moves. A null range (no positive values) leaves it alone.
+ * Keeps a window [lo, hi] inside the image's values. keepSpan (for moves) shifts a window with
+ * lo > 0 instead of shrinking it, keeping its width in stops. Null bounds (no positive values)
+ * leave it alone.
  */
-export function clampWindow(lo: number, hi: number, range: [number, number] | null, keepSpan = false): [number, number] {
-  if (!range) return [lo, hi];
-  const a = range[0], b = Math.max(range[1], range[0] + MIN_WINDOW);
-  if (keepSpan) {
-    const span = Math.min(hi - lo, b - a);
-    lo = Math.min(Math.max(lo, a), b - span);
-    return [lo, lo + span];
+export function clampWindow(lo: number, hi: number, d: DataBounds | null, keepSpan = false): [number, number] {
+  if (!d) return [lo, hi];
+  const step = 2 ** MIN_WINDOW;
+  const top = Math.max(d.max, d.minPos * step);
+  if (keepSpan && lo > 0) {
+    const a = Math.log2(d.minPos), b = Math.log2(top);
+    const span = Math.min(Math.log2(hi / lo), b - a);
+    const l = Math.min(Math.max(Math.log2(lo), a), b - span);
+    return [2 ** l, 2 ** (l + span)];
   }
-  lo = Math.min(Math.max(lo, a), b - MIN_WINDOW);
-  hi = Math.max(Math.min(hi, b), lo + MIN_WINDOW);
+  lo = Math.min(Math.max(lo, d.floor), top / step);
+  hi = Math.max(Math.min(hi, top), (lo > 0 ? lo : d.minPos) * step);
   return [lo, hi];
 }
 
-/** The window low as a value: `loValue` when it applies (linear mode), else 2^lo. */
-export const windowLow = (p: DisplayParams) => (p.mode === 'linear' && p.loValue !== null ? p.loValue : 2 ** p.lo);
+/** The window in log2, for log and false color: from the smallest positive value when lo is at or below 0. */
+export const logWindow = (p: DisplayParams): [number, number] => [Math.log2(p.lo > 0 ? p.lo : Math.min(p.minPos, p.hi / 2)), Math.log2(p.hi)];
 
 export const srgbEncode = (x: number) =>
   x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
@@ -130,20 +140,18 @@ export function encode(x: number, t: Transfer): number {
 }
 
 /**
- * For a neutral value with the given log2: its position in the window (`pos` < 0 under, > 1 over)
- * and the display code value it gets (`level`, 0..1).
+ * For a neutral value v (any sign): its position in the window (`pos` < 0 under, > 1 over) and the
+ * display code value it gets (`level`, 0..1). The shader in renderer.ts does the same per pixel.
  */
-export function evToDisplay(ev: number, p: DisplayParams): { pos: number; level: number } {
-  const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
-  if (p.mode === 'linear') return valueToDisplay(2 ** ev, p);
-  const e = p.mode === 'false' && p.bands ? gridFloor(ev) + 0.5 : ev;
-  const pos = (e - p.lo) / (p.hi - p.lo);
-  return { pos, level: clamp01(pos) };
-}
-
-/** Linear mode: evToDisplay for a value, which may be 0 or negative. */
 export function valueToDisplay(v: number, p: DisplayParams): { pos: number; level: number } {
-  const a = windowLow(p), b = 2 ** p.hi;
-  const pos = (v - a) / (b - a);
-  return { pos, level: encode(Math.min(1, Math.max(0, p.blackPoint ? pos : v / b)), p.transfer) };
+  const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+  if (p.mode === 'linear') {
+    const pos = (v - p.lo) / (p.hi - p.lo);
+    return { pos, level: encode(clamp01(p.blackPoint ? pos : v / p.hi), p.transfer) };
+  }
+  if (!(v > 0)) return { pos: -Infinity, level: 0 };
+  const [a, b] = logWindow(p);
+  const e = p.mode === 'false' && p.bands ? gridFloor(Math.log2(v)) + 0.5 : Math.log2(v);
+  const pos = (e - a) / (b - a);
+  return { pos, level: clamp01(pos) };
 }

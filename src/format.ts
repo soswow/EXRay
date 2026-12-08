@@ -84,33 +84,25 @@ export function fmtStops(log2v: number, decimals = 2): string {
   return fmtSigned(toStops(log2v), decimals);
 }
 
-/** A level given as log2(value), shown per SHOW_STOPS: "+1.25 stops" or "0.428". */
-export function fmtLevel(log2v: number, decimals = 2): string {
-  return SHOW_STOPS ? `${fmtStops(log2v, decimals)} stops` : fmtLinear(2 ** log2v);
+/** A level as the user sees it, per SHOW_STOPS: "+1.25 stops" or "0.428". Stops only exist above 0. */
+export function fmtLevel(v: number, decimals = 2): string {
+  return SHOW_STOPS && v > 0 ? `${fmtStops(Math.log2(v), decimals)} stops` : fmtLinear(v);
+}
+
+/** A window [lo, hi] (values) per SHOW_STOPS: "−4.00 … +4.00 (8.00 stops)" or "0.0113 … 2.88". */
+export function fmtRange(lo: number, hi: number): string {
+  if (!SHOW_STOPS) return `${fmtLinear(lo)} … ${fmtLinear(hi)}`;
+  return lo > 0 ? `${fmtStops(Math.log2(lo))} … ${fmtStops(Math.log2(hi))}  (${Math.log2(hi / lo).toFixed(2)} stops)` : `${fmtLinear(lo)} … ${fmtStops(Math.log2(hi))}`;
 }
 
 /**
- * A log2 range per SHOW_STOPS: "−4.00 … +4.00 (8.00 stops)" or "0.0113 … 2.88". loValue: a low
- * at or below 0 (linear mode), which has no log2 and is shown as a value.
+ * Window input text for a value, and back (NaN when the text is not usable). With SHOW_STOPS,
+ * stops for values above 0; 0 and below have none and are typed as values.
  */
-export function fmtRange(lo: number, hi: number, loValue: number | null = null): string {
-  if (loValue !== null) return `${fmtLinear(loValue)} … ${SHOW_STOPS ? fmtStops(hi) : fmtLinear(2 ** hi)}`;
-  return SHOW_STOPS
-    ? `${fmtStops(lo)} … ${fmtStops(hi)}  (${(hi - lo).toFixed(2)} stops)`
-    : `${fmtLinear(2 ** lo)} … ${fmtLinear(2 ** hi)}`;
+export function valueToInput(v: number): string {
+  if (SHOW_STOPS && v > 0) return toStops(Math.log2(v)).toFixed(2);
+  return rawScale ? fmtDn(rawScale.black + v * rawScale.range) : String(Number(v.toPrecision(4)));
 }
-
-/** Window input text for a log2 level, and back (NaN when the text is not usable). */
-export const levelToInput = (log2v: number) =>
-  SHOW_STOPS ? toStops(log2v).toFixed(2) : rawScale ? fmtDn(rawScale.black + 2 ** log2v * rawScale.range) : String(Number((2 ** log2v).toPrecision(4)));
-export function inputToLevel(x: number): number {
-  if (SHOW_STOPS) return fromStops(x);
-  const v = rawScale ? (x - rawScale.black) / rawScale.range : x;
-  return v > 0 ? Math.log2(v) : NaN;
-}
-/** Window input text for a value that may be 0 or negative (stops can't show those), and back. */
-export const valueToInput = (v: number) =>
-  v > 0 ? levelToInput(Math.log2(v)) : SHOW_STOPS ? '-Infinity' : rawScale ? fmtDn(rawScale.black + v * rawScale.range) : String(Number(v.toPrecision(4)));
 export const inputToValue = (x: number) => (SHOW_STOPS ? 2 ** fromStops(x) : rawScale ? (x - rawScale.black) / rawScale.range : x);
 
 export function fmtBytes(n: number): string {

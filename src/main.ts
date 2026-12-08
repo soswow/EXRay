@@ -1,9 +1,9 @@
 import './style.css';
 import { COLORMAPS, colormapLut, type ColormapId } from './colormaps';
-import { CLIP_COLORS, clampWindow, LOG_OF, windowLow, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
+import { CLIP_COLORS, clampWindow, LOG_OF, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
-import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fromStops, gridCeil, gridFloor, inputToLevel, inputToValue, levelToInput, setRawReadout, valueToInput, SHOW_STOPS } from './format';
-import { percentileEv } from './histogram';
+import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fromStops, gridCeil, gridFloor, inputToValue, setRawReadout, valueToInput, SHOW_STOPS } from './format';
+import { percentile } from './histogram';
 import { HistogramView, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { Renderer } from './renderer';
 import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type WorkerRequest, type WorkerResponse } from './types';
@@ -32,9 +32,9 @@ const pick = <T,>(key: string, ok: (v: unknown) => v is T, fallback: T): T => (o
 const params: DisplayParams = {
   mode: pick('mode', oneOf<DisplayMode>(['log', 'linear', 'false']), 'log'),
   channel: pick('channel', oneOf<ViewChannel>(['rgb', 'l', 'r', 'g', 'b', 'a']), 'rgb'),
-  lo: SHOW_STOPS ? fromStops(-6) : -8,
-  hi: SHOW_STOPS ? fromStops(6) : 4,
-  loValue: null,
+  lo: 2 ** (SHOW_STOPS ? fromStops(-6) : -8),
+  hi: 2 ** (SHOW_STOPS ? fromStops(6) : 4),
+  minPos: 2 ** -8,
   colormap: pick('colormap', oneOf(Object.keys(COLORMAPS) as ColormapId[]), 'turbo'),
   transfer: pick('transfer', oneOf(TRANSFERS.map((t) => t.id)), 'srgb'),
   blackPoint: pick('blackPoint', isBool, false),
@@ -166,8 +166,8 @@ try {
 renderer.setLut(colormapLut(params.colormap));
 
 const hist = new HistogramView($<HTMLCanvasElement>('hist'), $<HTMLCanvasElement>('hist-overview'), $('hist-tip'), {
-  onWindow(lo, hi, loValue) {
-    setWindow(lo, hi, false, loValue);
+  onWindow(lo, hi) {
+    setWindow(lo, hi);
     syncControls();
     requestRender();
   },
@@ -412,12 +412,13 @@ function setImage(img: DecodedImage, keepView: boolean) {
   $('xscale').querySelector<HTMLElement>('[data-v="sqrt"]')!.hidden = !img.raw;
   hist.setXScale(img.raw || xScaleChosen !== 'sqrt' ? xScaleChosen : 'log');
   hist.setImage(img, pooledHistogram(img));
+  params.minPos = hist.dataBounds()?.minPos ?? params.minPos;
   if (!keepView || first) {
     if (windowFit === 'full') fullWindow();
     else autoWindow();
     fitImage();
   } else {
-    setWindow(params.lo, params.hi, true, params.loValue); // the new layer may have a different range
+    setWindow(params.lo, params.hi, true); // the new layer may have a different range
   }
   syncControls(); // window inputs: the range or their units (RAW mode) may have changed
   renderInfo();
@@ -427,15 +428,11 @@ function setImage(img: DecodedImage, keepView: boolean) {
 // ---------- window ----------
 
 /**
- * Sets the display window, kept inside the image's data range. loValue: a low at or below 0, kept
- * in linear mode down to the lowest value in the data; `lo` then goes to the bottom of the
- * positive range.
+ * Sets the display window (values), kept inside the image's values: the low down to the lowest
+ * value (0 or below where there are any), the high up to the largest.
  */
-function setWindow(lo: number, hi: number, keepSpan = false, loValue: number | null = null) {
-  const range = hist.dataRange(), floor = hist.dataFloor();
-  params.loValue = loValue !== null && floor !== null && params.mode === 'linear' ? Math.min(0, Math.max(loValue, floor)) : null;
-  const below = loValue !== null && !!range;
-  [params.lo, params.hi] = clampWindow(below ? -Infinity : lo, hi, range, keepSpan && !below);
+function setWindow(lo: number, hi: number, keepSpan = false) {
+  [params.lo, params.hi] = clampWindow(lo, hi, hist.dataBounds(), keepSpan);
 }
 
 function autoWindow() {
@@ -444,24 +441,25 @@ function autoWindow() {
   const cum = src.cum;
   // RAW: the 0.001–99.999% luminance percentiles; otherwise 0.5–99.9%.
   const [pLo, pHi] = image.raw ? [0.00001, 0.99999] : [0.005, 0.999];
-  let lo = percentileEv(cum, pLo);
-  let hi = percentileEv(cum, pHi);
-  if (hi - lo < 1) {
-    lo -= 0.5;
-    hi += 0.5;
+  let lo = percentile(cum, pLo);
+  let hi = percentile(cum, pHi);
+  // Under a stop wide: half a stop more on each side.
+  if (hi < lo * 2) {
+    lo /= Math.SQRT2;
+    hi *= Math.SQRT2;
   }
   // RAW windows land exactly on the percentiles; others snap outward to quarter stops.
   if (image.raw) setWindow(lo, hi);
-  else setWindow(gridFloor(lo, 4), gridCeil(hi, 4));
+  else setWindow(2 ** gridFloor(Math.log2(lo), 4), 2 ** gridCeil(Math.log2(hi), 4));
   syncControls();
   requestRender();
 }
 
 /** Window covers exactly the smallest to the largest positive value in any channel. */
 function fullWindow() {
-  const range = hist.dataRange();
-  if (!image || !range) return;
-  setWindow(range[0], range[1]);
+  const d = hist.dataBounds();
+  if (!image || !d) return;
+  setWindow(d.minPos, d.max);
   syncControls();
   requestRender();
 }
@@ -694,7 +692,7 @@ function rawMarkers(raw: RawImage): HistMarker[] {
   const m: HistMarker[] = [];
   if (raw.mode === '709') {
     m.push({
-      ev: 0,
+      value: 1,
       label: 'white (neutral)',
       color: '#f1f3f5',
       title:
@@ -704,20 +702,20 @@ function rawMarkers(raw: RawImage): HistMarker[] {
   } else {
     // One marker per channel clip point; channels that clip at the same place share one.
     const names = ['R', 'G', 'B'], colors = ['#ff8787', '#8ce99a', '#91a7ff'];
-    const groups: { ev: number; ks: number[] }[] = [];
+    const groups: { value: number; ks: number[] }[] = [];
     raw.clip.forEach((c, k) => {
       if (!c || !(c.value > 0)) return;
-      const ev = Math.log2(c.value);
-      const same = groups.find((gr) => Math.abs(gr.ev - ev) < 0.01);
+      // Within 0.01 stop of each other.
+      const same = groups.find((gr) => Math.abs(Math.log2(gr.value / c.value)) < 0.01);
       // A shared marker sits at the lowest of its channels: where clipping starts.
-      if (same) [same.ks, same.ev] = [[...same.ks, k], Math.min(same.ev, ev)];
-      else groups.push({ ev, ks: [k] });
+      if (same) [same.ks, same.value] = [[...same.ks, k], Math.min(same.value, c.value)];
+      else groups.push({ value: c.value, ks: [k] });
     });
     for (const gr of groups) {
       const all = gr.ks.length === raw.clip.filter(Boolean).length;
       const detail = gr.ks.map((k) => `${names[k]} ${fmtDnLevel(raw.clip[k]!.white)} DN → ${fmtValue(raw.clip[k]!.value)}`).join(', ');
       m.push({
-        ev: gr.ev,
+        value: gr.value,
         label: `${all ? '' : `${gr.ks.map((k) => names[k]).join('')} `}${isMax ? 'max' : 'white'}`.trim(),
         color: gr.ks.length === 1 ? colors[gr.ks[0]] : '#f1f3f5',
         title:
@@ -732,18 +730,18 @@ function rawMarkers(raw: RawImage): HistMarker[] {
   raw.whites
     .filter((c) => c.id !== raw.options.white && c.values[1] !== null && c.values[1]! > black && c.values[1] !== black + range)
     .forEach((c, i) => m.push({
-      ev: Math.log2((c.values[1]! - black) / range),
+      value: (c.values[1]! - black) / range,
       label: `${c.label}${g}`,
       color: colors[i % colors.length],
       title: `${c.label}: ${c.values[1]} DN (G), not in use. ${c.source}`,
     }));
   if (raw.fileIntegers) {
-    m.push({ ev: Math.log2(1 / range), label: `1 DN${g}`, color: '#66d9e8', title: `1 DN above black${g ? ' on the green scale' : ''}: one quantization step. 1 → 2 DN is a whole stop, so near here the curve is a few coarse steps` });
+    m.push({ value: 1 / range, label: `1 DN${g}`, color: '#66d9e8', title: `1 DN above black${g ? ' on the green scale' : ''}: one quantization step. 1 → 2 DN is a whole stop, so near here the curve is a few coarse steps` });
   }
   const n = rawNoise(raw);
   if (n?.measurable) {
     m.push({
-      ev: Math.log2(n.norm),
+      value: n.norm,
       label: `noise floor σ${g}`,
       color: '#b197fc',
       title:
@@ -867,21 +865,21 @@ function renderInfo() {
   const L = src.stats;
   const cum = src.cum;
   const q = src.name === 'value' ? 'value' : src.name;
-  const stops = (lo: number, hi: number) => `(${(hi - lo).toFixed(2)} stops)`;
+  const stops = (lo: number, hi: number) => `(${Math.log2(hi / lo).toFixed(2)} stops)`;
   const range = (lo: number, hi: number) =>
-    raw ? `${fmtValue(2 ** lo)} … ${fmtValue(2 ** hi)} × ${raw.ref.name} white ${stops(lo, hi)}` : SHOW_STOPS ? fmtRange(lo, hi) : `${fmtRange(lo, hi)} ${stops(lo, hi)}`;
+    raw ? `${fmtValue(lo)} … ${fmtValue(hi)} × ${raw.ref.name} white ${stops(lo, hi)}` : SHOW_STOPS ? fmtRange(lo, hi) : `${fmtRange(lo, hi)} ${stops(lo, hi)}`;
   const drPairs: [string, string][] = [];
   const allY = L.pos + L.zero + L.neg + L.nan + L.inf;
   if (L.pos) {
     // RAW: the smallest positive Y is set by noise and interpolation, so only the max is shown.
-    if (!raw) drPairs.push(['Min … max', range(Math.log2(L.minPos), Math.log2(L.maxPos))]);
+    if (!raw) drPairs.push(['Min … max', range(L.minPos, L.maxPos)]);
     else drPairs.push(['Max', `${fmtValue(L.maxPos)} × ${raw.ref.name} white`]);
     for (const [a, b] of [[0.001, 0.999], [0.01, 0.99]]) {
-      const pa = percentileEv(cum, a), pb = percentileEv(cum, b);
+      const pa = percentile(cum, a), pb = percentile(cum, b);
       drPairs.push([`${a * 100}–${b * 100}%`, range(pa, pb)]);
     }
-    const med = percentileEv(cum, 0.5);
-    drPairs.push(['Median', raw ? `${fmtValue(2 ** med)} × ${raw.ref.name} white` : fmtLevel(med)]);
+    const med = percentile(cum, 0.5);
+    drPairs.push(['Median', raw ? `${fmtValue(med)} × ${raw.ref.name} white` : fmtLevel(med)]);
   }
   const heading = src.name === 'Y' ? 'Luminance (Y) range' : src.name === 'value' ? 'Range of R, G and B, pooled' : `${escapeHtml(src.name)} range`;
   rows.push(`<h2>${heading}${area ? ` in ${escapeHtml(area.label)}` : ''}</h2>`, drPairs.length ? dl(drPairs) : '<p class="note">No positive values.</p>');
@@ -1151,12 +1149,9 @@ for (const id of ['bands', 'clip', 'isolate', 'blackPoint'] as const) {
 
 const winLo = $<HTMLInputElement>('win-lo'), winHi = $<HTMLInputElement>('win-hi');
 const onWinInput = () => {
-  const loV = inputToValue(parseFloat(winLo.value)), hi = inputToLevel(parseFloat(winHi.value));
-  // Linear mode: a low at or below 0 is kept as a value (log2 has none).
-  const below = params.mode === 'linear' && loV <= 0;
-  const lo = below ? -Infinity : loV > 0 ? Math.log2(loV) : NaN;
-  if ((below || Number.isFinite(lo)) && Number.isFinite(hi) && hi > lo) {
-    setWindow(lo, hi, false, below ? loV : null);
+  const lo = inputToValue(parseFloat(winLo.value)), hi = inputToValue(parseFloat(winHi.value));
+  if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo && hi > 0) {
+    setWindow(lo, hi);
     requestRender();
   }
 };
@@ -1175,7 +1170,7 @@ winLo.addEventListener('input', onWinInput);
 winHi.addEventListener('input', onWinInput);
 // On commit, show the window as it actually is (typed values may have been clamped).
 for (const [el, side] of [[winLo, 'lo'], [winHi, 'hi']] as const) {
-  const show = () => (el.value = side === 'lo' ? valueToInput(windowLow(params)) : levelToInput(params.hi));
+  const show = () => (el.value = valueToInput(side === 'lo' ? params.lo : params.hi));
   el.addEventListener('change', show);
   el.addEventListener('keydown', (e) => e.key === 'Enter' && show());
 }
@@ -1240,7 +1235,7 @@ function syncLegend() {
   const gamut = gamutMarks() && params.mode !== 'false';
   const neg = negativeMeaning();
   // Linear mode with the window low below 0: values between it and 0 are shown, not marked.
-  const lowNeg = params.mode === 'linear' && params.loValue !== null;
+  const lowNeg = params.mode === 'linear' && params.lo < 0;
   const onlyBelow = lowNeg ? '. With the window low below 0, only values below it are marked' : '';
   const negLabel = neg[0] === 'negative' ? 'neg' : neg[0];
   if (hist.negLabel !== negLabel) {
@@ -1296,8 +1291,8 @@ function syncControls() {
   $<HTMLInputElement>('isolate').checked = params.isolate;
   channelSel.value = params.channel;
   sensorSel.value = sensorView;
-  if (document.activeElement !== winLo) winLo.value = valueToInput(windowLow(params));
-  if (document.activeElement !== winHi) winHi.value = levelToInput(params.hi);
+  if (document.activeElement !== winLo) winLo.value = valueToInput(params.lo);
+  if (document.activeElement !== winHi) winHi.value = valueToInput(params.hi);
   syncLegend();
 }
 
@@ -1380,8 +1375,9 @@ window.addEventListener('keydown', (e) => {
       sensorView = order[(order.indexOf(sensorView) + 1) % order.length];
     },
     '0': () => image && zoomAt(viewport.clientWidth / 2, viewport.clientHeight / 2, 1 / (window.devicePixelRatio || 1)),
-    '[': () => setWindow(params.lo - 0.5, params.hi - 0.5, true),
-    ']': () => setWindow(params.lo + 0.5, params.hi + 0.5, true),
+    // Half a stop down / up: the low too where it is above 0, else only the high.
+    '[': () => setWindow(params.lo > 0 ? params.lo / Math.SQRT2 : params.lo, params.hi / Math.SQRT2, true),
+    ']': () => setWindow(params.lo > 0 ? params.lo * Math.SQRT2 : params.lo, params.hi * Math.SQRT2, true),
   };
   const fn = actions[e.key];
   if (!fn) return;

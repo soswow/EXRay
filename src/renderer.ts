@@ -1,4 +1,4 @@
-import { CLIP_COLORS, windowLow, type DisplayParams } from './display';
+import { CLIP_COLORS, logWindow, type DisplayParams } from './display';
 import { gridOrigin } from './format';
 
 const VERT = /* glsl */ `#version 300 es
@@ -19,15 +19,15 @@ uniform vec2 u_size;       // image size in px
 uniform vec2 u_offset;     // device px of the image's top-left corner on the canvas
 uniform float u_scale;     // device px per image px
 uniform float u_canvasH;
-uniform float u_lo, u_hi;  // window, log2 of value
-uniform float u_loV;       // linear mode: the window low as a value (may be 0 or negative)
+uniform float u_lo, u_hi;  // window, as values (lo may be 0 or negative)
+uniform float u_logLo, u_logHi; // log and false color: the window in log2 (see logWindow)
 uniform int u_mode;        // 0 log, 1 linear, 2 false color
 uniform int u_transfer;    // linear mode encoding: 0 sRGB, 1 x^(1/2.4), 2 x^(1/2.2), 3 none
-uniform bool u_blackPoint; // linear mode: window low is black; else exposure only (v / 2^hi)
+uniform bool u_blackPoint; // linear mode: window low is black; else exposure only (v / hi)
 uniform bool u_logY;       // log mode, RGB view: log2 of Y sets brightness, R:G:B kept
 uniform int u_channel;     // 0 rgb, 1 r, 2 g, 3 b, 4 luminance, 5 alpha
 uniform bool u_clip, u_isolate, u_bands;
-uniform vec2 u_hover;      // log2 range highlighted from the histogram; x > y means off
+uniform vec2 u_hover;      // values [x, y) highlighted from the histogram, any sign; x > y means off
 // Mosaic: per photosite color R, G, B, the hovered step of its own channel (white balance gives
 // the channels steps of different widths). Off: u_hover for every photosite.
 uniform bool u_hoverBySite;
@@ -60,14 +60,11 @@ float srgb(float x) {
 // Position of a value in the window; < 0 under, > 1 over. Non-positive values are "under".
 // Drives the under / over marks in every mode.
 float windowT(float v) {
-  if (u_mode == 1) {
-    float a = u_loV, b = exp2(u_hi);
-    return (v - a) / (b - a);
-  }
+  if (u_mode == 1) return (v - u_lo) / (u_hi - u_lo);
   if (v <= 0.0) return -1.0;
   float ev = log2(v);
   if (u_mode == 2 && u_bands) ev = floor(ev - u_gridOrigin) + 0.5 + u_gridOrigin;
-  return (ev - u_lo) / (u_hi - u_lo);
+  return (ev - u_logLo) / (u_logHi - u_logLo);
 }
 
 float encode(float x) {
@@ -78,11 +75,11 @@ float encode(float x) {
   return x;
 }
 
-// Display code value for a value at window position t. Linear mode shows an exposure (v / 2^hi)
+// Display code value for a value at window position t. Linear mode shows an exposure (v / hi)
 // unless the black point is on; log and false color show t itself.
 float toDisplay(float v, float t) {
   if (u_mode != 1) return clamp(t, 0.0, 1.0);
-  return encode(u_blackPoint ? t : v / exp2(u_hi));
+  return encode(u_blackPoint ? t : v / u_hi);
 }
 
 float srgbDecode(float x) {
@@ -141,7 +138,7 @@ void main() {
   vec3 disp = u_toDisplay * px.rgb;
   // Marked negative or out of gamut: below 0, or below the window low when linear mode puts that
   // under 0 (the values between are then shown, not marked).
-  float negAt = u_mode == 1 ? min(u_loV, 0.0) : 0.0;
+  float negAt = u_mode == 1 ? min(u_lo, 0.0) : 0.0;
   bool negative, gamut = false;
   if (u_channel != 0) negative = v < negAt;
   else if (u_gamut) {
@@ -200,9 +197,8 @@ void main() {
   }
 
   if (u_hover.x <= u_hover.y) {
-    float ev = v > 0.0 ? log2(v) : -1e9;
     vec2 hr = !u_hoverBySite || site < 0 ? u_hover : site == 0 ? u_hoverR : site == 1 ? u_hoverG : u_hoverB;
-    if (ev >= hr.x && ev < hr.y) color = c_hover;
+    if (v >= hr.x && v < hr.y) color = c_hover;
     else color *= 0.4;
   }
 
@@ -328,9 +324,11 @@ export class Renderer {
     gl.uniform2f(this.u('u_offset'), view.offsetX, view.offsetY);
     gl.uniform1f(this.u('u_scale'), view.scale);
     gl.uniform1f(this.u('u_canvasH'), height);
+    const [logLo, logHi] = logWindow(p);
     gl.uniform1f(this.u('u_lo'), p.lo);
-    gl.uniform1f(this.u('u_hi'), Math.max(p.hi, p.lo + 1e-4));
-    gl.uniform1f(this.u('u_loV'), windowLow(p));
+    gl.uniform1f(this.u('u_hi'), p.hi);
+    gl.uniform1f(this.u('u_logLo'), logLo);
+    gl.uniform1f(this.u('u_logHi'), Math.max(logHi, logLo + 1e-4));
     gl.uniform1i(this.u('u_mode'), MODE[p.mode]);
     gl.uniform1i(this.u('u_transfer'), TRANSFER[p.transfer]);
     gl.uniform1i(this.u('u_blackPoint'), p.blackPoint ? 1 : 0);

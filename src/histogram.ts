@@ -1,7 +1,7 @@
 import type { ChannelHistogram, ChannelStats, DnSource, ExactDistribution } from './types';
 
 /**
- * Histogram layout: one bin per half-float code, 1024 per stop (EV), covering the entire positive
+ * Histogram storage: one bin per half-float code, 1024 per stop, covering the entire positive
  * float32 range, including denormals, so nothing is ever clamped or lost. Zero, NaN and Inf values
  * are counted separately in ChannelStats. Negatives can't go on a log axis, but the linear and
  * sqrt axes show them: they get a mirrored set of the same bins, by magnitude (negBins).
@@ -123,7 +123,7 @@ export class HistogramAccumulator {
   }
 }
 
-/** Prefix sums so any EV range can be summed in O(1). Length NUM_BINS + 1. */
+/** Prefix sums so any range of bins can be summed in O(1). Length NUM_BINS + 1. */
 export function cumulative(bins: Uint32Array): Float64Array {
   const cum = new Float64Array(bins.length + 1);
   let acc = 0;
@@ -135,7 +135,7 @@ export function cumulative(bins: Uint32Array): Float64Array {
 }
 
 /** Interpolated cumulative count at a fractional bin position. */
-export function cumAt(cum: Float64Array, binPos: number): number {
+function cumAt(cum: Float64Array, binPos: number): number {
   if (binPos <= 0) return 0;
   const n = cum.length - 1;
   if (binPos >= n) return cum[n];
@@ -145,30 +145,31 @@ export function cumAt(cum: Float64Array, binPos: number): number {
 }
 
 /**
- * Fractional bin position of an EV: the bin it falls in, plus how far into that bin it lies,
- * linear in value. In code units of the stop (s = 0 … 1024), bin k > 0 spans [k - ½, k + ½);
+ * Fractional bin position of a positive value: the bin it falls in, plus how far into that bin it
+ * lies, linear in value. In code units of the stop (s = 0 … 1024), bin k > 0 spans [k - ½, k + ½);
  * bin 0 spans [-¼, ½), its lower part in the stop below, where codes are half as far apart.
  */
-export function evToBin(ev: number): number {
+function valueToBin(v: number): number {
+  const ev = Math.log2(v);
   const e = Math.floor(ev);
-  const s = (2 ** (ev - e) - 1) * BINS_PER_STOP;
+  const s = (v / 2 ** e - 1) * BINS_PER_STOP;
   const base = (e - EV_ORIGIN) * BINS_PER_STOP;
   if (s < 0.5) return base + (s + 0.25) / 0.75;
   if (s >= BINS_PER_STOP - 0.5) return base + BINS_PER_STOP + ((s - BINS_PER_STOP) / 2 + 0.25) / 0.75;
   return base + s + 0.5;
 }
 
-/** Inverse of evToBin. */
-export function binToEv(bin: number): number {
+/** Inverse of valueToBin. */
+function binToValue(bin: number): number {
   const i = Math.floor(bin), f = bin - i;
   const stop = Math.floor(i / BINS_PER_STOP);
   const k = i - stop * BINS_PER_STOP;
   const s = k === 0 ? 0.75 * f - 0.25 : k + f - 0.5;
-  return stop + EV_ORIGIN + Math.log2(1 + s / BINS_PER_STOP);
+  return 2 ** (stop + EV_ORIGIN) * (1 + s / BINS_PER_STOP);
 }
 
-/** EV at which the given fraction (0..1) of positive values lies below. */
-export function percentileEv(cum: Float64Array, fraction: number): number {
+/** Value below which the given fraction (0..1) of the positive values lies (0 when there are none). */
+export function percentile(cum: Float64Array, fraction: number): number {
   const total = cum[cum.length - 1];
   if (total === 0) return 0;
   const target = fraction * total;
@@ -181,7 +182,43 @@ export function percentileEv(cum: Float64Array, fraction: number): number {
   }
   const inBin = cum[lo + 1] - cum[lo];
   const frac = inBin > 0 ? (target - cum[lo]) / inBin : 0;
-  return binToEv(lo + frac);
+  return binToValue(lo + frac);
+}
+
+/**
+ * A channel's finite values as counts below any value v, negatives and zeros included. Everything
+ * that counts or draws values (curves, tooltip, percent below) goes through this, whatever the
+ * storage: half-float bins, or the exact list of a RAW channel's values.
+ */
+export interface Distribution {
+  /** Finite values below v (strictly). */
+  below(v: number): number;
+  /**
+   * The same for drawing a density, where a value with no width can't be drawn: binned data leaves
+   * exact zeros out, exact values count as spread evenly over their one-integer-wide steps.
+   */
+  drawnBelow(v: number): number;
+  /** Present for exact data (RAW photosites): its distinct values and their steps. */
+  readonly exact?: ExactDistribution;
+  /** Prefix sums of the positive bins (for percentiles). */
+  readonly cum: Float64Array;
+}
+
+/** The Distribution of a channel histogram. */
+export function distribution(h: ChannelHistogram): Distribution {
+  const cum = cumulative(h.bins);
+  const ex = h.exact;
+  if (ex) return { cum, exact: ex, below: (v) => exactBelow(ex, v), drawnBelow: (v) => spreadBelow(ex, v) };
+  const st = h.stats;
+  const negCum = h.negBins && cumulative(h.negBins);
+  const binned = (v: number, zeros: boolean) => {
+    if (v > 0) return st.neg + (zeros ? st.zero : 0) + cumAt(cum, valueToBin(v));
+    // Negatives of magnitude below |v| lie above v. Without negative bins (none, or data from
+    // before they were kept) negatives count as below everything.
+    if (v === 0 || !negCum) return st.neg;
+    return st.neg - cumAt(negCum, valueToBin(-v));
+  };
+  return { cum, below: (v) => binned(v, true), drawnBelow: (v) => binned(v, false) };
 }
 
 /**
