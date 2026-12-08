@@ -28,6 +28,10 @@ uniform bool u_logY;       // log mode, RGB view: log2 of Y sets brightness, R:G
 uniform int u_channel;     // 0 rgb, 1 r, 2 g, 3 b, 4 luminance, 5 alpha
 uniform bool u_clip, u_isolate, u_bands;
 uniform vec2 u_hover;      // log2 range highlighted from the histogram; x > y means off
+// Mosaic: per photosite color R, G, B, the hovered step of its own channel (white balance gives
+// the channels steps of different widths). Off: u_hover for every photosite.
+uniform bool u_hoverBySite;
+uniform vec2 u_hoverR, u_hoverG, u_hoverB;
 uniform vec3 u_weights;
 uniform mat3 u_toDisplay;  // RGB as stored → linear Rec.709 for the screen (identity when it already is)
 
@@ -197,7 +201,8 @@ void main() {
 
   if (u_hover.x <= u_hover.y) {
     float ev = v > 0.0 ? log2(v) : -1e9;
-    if (ev >= u_hover.x && ev < u_hover.y) color = c_hover;
+    vec2 hr = !u_hoverBySite || site < 0 ? u_hover : site == 0 ? u_hoverR : site == 1 ? u_hoverG : u_hoverB;
+    if (ev >= hr.x && ev < hr.y) color = c_hover;
     else color *= 0.4;
   }
 
@@ -297,6 +302,7 @@ export class Renderer {
     mosaic = false,
     toDisplay: number[] | null = null,
     gamutMarks = false,
+    hoverSites: [number, number][] | null = null,
   ) {
     const gl = this.gl;
     const { width, height } = this.canvas;
@@ -335,6 +341,11 @@ export class Renderer {
     gl.uniform1i(this.u('u_bands'), p.bands ? 1 : 0);
     gl.uniform1f(this.u('u_gridOrigin'), gridOrigin());
     gl.uniform2f(this.u('u_hover'), hover ? hover[0] : 1, hover ? hover[1] : 0);
+    gl.uniform1i(this.u('u_hoverBySite'), hover && hoverSites ? 1 : 0);
+    (['u_hoverR', 'u_hoverG', 'u_hoverB'] as const).forEach((name, k) => {
+      const r = hoverSites?.[k] ?? hover;
+      gl.uniform2f(this.u(name), r ? r[0] : 1, r ? r[1] : 0);
+    });
     gl.uniform3f(this.u('u_weights'), weights[0], weights[1], weights[2]);
     // GLSL matrices are column-major; toDisplay is row-major.
     const m = toDisplay ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];

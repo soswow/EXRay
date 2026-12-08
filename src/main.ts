@@ -52,6 +52,8 @@ let rawOptions: Partial<RawOptions> = {};
 /** CSS px per image px, and CSS px offset of the image's top-left corner. */
 const view = { scale: 1, x: 0, y: 0 };
 let hover: [number, number] | null = null;
+/** Mosaic hover per photosite color R, G, B (each its own channel's step), or null. */
+let hoverSites: [number, number][] | null = null;
 /** RAW sensor view: the mosaic of photosites, the demosaiced image, or the mosaic once zoomed in. */
 type SensorView = 'auto' | 'demosaic' | 'mosaic';
 let sensorView: SensorView = pick('sensor', oneOf<SensorView>(['auto', 'mosaic', 'demosaic']), 'auto');
@@ -169,8 +171,9 @@ const hist = new HistogramView($<HTMLCanvasElement>('hist'), $<HTMLCanvasElement
     syncControls();
     requestRender();
   },
-  onHover(range) {
+  onHover(range, sites) {
     hover = range;
+    hoverSites = sites ?? null;
     requestRender();
   },
 });
@@ -250,6 +253,7 @@ function render() {
     mosaicShown(),
     image.displayMatrix,
     gamutMarks(),
+    hoverSites,
   );
   // Mosaic and demosaiced views mark different things; zooming can switch between them.
   syncLegend();
@@ -639,7 +643,7 @@ function showRawLevels(raw: RawImage | undefined) {
   const sameRect = !!area && !!def && area.x === def.x && area.y === def.y && area.w === def.w && area.h === def.h;
   const parts: [string, string, boolean][] = [
     ['area', area?.label ?? raw.options.crop, !sameRect],
-    ['black', usedLabel(raw.blacks, raw.options.black), raw.options.black !== 'libraw'],
+    ['black', usedLabel(raw.blacks, raw.options.black), raw.options.black !== raw.defaultBlack],
     ['white', usedLabel(raw.whites, raw.options.white), raw.options.white !== 'libraw'],
   ];
   // Short on purpose: only what differs from the defaults; the tooltip has all three.
@@ -1058,7 +1062,7 @@ function rawInfo(raw: RawImage): string[] {
   proc.push(['Demosaic', raw.kind === 'cfa' ? 'bilinear (mean of same-color neighbors)' : 'none']);
   out.push('<h2>Processing</h2>', dl2(proc));
   for (const note of raw.notes) out.push(`<p class="note">${esc(note)}</p>`);
-  if (raw.kind === 'cfa' && raw.mode !== '709') out.push('<p class="note">Histogram R/G/B: exact photosite counts, one value per raw integer. Y: luminance of the demosaiced image, in bins one half-float code (1/1024 stop) wide.</p>');
+  if (raw.kind === 'cfa' && raw.mode !== '709') out.push('<p class="note">Histogram R/G/B: exact photosite counts, one value per raw integer. Y: luminance of the demosaiced image, in bins one half-float code wide (1024 per stop).</p>');
   return out;
 }
 

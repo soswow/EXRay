@@ -319,7 +319,9 @@ function read(lr: LibRawClass, key: string): Unpacked {
     blacks.push({
       id: 'libraw',
       label: 'LibRaw',
-      source: `LibRaw black + cblack[] = ${black} + ${cblack.slice(0, 4).join('/')}${cblack[4] && cblack[5] ? ` + ${cblack[4]}×${cblack[5]} pattern` : ''}. For many cameras (Canon included) LibRaw computes this from the masked border and rounds it to integers.`,
+      source:
+        `LibRaw black + cblack[] = ${black} + ${cblack.slice(0, 4).join('/')}${cblack[4] && cblack[5] ? ` + ${cblack[4]}×${cblack[5]} pattern` : ''}. ` +
+        'For some cameras (Canon among them) LibRaw computes this from the masked border: the mean per CFA color, truncated to an integer, so it can sit up to 1 DN below that mean.',
       values: perColor(cellBlacks.libraw!),
     });
     if (noise) {
@@ -327,7 +329,9 @@ function read(lr: LibRawClass, key: string): Unpacked {
       blacks.push({
         id: 'masked',
         label: 'Masked mean',
-        source: `Measured here: mean DN of the masked border after 5σ clipping (${noise.region}, ${noise.used.toLocaleString()} of ${noise.pixels.toLocaleString()} px kept)`,
+        source:
+          `Measured here: mean DN of the masked border after 5σ clipping (${noise.region}, ${noise.used.toLocaleString()} of ${noise.pixels.toLocaleString()} px kept). ` +
+          "Used by default when it is within 1 DN of LibRaw's black in every channel: LibRaw then has the same level as a whole number.",
         values: perColor(noise.cellMean, noise.cellCount),
       });
     }
@@ -442,10 +446,22 @@ function read(lr: LibRawClass, key: string): Unpacked {
 /** Default area: the camera's own crop when known, else LibRaw's visible area. */
 export const defaultCrop = (areas: RawArea[]): CropId => areas[0]?.id ?? 'libraw';
 
+/**
+ * Default black, for any camera: the masked-border mean measured here when it lies within 1 DN of
+ * LibRaw's black in every cell. LibRaw then holds the same level as a whole number, and the mean
+ * keeps the fraction. (For Canon, LibRaw truncates this kind of mean, so its black can sit up to
+ * 1 DN low, and not equally per channel.) Further apart, LibRaw's black comes from somewhere else,
+ * such as the file's metadata, and stays the default.
+ */
+export function defaultBlack(u: Pick<Unpacked, 'cellBlacks'>): BlackSource {
+  const m = u.cellBlacks.masked, l = u.cellBlacks.libraw;
+  return m && l && m.every((v, i) => Math.abs(v - l[i]) < 1) ? 'masked' : 'libraw';
+}
+
 function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDecoded {
   // Options fall back to LibRaw's choices when a source isn't available for this file.
   const area = u.areas.find((a) => a.id === opts.crop) ?? u.areas.find((a) => a.id === defaultCrop(u.areas))!;
-  const blackId: BlackSource = opts.black && u.cellBlacks[opts.black] ? opts.black : 'libraw';
+  const blackId: BlackSource = opts.black && u.cellBlacks[opts.black] ? opts.black : defaultBlack(u);
   const whiteId: WhiteSource = opts.white && (opts.white === 'data' || u.whiteByColor[opts.white]) ? opts.white : 'libraw';
   const n = u.channels;
   const cfa = u.kind === 'cfa';
@@ -639,6 +655,7 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
       ref,
       clip,
       options: { black: blackId, white: whiteId, crop: area.id },
+      defaultBlack: defaultBlack(u),
       blacks: u.blacks,
       whites,
       areas: u.areas,

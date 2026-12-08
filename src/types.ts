@@ -209,6 +209,8 @@ export interface RawImage {
   clip: ({ value: number; white: number; black: number } | null)[];
   /** The levels and area actually used. */
   options: RawOptions;
+  /** The black used when none is picked: the masked-border mean when within 1 DN of LibRaw's, else LibRaw's. */
+  defaultBlack: BlackSource;
   /** All black and white levels the file, LibRaw and the masked border offer, per CFA color. */
   blacks: LevelCandidate<BlackSource>[];
   whites: LevelCandidate<WhiteSource>[];

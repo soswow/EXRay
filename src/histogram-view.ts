@@ -14,8 +14,11 @@ export type XScale = 'log' | 'linear' | 'sqrt';
 interface Callbacks {
   /** The user changed the display window. loValue: a low at or below 0 (linear mode), else null. */
   onWindow(lo: number, hi: number, loValue: number | null): void;
-  /** Hovered EV range (for highlighting pixels), or null. */
-  onHover(range: [number, number] | null): void;
+  /**
+   * Hovered EV range (for highlighting pixels), or null. `sites`: for exact (RAW photosite)
+   * channels, the range per photosite color R, G, B, each its own channel's hovered step.
+   */
+  onHover(range: [number, number] | null, sites?: [number, number][]): void;
 }
 
 const LANE = 20; // window bar at the top of the main histogram, CSS px
@@ -73,6 +76,8 @@ export class HistogramView {
   private negCum: Partial<Record<ChannelKey, Float64Array>> = {};
   /** Exact distributions (RAW photosites), used instead of the log2 bins when present. */
   private exact: Partial<Record<ChannelKey, ExactDistribution>> = {};
+  /** Exact channels read from more than one photosite color (G and G2): the tooltip names it. */
+  private mixedCells: Partial<Record<ChannelKey, boolean>> = {};
   private stats: Partial<Record<ChannelKey, ChannelStats>> = {};
   private total = 0;
   /** Values per channel; RAW photosite channels have fewer values than pixels. */
@@ -136,6 +141,7 @@ export class HistogramView {
       this.cum[k] = cumulative(h.bins);
       this.negCum[k] = h.negBins && cumulative(h.negBins);
       this.exact[k] = h.exact;
+      this.mixedCells[k] = new Set(h.exact?.sources?.flat().map((d) => d.cell)).size > 1;
       this.stats[k] = h.stats;
       const t = h.stats.pos + h.stats.zero + h.stats.neg + h.stats.nan + h.stats.inf;
       this.totals[k] = t || this.total;
@@ -480,8 +486,16 @@ export class HistogramView {
     }
     if (this.steps) {
       // Exactly the hovered values. Those at or below zero have no log2: -1e9 means "all of them".
-      const { lo, hi } = this.steps;
-      this.cb.onHover(hi > 0 ? [lo > 0 ? Math.log2(lo) : -1e9, Math.log2(hi)] : null);
+      const { lo, hi, bars } = this.steps;
+      if (!(hi > 0)) return this.cb.onHover(null);
+      const ev = (a: number, b: number): [number, number] => (b > 0 ? [a > 0 ? Math.log2(a) : -1e9, Math.log2(b)] : [-1e9, -1e9 + 1]);
+      // Each photosite color gets its own channel's step, as the tooltip counts it; a channel
+      // without one (not shown, or its steps too narrow) gets the union, as in the tooltip.
+      const sites = (['R', 'G', 'B'] as const).map((k) => {
+        const ex = this.exact[k], j = bars[k];
+        return ex && j !== undefined ? ev(ex.lo[j], ex.hi[j]) : ev(lo, hi);
+      });
+      this.cb.onHover(ev(lo, hi), sites);
       return;
     }
     // Highlight what sits under the cursor: ±3 CSS px (log axis: at least one bin).
@@ -1044,7 +1058,9 @@ export class HistogramView {
         const above = st.pos + st.zero + st.neg - this.below(k, kb);
         const src = bars === undefined ? [] : ex.sources?.[bars] ?? [];
         const one = src.every((d) => d.dn === src[0].dn);
-        const dn = !src.length ? '' : one ? `DN ${src[0].dn} · ` : `${src.map((d) => `${d.cell} DN ${d.dn}`).join(' · ')} · `;
+        // Where G and G2 photosites share the channel, say which one this step comes from.
+        const cells = this.mixedCells[k] ? `${[...new Set(src.map((d) => d.cell))].join(', ')} ` : '';
+        const dn = !src.length ? '' : one ? `${cells}DN ${src[0].dn} · ` : `${src.map((d) => `${d.cell} DN ${d.dn}`).join(' · ')} · `;
         lines.push(`<span class="k k${k}">${k}</span> ${dn}${density}${pctBelow} below · ${at.toLocaleString()} here · ${above.toLocaleString()} above`);
         continue;
       }
