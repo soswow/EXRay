@@ -680,8 +680,8 @@ function rawMarkers(raw: RawImage): HistMarker[] {
       label: 'white (neutral)',
       color: '#f1f3f5',
       title:
-        `1.0 is the ${raw.ref.name} white level, ${fmtDnLevel(raw.ref.white)} DN (${whiteLabel}). In Rec.709 mode each channel mixes all three camera ` +
-        'channels, so the camera\'s per-channel clip points have no single place on this axis; a neutral at the green white level sits at 1.0.',
+        `1.0 = ${raw.ref.name} white, ${fmtDnLevel(raw.ref.white)} DN (${whiteLabel}). Each Rec.709 channel mixes all three ` +
+        'camera channels, so their clip points have no single place here; a neutral at that white sits at 1.0.',
     });
   } else {
     // One marker per channel clip point; channels that clip at the same place share one.
@@ -704,9 +704,9 @@ function rawMarkers(raw: RawImage): HistMarker[] {
         color: gr.ks.length === 1 ? colors[gr.ks[0]] : '#f1f3f5',
         title:
           (isMax
-            ? `Highest DN in the shown area (the white level in use is Data max): ${detail}. Not where the sensor clips. `
-            : `Clip point, white level in use (${whiteLabel}): ${detail}. `) +
-          `Every photosite is (DN − black)${wbApplied ? ' × WB' : ''} ÷ the ${raw.ref.name} range ${fmtDnLevel(range)} DN, so 1.0 is where ${raw.ref.name} ${isMax ? 'peaks' : 'clips'}.`,
+            ? `Highest DN in the shown area: ${detail}. Data max is the white level in use, so this is not a clip point. `
+            : `Clip point (${whiteLabel}): ${detail}. `) +
+          `Value = (DN − black)${wbApplied ? ' × WB' : ''} ÷ ${raw.ref.name} range ${fmtDnLevel(range)} DN, so 1.0 is where ${raw.ref.name} ${isMax ? 'peaks' : 'clips'}.`,
       });
     }
   }
@@ -720,7 +720,7 @@ function rawMarkers(raw: RawImage): HistMarker[] {
       title: `${c.label}: ${c.values[1]} DN (G), not in use. ${c.source}`,
     }));
   if (raw.fileIntegers) {
-    m.push({ ev: Math.log2(1 / range), label: `1 DN${g}`, color: '#66d9e8', title: `One raw step above black${g ? ' on the green scale' : ''}: below this, values are quantized to single integers` });
+    m.push({ ev: Math.log2(1 / range), label: `1 DN${g}`, color: '#66d9e8', title: `1 DN above black${g ? ' on the green scale' : ''}: one quantization step. 1 → 2 DN is a whole stop, so near here the curve is a few coarse steps` });
   }
   const n = rawNoise(raw);
   if (n?.measurable) {
@@ -729,9 +729,8 @@ function rawMarkers(raw: RawImage): HistMarker[] {
       label: `noise floor σ${g}`,
       color: '#b197fc',
       title:
-        `Noise floor: σ ${n.sigma.toFixed(2)} DN of the masked border (${raw.noise!.region}), ${n.dr!.toFixed(2)} stops below white. ` +
-        'It is what a photosite shows with no light: read noise, ADC quantization, row/column pattern noise and, on long exposures, dark current. ' +
-        'Not the SNR = 1 point: in the lit image, photon shot noise adds to it, so SNR is below 1 at this level.',
+        `Noise floor: σ ${n.sigma.toFixed(2)} DN, ${n.dr!.toFixed(2)} stops below white, measured on the masked border (${raw.noise!.region}). ` +
+        'Noise with no light: read noise, ADC quantization, row/column pattern noise, dark current. Not SNR = 1: shot noise adds to it, so SNR is below 1 here.',
     });
   }
   return m;

@@ -993,13 +993,16 @@ export class HistogramView {
       lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${density}${where}`);
     }
     const near = this.markers.filter((m) => Math.abs(this.xAt(this.uOfEv(m.ev)) - x) <= 4);
-    for (const m of near) lines.push(`<span style="color:${m.color}">${m.title ?? m.label}</span>`);
-    tip.innerHTML = lines.join('<br>');
+    // Marker notes wrap (the readout lines above stay on one line each).
+    const notes = near.map((m) => `<div class="note" style="color:${m.color}">${m.title ?? m.label}</div>`).join('');
+    tip.innerHTML = lines.join('<br>') + notes;
     tip.hidden = false;
+    // Keep it inside the panel: right of the cursor if it fits, else left of it, never past an edge.
     const r = this.main.getBoundingClientRect();
-    const tw = tip.offsetWidth;
-    tip.style.left = `${Math.min(r.width - tw - 4, x + 14)}px`;
-    tip.style.top = `${Math.max(0, y - 10)}px`;
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    const left = x + 14 + tw <= r.width - 4 ? x + 14 : x - 14 - tw;
+    tip.style.left = `${Math.max(4, Math.min(r.width - tw - 4, left))}px`;
+    tip.style.top = `${Math.max(0, Math.min(r.height - th, y - 10))}px`;
   }
 }
 

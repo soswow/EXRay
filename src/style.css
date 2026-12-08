@@ -224,8 +224,10 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
   padding: 5px 8px;
   font: 12px/1.5 var(--mono);
   white-space: nowrap;
+  max-width: calc(100% - 8px);
   z-index: 3;
 }
+.tooltip .note { white-space: normal; max-width: 60ch; margin-top: 2px; }
 .tooltip .k { display: inline-block; width: 1.2em; font-weight: 700; }
 .tooltip .kR { color: #ff7a7a; } .tooltip .kG { color: #7ae68a; } .tooltip .kB { color: #85a8ff; }
 
