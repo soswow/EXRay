@@ -92,11 +92,18 @@ function pooledHistogram(img: DecodedImage): ChannelHistogram | undefined {
     const hs = (['R', 'G', 'B'] as const).map((k) => img.histograms[k]);
     const bins = new Uint32Array(hs[0].bins.length);
     for (const h of hs) for (let i = 0; i < bins.length; i++) bins[i] += h.bins[i];
+    let negBins: Uint32Array | undefined;
+    for (const h of hs) {
+      if (!h.negBins) continue;
+      negBins ??= new Uint32Array(h.negBins.length);
+      for (let i = 0; i < negBins.length; i++) negBins[i] += h.negBins[i];
+    }
     const s = hs.map((h) => h.stats);
     const withPos = s.filter((x) => x.pos);
     const sum = (f: (x: ChannelStats) => number) => s.reduce((a, x) => a + f(x), 0);
     p = {
       bins,
+      negBins,
       stats: {
         zero: sum((x) => x.zero), neg: sum((x) => x.neg), nan: sum((x) => x.nan), inf: sum((x) => x.inf), pos: sum((x) => x.pos),
         minPos: withPos.length ? Math.min(...withPos.map((x) => x.minPos)) : 0,

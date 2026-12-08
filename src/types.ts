@@ -22,6 +22,8 @@ export interface ChannelStats {
 export interface ChannelHistogram {
   /** Counts of positive finite values in log2 bins (see histogram.ts for layout). */
   bins: Uint32Array;
+  /** Counts of negative finite values by magnitude, in the same bins; absent when there are none (and for exact data). */
+  negBins?: Uint32Array;
   stats: ChannelStats;
   /**
    * Exact distribution, for data that only takes a few distinct values (RAW photosites). When

@@ -18,7 +18,10 @@ ctx.onmessage = async (e) => {
     const image = await decode(req.buffer, req.name, req.part, req.layer, req.rawOptions);
     const transfer: Transferable[] = [image.data.buffer];
     if (image.raw) transfer.push(image.raw.dn.buffer);
-    for (const k of Object.keys(image.histograms) as ChannelKey[]) transfer.push(image.histograms[k].bins.buffer);
+    for (const h of Object.values(image.histograms)) {
+      transfer.push(h.bins.buffer);
+      if (h.negBins) transfer.push(h.negBins.buffer);
+    }
     ctx.postMessage({ type: 'result', image }, transfer);
   } catch (err) {
     ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });

@@ -2,8 +2,9 @@ import type { ChannelHistogram, ChannelStats, DnSource, ExactDistribution } from
 
 /**
  * Histogram layout: one bin per half-float code, 1024 per stop (EV), covering the entire positive
- * float32 range, including denormals, so nothing is ever clamped or lost. Zero, negative, NaN and
- * Inf values can't be placed on a log axis; they're counted separately in ChannelStats.
+ * float32 range, including denormals, so nothing is ever clamped or lost. Zero, NaN and Inf values
+ * are counted separately in ChannelStats. Negatives can't go on a log axis, but the linear and
+ * sqrt axes show them: they get a mirrored set of the same bins, by magnitude (negBins).
  *
  * Inside a stop [2^e, 2^(e+1)), bin k holds the half-float code 2^e * (1 + k / 1024) (10-bit
  * mantissa). Most EXR data is half, or was half before, so this is as fine as such data goes: a
@@ -41,6 +42,8 @@ export function emptyStats(): ChannelStats {
  */
 export class HistogramAccumulator {
   readonly bins = new Uint32Array(NUM_BINS);
+  /** Negatives by magnitude, same layout; allocated at the first negative value. */
+  negBins: Uint32Array | null = null;
   zero = 0;
   neg = 0;
   nan = 0;
@@ -72,6 +75,9 @@ export class HistogramAccumulator {
         neg++;
         const v = f32[i];
         if (v < minNeg) minNeg = v;
+        const nb = (this.negBins ??= new Uint32Array(NUM_BINS));
+        // The magnitude's bits: the same bin as the positive value would get.
+        nb[exp === 0 ? binOf(-v) : (((bits & 0x7fffffff) + 0x1000) >>> 13) - (127 + EV_ORIGIN) * BINS_PER_STOP]++;
         continue;
       }
       pos++;
@@ -113,7 +119,7 @@ export class HistogramAccumulator {
       maxPos: this.pos ? bitsToFloat(this.maxPosBits) : 0,
       minNeg: this.minNeg,
     };
-    return { bins: this.bins, stats };
+    return { bins: this.bins, negBins: this.negBins ?? undefined, stats };
   }
 }
 

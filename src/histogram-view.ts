@@ -69,6 +69,8 @@ type Drag =
  */
 export class HistogramView {
   private cum: Partial<Record<ChannelKey, Float64Array>> = {};
+  /** Prefix sums of the negative bins (by magnitude), where a binned channel has negatives. */
+  private negCum: Partial<Record<ChannelKey, Float64Array>> = {};
   /** Exact distributions (RAW photosites), used instead of the log2 bins when present. */
   private exact: Partial<Record<ChannelKey, ExactDistribution>> = {};
   private stats: Partial<Record<ChannelKey, ChannelStats>> = {};
@@ -132,6 +134,7 @@ export class HistogramView {
     for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
       const h = k === 'L' && l ? l : img.histograms[k];
       this.cum[k] = cumulative(h.bins);
+      this.negCum[k] = h.negBins && cumulative(h.negBins);
       this.exact[k] = h.exact;
       this.stats[k] = h.stats;
       const t = h.stats.pos + h.stats.zero + h.stats.neg + h.stats.nan + h.stats.inf;
@@ -586,16 +589,24 @@ export class HistogramView {
 
   /**
    * Finite values of channel k below the value v. Exact for RAW photosites (zero and negatives
-   * included). Binned data only places positive values, interpolating inside a log2 bin;
-   * its zeros and negatives count as lying below any positive v.
+   * included). Binned data interpolates inside a bin, negatives in their mirrored bins.
    */
   private below(k: ChannelKey, v: number) {
     const ex = this.exact[k];
-    if (ex) return exactBelow(ex, v);
+    return ex ? exactBelow(ex, v) : this.binnedBelow(k, v, true);
+  }
+
+  /**
+   * Binned values of channel k below v; zeros (a point mass at 0) only with `zeros`. Negatives
+   * from before they were binned sit "at −∞": counted as below, never drawn.
+   */
+  private binnedBelow(k: ChannelKey, v: number, zeros: boolean) {
     const st = this.stats[k]!;
-    // Negatives can't be placed, so they sit "at −∞": counted as below, never drawn.
-    if (v <= 0) return st.neg;
-    return st.neg + st.zero + cumAt(this.cum[k]!, evToBin(Math.log2(v)));
+    if (v > 0) return st.neg + (zeros ? st.zero : 0) + cumAt(this.cum[k]!, evToBin(Math.log2(v)));
+    const nc = this.negCum[k];
+    if (v === 0 || !nc) return st.neg;
+    // Negatives of magnitude below |v| lie above v.
+    return st.neg - cumAt(nc, evToBin(Math.log2(-v)));
   }
 
   /**
@@ -604,10 +615,10 @@ export class HistogramView {
    */
   private density(k: ChannelKey, u0: number, u1: number) {
     const ex = this.exact[k];
-    // Binned data: positive values only. Exact zeros are a point mass with no width, so on the
-    // linear axis they'd make one column as tall as their count ÷ the column width, and the
-    // curve scaled to that spike would flatten (they're listed in the stats instead).
-    const below = (v: number) => (ex ? spreadBelow(ex, v) : v > 0 ? cumAt(this.cum[k]!, evToBin(Math.log2(v))) : 0);
+    // Binned data leaves out exact zeros: a point mass with no width, so on the linear axis they'd
+    // make one column as tall as their count ÷ the column width, and the curve scaled to that
+    // spike would flatten (they're listed in the stats instead).
+    const below = (v: number) => (ex ? spreadBelow(ex, v) : this.binnedBelow(k, v, false));
     return (below(this.fromU(u1)) - below(this.fromU(u0))) / Math.max(1e-300, u1 - u0);
   }
 
@@ -1037,8 +1048,8 @@ export class HistogramView {
         lines.push(`<span class="k k${k}">${k}</span> ${dn}${density}${pctBelow} below · ${at.toLocaleString()} here · ${above.toLocaleString()} above`);
         continue;
       }
-      // Binned data can't place its negatives, so left of zero it only knows the share at or below 0.
-      const where = ka <= 0 ? `${(((st.neg + (ka === 0 ? 0 : st.zero)) / total) * 100).toFixed(2)}% ≤ 0 (negatives not placed)` : `${pctBelow} below`;
+      // Without negative bins, left of zero it only knows the share at or below 0.
+      const where = ka <= 0 && !this.negCum[k] ? `${(((st.neg + (ka === 0 ? 0 : st.zero)) / total) * 100).toFixed(2)}% ≤ 0 (negatives not placed)` : `${pctBelow} below`;
       lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${density}${where}`);
     }
     const near = this.markers.filter((m) => Math.abs(this.xAt(this.uOfEv(m.ev)) - x) <= 4);
