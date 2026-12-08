@@ -1,39 +1,23 @@
 import type { ChannelHistogram, ChannelStats, DnSource, ExactDistribution } from './types';
 
 /**
- * Histogram layout: BINS_PER_STOP bins per stop (EV), covering the entire positive float32 range,
- * including denormals, so nothing is ever clamped or lost. Zero, negative, NaN and Inf values
- * can't be placed on a log axis; they're counted separately in ChannelStats.
+ * Histogram layout: one bin per half-float code, 1024 per stop (EV), covering the entire positive
+ * float32 range, including denormals, so nothing is ever clamped or lost. Zero, negative, NaN and
+ * Inf values can't be placed on a log axis; they're counted separately in ChannelStats.
  *
- * Inside a stop [2^e, 2^(e+1)), bin k covers the values 2^e * (1 + [SUB_START[k], SUB_START[k+1]) / 1024):
- * nominally 1/BINS_PER_STOP of a stop, with its edges moved to the nearest of 1024 evenly spaced
- * points. Those points are where half-float codes lie (10-bit mantissa), and most EXR data is half
- * or was half before. A bin then holds a whole number of codes (11 … 22), and evToBin / binToEv use
- * each bin's true width. With exact log2 edges instead, bins would catch ±1 code of 11 … 22 and
- * half data would draw a ±5 % saw repeating every stop.
+ * Inside a stop [2^e, 2^(e+1)), bin k holds the half-float code 2^e * (1 + k / 1024) (10-bit
+ * mantissa). Most EXR data is half, or was half before, so this is as fine as such data goes: a
+ * drawn step is one code wide. A bin covers what rounds to its code, as converting to half does:
+ * half a code to either side. So float32 values go to the nearest code, and bin 0 of a stop also
+ * covers the quarter code below 2^e (codes are half as far apart there), 3/4 of a code in all.
+ * Bins as [code, next code) instead would give that code only its upper half: a notch at every
+ * power of two in half data. Inside a bin, counts are taken as spread evenly in value; that's how
+ * cumAt interpolates and how a pixel column takes its part of a bin.
  */
-export const BINS_PER_STOP = 64;
+export const BINS_PER_STOP = 1024;
 export const EV_ORIGIN = -150; // smallest float32 denormal is 2^-149
 export const EV_END = 129; // largest float32 is just under 2^128
 export const NUM_BINS = (EV_END - EV_ORIGIN) * BINS_PER_STOP;
-
-/** SUB_START[k]: the first of the 1024 mantissa slots in sub-stop bin k; SUB_START[BINS_PER_STOP] = 1024. */
-const SUB_START = (() => {
-  const s = new Uint16Array(BINS_PER_STOP + 1);
-  for (let k = 0; k <= BINS_PER_STOP; k++) s[k] = Math.round((2 ** (k / BINS_PER_STOP) - 1) * 1024);
-  return s;
-})();
-
-/** Maps the top 10 mantissa bits (a slot) to its sub-stop bin. */
-const SUB_LUT = (() => {
-  const lut = new Uint8Array(1024);
-  let k = 0;
-  for (let i = 0; i < 1024; i++) {
-    while (SUB_START[k + 1] <= i) k++;
-    lut[i] = k;
-  }
-  return lut;
-})();
 
 /** Bin of a positive finite value. The slow path, for denormals and exact histograms. */
 function binOf(v: number): number {
@@ -41,7 +25,8 @@ function binOf(v: number): number {
   let r = v / 2 ** e;
   if (r < 1) (e--, (r *= 2));
   else if (r >= 2) (e++, (r /= 2));
-  return (e - EV_ORIGIN) * BINS_PER_STOP + SUB_LUT[Math.min(1023, Math.floor((r - 1) * 1024))];
+  // The nearest code; past the last one it's the next stop's bin 0.
+  return (e - EV_ORIGIN) * BINS_PER_STOP + Math.round((r - 1) * BINS_PER_STOP);
 }
 
 export function emptyStats(): ChannelStats {
@@ -50,8 +35,9 @@ export function emptyStats(): ChannelStats {
 
 /**
  * Accumulates a histogram of `count` values read from `src` at `start`, `start + stride`, ...
- * Uses the float bit pattern directly: exponent gives the whole stop, a LUT on the
- * mantissa gives the fraction. Much faster than Math.log2 per value.
+ * Uses the float bit pattern directly: rounded to 10 mantissa bits (half-float precision), the
+ * exponent gives the whole stop and the mantissa the code inside it; a carry out of the mantissa
+ * lands on the next stop's first code. Much faster than Math.log2 per value.
  */
 export class HistogramAccumulator {
   readonly bins = new Uint32Array(NUM_BINS);
@@ -96,7 +82,7 @@ export class HistogramAccumulator {
         // Denormal: rare, so the slow path is fine.
         bin = binOf(f32[i]);
       } else {
-        bin = (exp - 127 - EV_ORIGIN) * BINS_PER_STOP + SUB_LUT[(bits >>> 13) & 1023];
+        bin = ((bits + 0x1000) >>> 13) - (127 + EV_ORIGIN) * BINS_PER_STOP;
       }
       bins[bin]++;
     }
@@ -153,24 +139,26 @@ export function cumAt(cum: Float64Array, binPos: number): number {
 }
 
 /**
- * Fractional bin position of an EV: the bin it falls in, plus how far into that bin's true width
- * it lies, linear in value (half codes are evenly spaced in value inside a bin).
+ * Fractional bin position of an EV: the bin it falls in, plus how far into that bin it lies,
+ * linear in value. In code units of the stop (s = 0 … 1024), bin k > 0 spans [k - ½, k + ½);
+ * bin 0 spans [-¼, ½), its lower part in the stop below, where codes are half as far apart.
  */
 export function evToBin(ev: number): number {
   const e = Math.floor(ev);
-  const s = (2 ** (ev - e) - 1) * 1024;
-  const k = SUB_LUT[Math.min(1023, Math.floor(s))];
-  const f = (s - SUB_START[k]) / (SUB_START[k + 1] - SUB_START[k]);
-  return (e - EV_ORIGIN) * BINS_PER_STOP + k + f;
+  const s = (2 ** (ev - e) - 1) * BINS_PER_STOP;
+  const base = (e - EV_ORIGIN) * BINS_PER_STOP;
+  if (s < 0.5) return base + (s + 0.25) / 0.75;
+  if (s >= BINS_PER_STOP - 0.5) return base + BINS_PER_STOP + ((s - BINS_PER_STOP) / 2 + 0.25) / 0.75;
+  return base + s + 0.5;
 }
 
 /** Inverse of evToBin. */
 export function binToEv(bin: number): number {
-  const i = Math.floor(bin);
+  const i = Math.floor(bin), f = bin - i;
   const stop = Math.floor(i / BINS_PER_STOP);
   const k = i - stop * BINS_PER_STOP;
-  const s = SUB_START[k] + (bin - i) * (SUB_START[k + 1] - SUB_START[k]);
-  return stop + EV_ORIGIN + Math.log2(1 + s / 1024);
+  const s = k === 0 ? 0.75 * f - 0.25 : k + f - 0.5;
+  return stop + EV_ORIGIN + Math.log2(1 + s / BINS_PER_STOP);
 }
 
 /** EV at which the given fraction (0..1) of positive values lies below. */

@@ -723,8 +723,10 @@ export class HistogramView {
       }
     }
 
-    // Histogram curves: compute densities per device pixel column. An exact value (RAW DN) counts
-    // as spread over its one-integer-wide bar, so zoomed in it reads as one flat step.
+    // Histogram curves: compute densities per device pixel column, from prefix sums, so a column
+    // spanning many bins sums them all exactly, and one inside a bin takes its share of it.
+    // A bin (one half-float code) or an exact value (RAW DN, spread over its one-integer-wide
+    // bar) wider than a column reads as one flat step.
     const cols = Math.max(1, Math.round(w * dpr));
     const keys = this.shownKeys();
     const dens: Record<string, Float64Array> = {};

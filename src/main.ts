@@ -1045,7 +1045,7 @@ function rawInfo(raw: RawImage): string[] {
   proc.push(['Demosaic', raw.kind === 'cfa' ? 'bilinear (mean of same-color neighbors)' : 'none']);
   out.push('<h2>Processing</h2>', dl2(proc));
   for (const note of raw.notes) out.push(`<p class="note">${esc(note)}</p>`);
-  if (raw.kind === 'cfa' && raw.mode !== '709') out.push('<p class="note">Histogram R/G/B: exact photosite counts, one value per raw integer. Y: luminance of the demosaiced image, in 1/64-stop bins.</p>');
+  if (raw.kind === 'cfa' && raw.mode !== '709') out.push('<p class="note">Histogram R/G/B: exact photosite counts, one value per raw integer. Y: luminance of the demosaiced image, in bins one half-float code (1/1024 stop) wide.</p>');
   return out;
 }
 
