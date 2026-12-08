@@ -1,8 +1,8 @@
 import './style.css';
 import { COLORMAPS, colormapLut, type ColormapId } from './colormaps';
-import { CLIP_COLORS, clampWindow, LOG_OF, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
+import { CLIP_COLORS, clampWindow, LOG_OF, windowLow, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
-import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fromStops, gridCeil, gridFloor, inputToLevel, levelToInput, setRawReadout, SHOW_STOPS } from './format';
+import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fromStops, gridCeil, gridFloor, inputToLevel, inputToValue, levelToInput, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentileEv } from './histogram';
 import { HistogramView, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { Renderer } from './renderer';
@@ -34,6 +34,7 @@ const params: DisplayParams = {
   channel: pick('channel', oneOf<ViewChannel>(['rgb', 'l', 'r', 'g', 'b', 'a']), 'rgb'),
   lo: SHOW_STOPS ? fromStops(-6) : -8,
   hi: SHOW_STOPS ? fromStops(6) : 4,
+  loValue: null,
   colormap: pick('colormap', oneOf(Object.keys(COLORMAPS) as ColormapId[]), 'turbo'),
   transfer: pick('transfer', oneOf(TRANSFERS.map((t) => t.id)), 'srgb'),
   blackPoint: pick('blackPoint', isBool, false),
@@ -156,9 +157,8 @@ try {
 renderer.setLut(colormapLut(params.colormap));
 
 const hist = new HistogramView($<HTMLCanvasElement>('hist'), $<HTMLCanvasElement>('hist-overview'), $('hist-tip'), {
-  onWindow(lo, hi) {
-    params.lo = lo;
-    params.hi = hi;
+  onWindow(lo, hi, loValue) {
+    setWindow(lo, hi, false, loValue);
     syncControls();
     requestRender();
   },
@@ -406,7 +406,7 @@ function setImage(img: DecodedImage, keepView: boolean) {
     else autoWindow();
     fitImage();
   } else {
-    setWindow(params.lo, params.hi, true); // the new layer may have a different range
+    setWindow(params.lo, params.hi, true, params.loValue); // the new layer may have a different range
   }
   syncControls(); // window inputs: the range or their units (RAW mode) may have changed
   renderInfo();
@@ -415,9 +415,16 @@ function setImage(img: DecodedImage, keepView: boolean) {
 
 // ---------- window ----------
 
-/** Sets the display window, kept inside the image's data range. */
-function setWindow(lo: number, hi: number, keepSpan = false) {
-  [params.lo, params.hi] = clampWindow(lo, hi, hist.dataRange(), keepSpan);
+/**
+ * Sets the display window, kept inside the image's data range. loValue: a low at or below 0, kept
+ * in linear mode down to the lowest value in the data; `lo` then goes to the bottom of the
+ * positive range.
+ */
+function setWindow(lo: number, hi: number, keepSpan = false, loValue: number | null = null) {
+  const range = hist.dataRange(), floor = hist.dataFloor();
+  params.loValue = loValue !== null && floor !== null && params.mode === 'linear' ? Math.min(0, Math.max(loValue, floor)) : null;
+  const below = loValue !== null && !!range;
+  [params.lo, params.hi] = clampWindow(below ? -Infinity : lo, hi, range, keepSpan && !below);
 }
 
 function autoWindow() {
@@ -1133,9 +1140,12 @@ for (const id of ['bands', 'clip', 'isolate', 'blackPoint'] as const) {
 
 const winLo = $<HTMLInputElement>('win-lo'), winHi = $<HTMLInputElement>('win-hi');
 const onWinInput = () => {
-  const lo = inputToLevel(parseFloat(winLo.value)), hi = inputToLevel(parseFloat(winHi.value));
-  if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) {
-    setWindow(lo, hi);
+  const loV = inputToValue(parseFloat(winLo.value)), hi = inputToLevel(parseFloat(winHi.value));
+  // Linear mode: a low at or below 0 is kept as a value (log2 has none).
+  const below = params.mode === 'linear' && loV <= 0;
+  const lo = below ? -Infinity : loV > 0 ? Math.log2(loV) : NaN;
+  if ((below || Number.isFinite(lo)) && Number.isFinite(hi) && hi > lo) {
+    setWindow(lo, hi, false, below ? loV : null);
     requestRender();
   }
 };
@@ -1154,7 +1164,7 @@ winLo.addEventListener('input', onWinInput);
 winHi.addEventListener('input', onWinInput);
 // On commit, show the window as it actually is (typed values may have been clamped).
 for (const [el, side] of [[winLo, 'lo'], [winHi, 'hi']] as const) {
-  const show = () => (el.value = levelToInput(params[side]));
+  const show = () => (el.value = side === 'lo' ? valueToInput(windowLow(params)) : levelToInput(params.hi));
   el.addEventListener('change', show);
   el.addEventListener('keydown', (e) => e.key === 'Enter' && show());
 }
@@ -1218,12 +1228,15 @@ function syncLegend() {
   const perChannel = params.channel === 'rgb' && !byY && !image?.luminanceOnly && !mosaicShown();
   const gamut = gamutMarks() && params.mode !== 'false';
   const neg = negativeMeaning();
+  // Linear mode with the window low below 0: values between it and 0 are shown, not marked.
+  const lowNeg = params.mode === 'linear' && params.loValue !== null;
+  const onlyBelow = lowNeg ? '. With the window low below 0, only values below it are marked' : '';
   const negLabel = neg[0] === 'negative' ? 'neg' : neg[0];
   if (hist.negLabel !== negLabel) {
     hist.negLabel = negLabel;
     hist.redraw();
   }
-  const key = [byY, perChannel, gamut, data, ...neg].join('|');
+  const key = [byY, perChannel, gamut, data, lowNeg, ...neg].join('|');
   if (key === legendKey) return;
   legendKey = key;
   const what = byY ? (data ? "The components' mix (by the Y coefficients)" : 'Y') : perChannel ? '' : mosaicShown() ? 'The photosite' : '';
@@ -1231,12 +1244,12 @@ function syncLegend() {
     under: ['under', perChannel ? 'Every channel below the window low' : `${what || 'Value'} below the window low`],
     over: ['over', perChannel ? 'Any channel above the window high, as shown on screen' : `${what || 'Value'} above the window high`],
     nan: ['NaN/Inf', 'Not a number, or infinite'],
-    negative: neg,
+    negative: [neg[0], neg[1] + onlyBelow],
     gamut: [
       'out of gamut',
       image?.raw
-        ? 'A Rec.709 channel below 0 while Y ≥ 0: a color outside Rec.709, or noise near black. Clipped to 0 on screen'
-        : 'A channel below 0 on screen while Y ≥ 0: a color outside Rec.709, the screen\'s primaries. Clipped to 0 on screen',
+        ? `A Rec.709 channel below 0 while Y ≥ 0: a color outside Rec.709, or noise near black. Clipped to 0 on screen${onlyBelow}`
+        : `A channel below 0 on screen while Y ≥ 0: a color outside Rec.709, the screen's primaries. Clipped to 0 on screen${onlyBelow}`,
     ],
   };
   legend.querySelectorAll<HTMLElement>('span').forEach((s) => {
@@ -1272,7 +1285,7 @@ function syncControls() {
   $<HTMLInputElement>('isolate').checked = params.isolate;
   channelSel.value = params.channel;
   sensorSel.value = sensorView;
-  if (document.activeElement !== winLo) winLo.value = levelToInput(params.lo);
+  if (document.activeElement !== winLo) winLo.value = valueToInput(windowLow(params));
   if (document.activeElement !== winHi) winHi.value = levelToInput(params.hi);
   syncLegend();
 }

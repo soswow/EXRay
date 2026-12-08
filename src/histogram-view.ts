@@ -1,5 +1,5 @@
 import { colormapLut } from './colormaps';
-import { CLIP_COLORS, clampWindow, evToDisplay, MIN_WINDOW, type DisplayParams } from './display';
+import { CLIP_COLORS, clampWindow, evToDisplay, MIN_WINDOW, valueToDisplay, windowLow, type DisplayParams } from './display';
 import { barAfter, BINS_PER_STOP, cumAt, cumulative, EV_END, EV_ORIGIN, evToBin, exactBelow, percentileEv, spreadBelow } from './histogram';
 import { escapeHtml, fmtDn, fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, gridOrigin, rawReadout, rawRefName, SHOW_STOPS } from './format';
 import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage, ExactDistribution } from './types';
@@ -12,8 +12,8 @@ export type YScale = 'linear' | 'sqrt' | 'log';
 export type XScale = 'log' | 'linear' | 'sqrt';
 
 interface Callbacks {
-  /** The user changed the display window. */
-  onWindow(lo: number, hi: number): void;
+  /** The user changed the display window. loValue: a low at or below 0 (linear mode), else null. */
+  onWindow(lo: number, hi: number, loValue: number | null): void;
   /** Hovered EV range (for highlighting pixels), or null. */
   onHover(range: [number, number] | null): void;
 }
@@ -55,7 +55,7 @@ type Drag =
   | { kind: 'pan'; startX: number; v0: number; v1: number }
   | { kind: 'lo' | 'hi' }
   | { kind: 'move'; startU: number; loU: number; hiU: number }
-  | { kind: 'select'; anchor: number }
+  | { kind: 'select'; anchor: number; anchorU: number }
   | { kind: 'ov-pan'; startX: number; v0: number; v1: number }
   | { kind: 'ov-lo' | 'ov-hi' };
 
@@ -142,6 +142,14 @@ export class HistogramView {
       }
     }
     this.range = Number.isFinite(lo) ? [lo, hi] : null;
+    let floor = Infinity;
+    for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
+      const st = this.stats[k], ex = this.exact[k];
+      if (st?.neg) floor = Math.min(floor, st.minNeg);
+      else if (st?.zero) floor = Math.min(floor, 0);
+      if (ex?.values.length && ex.values[0] <= 0) floor = Math.min(floor, ex.values[0]);
+    }
+    this.floor = Number.isFinite(floor) ? floor : null;
     this.computeExtent();
     this.fitView();
   }
@@ -182,22 +190,23 @@ export class HistogramView {
         this.focus = this.extent;
       }
     } else {
-      // From the lowest exact value (RAW: below black) or 0, to the largest value in any channel.
-      let lo = 0, hi = 0;
-      for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
-        const ex = this.exact[k];
-        if (ex?.values.length) lo = Math.min(lo, ex.values[0]);
-        hi = Math.max(hi, this.stats[k]!.maxPos);
-      }
+      // From the lowest value in any channel (RAW: below black; Rec.709: channels outside its
+      // gamut) or 0, to the largest. Binned data can't place its negatives on the curve, but the
+      // window low can still be set among them.
+      let lo = Math.min(0, this.floor ?? 0), hi = 0;
+      for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) hi = Math.max(hi, this.stats[k]!.maxPos);
       // Reference markers (e.g. the RAW white level) stay reachable even above the data.
       for (const m of this.markers) hi = Math.max(hi, 2 ** m.ev);
       if (!(hi > lo)) hi = lo + 1;
       const e0 = this.toU(lo), e1 = this.toU(hi), pad = (e1 - e0) * 0.02;
       this.extent = [e0 - pad, e1 + pad];
       // Focus: the bulk of the luminance, and every reference marker (e.g. RAW white levels).
+      // Negatives only down to as far below 0 as that reaches above it, so far outliers don't
+      // squeeze the view (the overview and Fit still show them).
       let f1 = statsL.pos ? 2 ** percentileEv(cumL, 0.9995) * 1.25 : hi;
       for (const m of this.markers) f1 = Math.max(f1, 2 ** m.ev * 1.03);
-      this.focus = [this.extent[0], Math.min(this.extent[1], this.toU(f1))];
+      const f0 = this.toU(Math.max(lo, -f1)) - pad;
+      this.focus = [Math.max(this.extent[0], f0), Math.min(this.extent[1], this.toU(f1))];
     }
     [this.v0, this.v1] = this.focus;
     this.redraw();
@@ -232,7 +241,26 @@ export class HistogramView {
   }
   /** log2 of the value under x, kept finite (for window edits; the window is clamped to the data anyway). */
   private evAtX(x: number) {
-    return Math.max(this.evOfU(this.uAt(x)), (this.range?.[0] ?? EV_ORIGIN) - 1);
+    return this.evAtU(this.uAt(x));
+  }
+  private evAtU(u: number) {
+    return Math.max(this.evOfU(u), (this.range?.[0] ?? EV_ORIGIN) - 1);
+  }
+  /**
+   * Whether a window low at axis units u is a value at or below 0, kept as such: linear display
+   * mode on a linear or sqrt axis, when the data goes that low (log2 has no such value).
+   */
+  private lowBelowZero(u: number) {
+    return this.xScale !== 'log' && this.display?.mode === 'linear' && this.floor !== null && this.fromU(u) <= 0;
+  }
+  /** The window low in axis units: a value at or below 0 where one is set, else log2. */
+  private loU(p: DisplayParams = this.display) {
+    const v = windowLow(p);
+    return this.xScale !== 'log' && v <= 0 ? this.toU(v) : this.uOfEv(p.lo);
+  }
+  /** The current window's low at or below 0, or null. */
+  private get loValue() {
+    return this.display.mode === 'linear' ? this.display.loValue : null;
   }
   /** Smallest/largest view span and how far the view may go, in axis units. */
   private limits() {
@@ -244,9 +272,15 @@ export class HistogramView {
   private focus: [number, number] = [-10, 10];
   /** log2 of the smallest and largest positive value in any channel; the window stays inside it. */
   private range: [number, number] | null = null;
+  /** Lowest value at or below 0 in any channel, or null when all are positive. */
+  private floor: number | null = null;
 
   dataRange() {
     return this.range;
+  }
+  /** How far below 0 a window low may go (linear mode), or null: not at all. */
+  dataFloor() {
+    return this.floor;
   }
 
   cumFor(k: ChannelKey) {
@@ -302,10 +336,15 @@ export class HistogramView {
     this.emitHover();
   }
 
-  private setWindow(lo: number, hi: number, keepSpan = false) {
+  private setWindow(lo: number, hi: number, keepSpan = false, loValue: number | null = null) {
     if (hi < lo) [lo, hi] = [hi, lo];
     if (hi - lo < MIN_WINDOW) hi = lo + MIN_WINDOW;
-    this.cb.onWindow(...clampWindow(lo, hi, this.range, keepSpan));
+    this.cb.onWindow(...clampWindow(lo, hi, this.range, keepSpan), loValue);
+  }
+  /** Window from axis units u0 < u1; the low stays a value where it is at or below 0. */
+  private setWindowU(u0: number, u1: number) {
+    if (this.lowBelowZero(u0)) this.setWindow(-Infinity, this.evAtU(u1), false, Math.max(this.fromU(u0), this.floor!));
+    else this.setWindow(this.evAtU(u0), this.evAtU(u1));
   }
 
   /**
@@ -314,10 +353,11 @@ export class HistogramView {
    */
   private moveWindow(loU: number, hiU: number, du: number) {
     if (!this.range) return;
-    const a = this.uOfEv(this.range[0]), b = this.uOfEv(Math.max(this.range[1], this.range[0] + MIN_WINDOW));
+    const neg = this.lowBelowZero(this.toU(0));
+    const a = neg ? this.toU(this.floor!) : this.uOfEv(this.range[0]), b = this.uOfEv(Math.max(this.range[1], this.range[0] + MIN_WINDOW));
     const span = Math.min(hiU - loU, b - a);
     const lo = Math.min(Math.max(loU + du, a), b - span);
-    this.setWindow(this.evOfU(lo), this.evOfU(lo + span));
+    this.setWindowU(lo, lo + span);
   }
 
   // ---------- interaction: main ----------
@@ -330,7 +370,7 @@ export class HistogramView {
     };
 
     const hitTest = (x: number, y: number, shift: boolean): Drag['kind'] => {
-      const loX = this.xAt(this.uOfEv(this.display.lo)), hiX = this.xAt(this.uOfEv(this.display.hi));
+      const loX = this.xAt(this.loU()), hiX = this.xAt(this.uOfEv(this.display.hi));
       if (shift) return 'select';
       if (Math.abs(x - loX) <= EDGE_GRAB && Math.abs(x - loX) <= Math.abs(x - hiX)) return 'lo';
       if (Math.abs(x - hiX) <= EDGE_GRAB) return 'hi';
@@ -350,10 +390,10 @@ export class HistogramView {
       switch (kind) {
         case 'pan': this.drag = { kind, startX: x, v0: this.v0, v1: this.v1 }; el.style.cursor = 'grabbing'; break;
         case 'move':
-          this.drag = { kind, startU: this.uAt(x), loU: this.uOfEv(this.display.lo), hiU: this.uOfEv(this.display.hi) };
+          this.drag = { kind, startU: this.uAt(x), loU: this.loU(), hiU: this.uOfEv(this.display.hi) };
           el.style.cursor = 'grabbing';
           break;
-        case 'select': this.drag = { kind, anchor: ev }; break;
+        case 'select': this.drag = { kind, anchor: ev, anchorU: this.uAt(x) }; break;
         default: this.drag = { kind: kind as 'lo' | 'hi' };
       }
     });
@@ -371,10 +411,18 @@ export class HistogramView {
             this.setView(d.v0 - dEv, d.v1 - dEv);
             break;
           }
-          case 'lo': this.setWindow(Math.min(ev, this.display.hi - MIN_WINDOW), this.display.hi); break;
-          case 'hi': this.setWindow(this.display.lo, Math.max(ev, this.display.lo + MIN_WINDOW)); break;
+          case 'lo':
+            if (this.lowBelowZero(this.uAt(x))) this.setWindowU(this.uAt(x), this.uOfEv(this.display.hi));
+            else this.setWindow(Math.min(ev, this.display.hi - MIN_WINDOW), this.display.hi);
+            break;
+          case 'hi': this.setWindow(this.display.lo, Math.max(ev, this.display.lo + MIN_WINDOW), false, this.loValue); break;
           case 'move': this.moveWindow(d.loU, d.hiU, this.uAt(x) - d.startU); break;
-          case 'select': this.setWindow(d.anchor, ev); break;
+          case 'select': {
+            const u = this.uAt(x);
+            if (this.lowBelowZero(Math.min(u, d.anchorU))) this.setWindowU(Math.min(u, d.anchorU), Math.max(u, d.anchorU));
+            else this.setWindow(d.anchor, ev);
+            break;
+          }
         }
       }
       this.hoverX = d && d.kind !== 'pan' ? null : x;
@@ -762,7 +810,7 @@ export class HistogramView {
     }
 
     // Shade outside the window.
-    const loX = this.xAt(this.uOfEv(p.lo)), hiX = this.xAt(this.uOfEv(p.hi));
+    const loX = this.xAt(this.loU(p)), hiX = this.xAt(this.uOfEv(p.hi));
     g.fillStyle = 'rgba(0,0,0,0.45)';
     if (loX > 0) g.fillRect(0, plotTop, Math.min(w, loX), plotH);
     if (hiX < w) g.fillRect(Math.max(0, hiX), plotTop, w - Math.max(0, hiX), plotH);
@@ -866,8 +914,9 @@ export class HistogramView {
     const lut = colormapLut(p.mode === 'false' ? p.colormap : 'gray');
     const img = g.createImageData(Math.max(1, Math.round(w)), 1);
     for (let x = 0; x < img.width; x++) {
-      const ev = this.evOfU(this.uAt(x + 0.5));
-      const { pos, level } = evToDisplay(ev, p);
+      const u = this.uAt(x + 0.5);
+      // Linear mode on a linear axis: by value, so a window low below 0 shows there too.
+      const { pos, level } = p.mode === 'linear' && this.xScale !== 'log' ? valueToDisplay(this.fromU(u), p) : evToDisplay(this.evOfU(u), p);
       let rgb: readonly number[];
       if (pos < 0 && p.clip) rgb = CLIP_COLORS.under.map((c) => c * 0.6);
       else if (pos > 1 && p.clip) rgb = CLIP_COLORS.over.map((c) => c * 0.6);
@@ -887,8 +936,8 @@ export class HistogramView {
     g.drawImage(strip, 0, 0, w, LANE - 2);
 
     // Window label in the lane.
-    const loX = this.xAt(this.uOfEv(p.lo)), hiX = this.xAt(this.uOfEv(p.hi));
-    const label = fmtRange(p.lo, p.hi);
+    const loX = this.xAt(this.loU(p)), hiX = this.xAt(this.uOfEv(p.hi));
+    const label = fmtRange(p.lo, p.hi, p.mode === 'linear' ? p.loValue : null);
     g.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
     const tw = g.measureText(label).width + 10;
     const cx = Math.min(w - tw / 2 - 2, Math.max(tw / 2 + 2, (Math.max(0, loX) + Math.min(w, hiX)) / 2));
@@ -921,7 +970,7 @@ export class HistogramView {
     }
     // Display window.
     g.fillStyle = 'rgba(255,176,46,0.16)';
-    const lx = xAt(this.uOfEv(this.display.lo)), hx = xAt(this.uOfEv(this.display.hi));
+    const lx = xAt(this.loU()), hx = xAt(this.uOfEv(this.display.hi));
     g.fillRect(lx, 0, hx - lx, h);
     // Visible range.
     const a = xAt(this.v0), b = xAt(this.v1);

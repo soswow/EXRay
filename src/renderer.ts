@@ -1,4 +1,4 @@
-import { CLIP_COLORS, type DisplayParams } from './display';
+import { CLIP_COLORS, windowLow, type DisplayParams } from './display';
 import { gridOrigin } from './format';
 
 const VERT = /* glsl */ `#version 300 es
@@ -20,6 +20,7 @@ uniform vec2 u_offset;     // device px of the image's top-left corner on the ca
 uniform float u_scale;     // device px per image px
 uniform float u_canvasH;
 uniform float u_lo, u_hi;  // window, log2 of value
+uniform float u_loV;       // linear mode: the window low as a value (may be 0 or negative)
 uniform int u_mode;        // 0 log, 1 linear, 2 false color
 uniform int u_transfer;    // linear mode encoding: 0 sRGB, 1 x^(1/2.4), 2 x^(1/2.2), 3 none
 uniform bool u_blackPoint; // linear mode: window low is black; else exposure only (v / 2^hi)
@@ -56,7 +57,7 @@ float srgb(float x) {
 // Drives the under / over marks in every mode.
 float windowT(float v) {
   if (u_mode == 1) {
-    float a = exp2(u_lo), b = exp2(u_hi);
+    float a = u_loV, b = exp2(u_hi);
     return (v - a) / (b - a);
   }
   if (v <= 0.0) return -1.0;
@@ -134,13 +135,16 @@ void main() {
   bool special = u_channel == 0 ? (isSpecial(px.r) || isSpecial(px.g) || isSpecial(px.b)) : isSpecial(v);
   // What the screen gets in the RGB view: linear Rec.709, or the file's RGB when that already is.
   vec3 disp = u_toDisplay * px.rgb;
+  // Marked negative or out of gamut: below 0, or below the window low when linear mode puts that
+  // under 0 (the values between are then shown, not marked).
+  float negAt = u_mode == 1 ? min(u_loV, 0.0) : 0.0;
   bool negative, gamut = false;
-  if (u_channel != 0) negative = v < 0.0;
+  if (u_channel != 0) negative = v < negAt;
   else if (u_gamut) {
-    negative = v < 0.0;
+    negative = v < negAt;
     // False color shows Y only, so the gamut has no say there.
-    gamut = !negative && u_mode != 2 && any(lessThan(disp, vec3(0.0)));
-  } else negative = px.r < 0.0 || px.g < 0.0 || px.b < 0.0;
+    gamut = !negative && u_mode != 2 && any(lessThan(disp, vec3(negAt)));
+  } else negative = px.r < negAt || px.g < negAt || px.b < negAt;
 
   vec3 color;
   bool over, under;
@@ -320,6 +324,7 @@ export class Renderer {
     gl.uniform1f(this.u('u_canvasH'), height);
     gl.uniform1f(this.u('u_lo'), p.lo);
     gl.uniform1f(this.u('u_hi'), Math.max(p.hi, p.lo + 1e-4));
+    gl.uniform1f(this.u('u_loV'), windowLow(p));
     gl.uniform1i(this.u('u_mode'), MODE[p.mode]);
     gl.uniform1i(this.u('u_transfer'), TRANSFER[p.transfer]);
     gl.uniform1i(this.u('u_blackPoint'), p.blackPoint ? 1 : 0);

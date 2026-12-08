@@ -59,6 +59,12 @@ export interface DisplayParams {
   channel: ViewChannel;
   lo: number;
   hi: number;
+  /**
+   * Linear mode only: the window low as a value at or below 0, which `lo` (a log2) can't hold, e.g.
+   * to lift negative Rec.709 channels out of black. `lo` then stays at the bottom of the positive
+   * data range, for the log modes. null: the low is 2^lo.
+   */
+  loValue: number | null;
   colormap: ColormapId;
   /** Encoding applied in linear mode. */
   transfer: Transfer;
@@ -108,6 +114,9 @@ export function clampWindow(lo: number, hi: number, range: [number, number] | nu
   return [lo, hi];
 }
 
+/** The window low as a value: `loValue` when it applies (linear mode), else 2^lo. */
+export const windowLow = (p: DisplayParams) => (p.mode === 'linear' && p.loValue !== null ? p.loValue : 2 ** p.lo);
+
 export const srgbEncode = (x: number) =>
   x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
 
@@ -126,12 +135,15 @@ export function encode(x: number, t: Transfer): number {
  */
 export function evToDisplay(ev: number, p: DisplayParams): { pos: number; level: number } {
   const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
-  if (p.mode === 'linear') {
-    const a = 2 ** p.lo, b = 2 ** p.hi, v = 2 ** ev;
-    const pos = (v - a) / (b - a);
-    return { pos, level: encode(clamp01(p.blackPoint ? pos : v / b), p.transfer) };
-  }
+  if (p.mode === 'linear') return valueToDisplay(2 ** ev, p);
   const e = p.mode === 'false' && p.bands ? gridFloor(ev) + 0.5 : ev;
   const pos = (e - p.lo) / (p.hi - p.lo);
   return { pos, level: clamp01(pos) };
+}
+
+/** Linear mode: evToDisplay for a value, which may be 0 or negative. */
+export function valueToDisplay(v: number, p: DisplayParams): { pos: number; level: number } {
+  const a = windowLow(p), b = 2 ** p.hi;
+  const pos = (v - a) / (b - a);
+  return { pos, level: encode(Math.min(1, Math.max(0, p.blackPoint ? pos : v / b)), p.transfer) };
 }
