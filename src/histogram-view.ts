@@ -733,8 +733,8 @@ export class HistogramView {
    * too narrow for 1, 2 and 5 all labeled are labeled every 1, 2, 4, 8 … decades. RAW: whole DN
    * only. The negative side of a split axis mirrors the positive one.
    */
-  private logGrid(w: number): { labels: { v: number; major: boolean }[]; minors: number[] } {
-    const LABEL_PX = 64, MINOR_PX = 5;
+  private logGrid(w: number): { labels: { v: number; major: boolean; decade: boolean }[]; minors: { v: number; decade: boolean }[] } {
+    const LABEL_PX = 64, MINOR_PX = 8;
     const raw = rawReadout();
     const unit = raw ? raw.range : 1; // label units per value
     const pxPerStop = w / (this.v1 - this.v0);
@@ -745,8 +745,8 @@ export class HistogramView {
     const clean = (x: number) => Number(x.toPrecision(12));
     const startsLabeled = gap(1, 2) >= LABEL_PX; // 1, 2 and 5 × every decade
     const every = startsLabeled ? 1 : [1, 2, 4, 8, 16, 32].find((n) => n * pxPerDecade >= LABEL_PX) ?? 64;
-    const labels: { v: number; major: boolean }[] = [];
-    const minors: number[] = [];
+    const labels: { v: number; major: boolean; decade: boolean }[] = [];
+    const minors: { v: number; decade: boolean }[] = [];
     const s = this.split;
     // Each side's visible range in log2 of the magnitude (value units), as for the bins.
     const sides: [number, number, number][] = [[s ? Math.max(this.v0, s.pStart) : this.v0, this.v1, 1]];
@@ -767,8 +767,9 @@ export class HistogramView {
             const l = clean(m * dec);
             if (raw && Math.abs(l - Math.round(l)) > 1e-6) return;
             const v = (sign * l) / unit;
-            if (kind === 'label') labels.push({ v, major: l === 1 });
-            else minors.push(v);
+            const decade = m === 1;
+            if (kind === 'label') labels.push({ v, major: l === 1, decade });
+            else minors.push({ v, decade });
           };
           add(a, first);
           // Finer steps inside the part, spaced where ticks crowd most: the top of the part, or of
@@ -804,11 +805,11 @@ export class HistogramView {
    * Labeled axis ticks as values. Log₂: see logGrid. Lin and Sqrt: round numbers in what the label
    * shows (RAW: green DN, which are whole numbers, else the value).
    */
-  private ticks(w: number): { v: number; major: boolean; fine?: boolean }[] {
+  private ticks(w: number): { v: number; major: boolean; decade: boolean; fine?: boolean }[] {
     if (this.xScale === 'log') {
       const out = this.logGrid(w).labels.filter((t) => this.onAxis(t.v) && this.inView(this.toU(t.v)));
       if (this.split) {
-        if (this.inView(this.toU(0))) out.push({ v: 0, major: true });
+        if (this.inView(this.toU(0))) out.push({ v: 0, major: true, decade: true });
         // Keep the labels next to 0 clear of its own.
         const zx = this.xAt(this.toU(0));
         return out.filter((t) => t.v === 0 || Math.abs(this.xAt(this.toU(t.v)) - zx) >= 56);
@@ -840,12 +841,12 @@ export class HistogramView {
       }
     }
     ls.push(toL(0)); // zero: black for RAW
-    const ticks: { v: number; major: boolean; fine: boolean; x: number }[] = [];
+    const ticks: { v: number; major: boolean; decade: boolean; fine: boolean; x: number }[] = [];
     for (const l of [...new Set(ls)]) {
       const v = fromL(l);
       if (!this.onAxis(v)) continue;
       const x = this.xAt(this.toU(v));
-      if (x >= -1 && x <= w + 1) ticks.push({ v, major: Math.abs(v) < 1e-12, fine: true, x });
+      if (x >= -1 && x <= w + 1) ticks.push({ v, major: Math.abs(v) < 1e-12, decade: true, fine: true, x });
     }
     ticks.sort((a, b) => a.x - b.x);
     // Keep labels apart; zero (black) wins over its neighbors.
@@ -867,16 +868,16 @@ export class HistogramView {
    * upper one (labels a stop apart: 1.125, 1.25 … 1.875 × the lower one). Otherwise a round step,
    * a fourth or a fifth of the labels' (RAW: whole DN), which on Sqrt spreads out near 0.
    */
-  private minorTicks(w: number, major: { v: number }[]): number[] {
+  private minorTicks(w: number, major: { v: number }[]): { x: number; decade: boolean }[] {
     const raw = rawReadout();
-    const xs: number[] = [];
-    const push = (v: number) => {
+    const xs: { x: number; decade: boolean }[] = [];
+    const push = (v: number, decade = false) => {
       if (!this.onAxis(v)) return;
       const x = this.xAt(this.toU(v));
-      if (x >= 0 && x <= w) xs.push(x);
+      if (x >= 0 && x <= w) xs.push({ x, decade });
     };
     if (this.xScale === 'log') {
-      for (const v of this.logGrid(w).minors) push(v);
+      for (const t of this.logGrid(w).minors) push(t.v, t.decade);
     } else if (major.length >= 2) {
       const toL = (v: number) => (raw ? raw.black + v * raw.range : v);
       const fromL = (l: number) => (raw ? (l - raw.black) / raw.range : l);
@@ -899,11 +900,11 @@ export class HistogramView {
     }
     // Drop ticks closer than 3 px to a label's or to one already kept.
     const taken = major.map((t) => this.xAt(this.toU(t.v)));
-    xs.sort((a, b) => a - b);
-    const out: number[] = [];
-    for (const x of xs) {
-      if (taken.some((t) => Math.abs(t - x) < 3) || (out.length && x - out[out.length - 1] < 3)) continue;
-      out.push(x);
+    xs.sort((a, b) => a.x - b.x);
+    const out: typeof xs = [];
+    for (const t of xs) {
+      if (taken.some((x) => Math.abs(x - t.x) < 3) || (out.length && t.x - out[out.length - 1].x < 3)) continue;
+      out.push(t);
     }
     return out;
   }
@@ -914,7 +915,7 @@ export class HistogramView {
    * decade's ticks are 4 px or more apart; labels go on 1, then 5, then 2 × a power of ten where
    * there is room.
    */
-  private yGrid(max: number, top: number, bottom: number): { y: number; label?: string }[] {
+  private yGrid(max: number, top: number, bottom: number): { y: number; decade: boolean; label?: string }[] {
     if (!(max > 0)) return [];
     const yOf = (f: number) => bottom - this.yMap(f * max, max) * (bottom - top - 4);
     const lines: { f: number; prio: number }[] = [];
@@ -931,7 +932,7 @@ export class HistogramView {
         }
       }
     }
-    const out = lines.map(({ f, prio }) => ({ y: yOf(f), f, prio, label: undefined as string | undefined }));
+    const out = lines.map(({ f, prio }) => ({ y: yOf(f), f, prio, decade: this.yScale !== 'linear' && prio === 0, label: undefined as string | undefined }));
     // Labels sit above their line, clear of the scale name at the top and of each other.
     const labeled: number[] = [];
     for (const prio of [0, 1, 2]) {
@@ -985,44 +986,40 @@ export class HistogramView {
     g.textAlign = 'center';
     g.textBaseline = 'top';
     g.lineWidth = 1;
+    // Three tiers, so the axis's structure reads at a glance: decades (on Lin and Sqrt, every
+    // label) strongest, other labels (2, 5, 1.2 … × a decade) lighter, unlabeled ticks faint. The
+    // origin (1, or 1 DN above black; 0 on the other axes) is brightest.
     const ticks = this.ticks(w);
-    for (const mx of this.minorTicks(w, ticks)) {
-      const x = Math.round(mx) + 0.5;
-      g.strokeStyle = 'rgba(255,255,255,0.05)';
+    const line = (x: number, lineA: number, markLen: number, markA: number) => {
+      g.strokeStyle = `rgba(255,255,255,${lineA})`;
       g.beginPath();
       g.moveTo(x, plotTop);
       g.lineTo(x, plotBottom);
       g.stroke();
-      g.strokeStyle = 'rgba(255,255,255,0.45)';
+      g.strokeStyle = `rgba(255,255,255,${markA})`;
       g.beginPath();
       g.moveTo(x, plotBottom);
-      g.lineTo(x, plotBottom + 3);
+      g.lineTo(x, plotBottom + markLen);
       g.stroke();
+    };
+    for (const m of this.minorTicks(w, ticks)) {
+      line(Math.round(m.x) + 0.5, m.decade ? 0.13 : 0.04, m.decade ? 5 : 3, m.decade ? 0.6 : 0.35);
     }
     for (const t of ticks) {
       const x = Math.round(this.xAt(this.toU(t.v))) + 0.5;
-      g.strokeStyle = t.major ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.1)';
-      g.beginPath();
-      g.moveTo(x, plotTop);
-      g.lineTo(x, plotBottom);
-      g.stroke();
-      g.strokeStyle = 'rgba(255,255,255,0.65)';
-      g.beginPath();
-      g.moveTo(x, plotBottom);
-      g.lineTo(x, plotBottom + 5);
-      g.stroke();
-      g.fillStyle = 'rgba(220,220,220,0.85)';
+      line(x, t.major ? 0.32 : t.decade ? 0.2 : 0.09, t.decade ? 7 : 5, t.decade ? 0.85 : 0.6);
+      g.fillStyle = t.decade ? 'rgba(235,235,235,0.95)' : 'rgba(175,175,175,0.8)';
       if (SHOW_STOPS && t.v > 0) {
-        g.fillText(fmtStops(Math.log2(t.v), t.fine ? 3 : 0), x, plotBottom + 6);
+        g.fillText(fmtStops(Math.log2(t.v), t.fine ? 3 : 0), x, plotBottom + 8);
         g.fillStyle = 'rgba(160,160,160,0.75)';
-        g.fillText(fmtLinear(t.v), x, plotBottom + 18);
+        g.fillText(fmtLinear(t.v), x, plotBottom + 20);
       } else if (rawReadout()) {
         // RAW: the raw integer (green), and below it the ratio to the white level.
-        g.fillText(fmtLinear(t.v), x, plotBottom + 6);
+        g.fillText(fmtLinear(t.v), x, plotBottom + 8);
         g.fillStyle = 'rgba(160,160,160,0.75)';
-        g.fillText(fmtValue(t.v), x, plotBottom + 18);
+        g.fillText(fmtValue(t.v), x, plotBottom + 20);
       } else {
-        g.fillText(fmtTick(t.v), x, plotBottom + 6);
+        g.fillText(fmtTick(t.v), x, plotBottom + 8);
       }
     }
 
@@ -1053,15 +1050,15 @@ export class HistogramView {
     const yGrid = this.yGrid(max, plotTop, plotBottom);
     for (const t of yGrid) {
       const y = Math.round(t.y) + 0.5;
-      g.strokeStyle = t.label ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.05)';
+      g.strokeStyle = `rgba(255,255,255,${t.decade ? 0.2 : t.label ? 0.09 : 0.04})`;
       g.beginPath();
       g.moveTo(0, y);
       g.lineTo(w, y);
       g.stroke();
-      g.strokeStyle = t.label ? 'rgba(255,255,255,0.65)' : 'rgba(255,255,255,0.45)';
+      g.strokeStyle = `rgba(255,255,255,${t.decade ? 0.85 : t.label ? 0.6 : 0.35})`;
       g.beginPath();
       g.moveTo(0, y);
-      g.lineTo(t.label ? 5 : 3, y);
+      g.lineTo(t.decade ? 7 : t.label ? 5 : 3, y);
       g.stroke();
     }
     for (const k of keys) {
