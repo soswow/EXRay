@@ -727,10 +727,14 @@ export class HistogramView {
    * DN) while ticks are a stop or more apart. Zoomed further, and on the linear and sqrt axes:
    * round numbers in what the label shows (RAW: green DN, which are whole numbers, else the value).
    */
+  private logStep(w: number) {
+    const pxPerStop = w / (this.v1 - this.v0);
+    return { pxPerStop, step: [1, 2, 5, 10, 20, 50].find((s) => s * pxPerStop >= 64) ?? 50 };
+  }
+
   private ticks(w: number): { v: number; major: boolean; fine?: boolean }[] {
     if (this.xScale === 'log') {
-      const pxPerStop = w / (this.v1 - this.v0);
-      const step = [1, 2, 5, 10, 20, 50].find((s) => s * pxPerStop >= 64) ?? 50;
+      const { pxPerStop, step } = this.logStep(w);
       if (pxPerStop < 128) {
         const origin = gridOrigin(), s = this.split;
         const out = [];
@@ -800,6 +804,105 @@ export class HistogramView {
     return kept;
   }
 
+  /**
+   * Unlabeled ticks between the labeled ones, so the grid shows the axis's shape the way a log
+   * plot's 2…9 per decade does. Log₂ with a label every stop: 1.25, 1.5 and 1.75 × each power of
+   * two (bunching toward the next one); labels several stops apart: every stop. Otherwise a round
+   * step, a fourth or a fifth of the labels' (RAW: whole DN), which on Sqrt spreads out near 0.
+   */
+  private minorTicks(w: number, major: { v: number }[]): number[] {
+    const raw = rawReadout();
+    const xs: number[] = [];
+    const push = (v: number) => {
+      if (!this.onAxis(v)) return;
+      const x = this.xAt(this.toU(v));
+      if (x >= 0 && x <= w) xs.push(x);
+    };
+    if (this.xScale === 'log' && this.logStep(w).pxPerStop < 128) {
+      const { pxPerStop, step } = this.logStep(w);
+      const origin = gridOrigin(), s = this.split;
+      // Each side's stops in log2 of the magnitude, as in ticks().
+      const sides: [number, number, number][] = [[s ? Math.max(this.v0, s.pStart) : this.v0, this.v1, 1]];
+      if (s && s.nStart !== null && this.v0 < s.z0) {
+        sides.push([s.nStart + Math.max(0, s.z0 - this.v1), s.nStart + (s.z0 - this.v0), -1]);
+      }
+      for (const [a, b, sign] of sides) {
+        for (let i = Math.floor(a - origin); i <= Math.ceil(b - origin); i++) {
+          const p = 2 ** (i + origin);
+          // RAW: these are DN above black, so only whole ones (1.25 × 2 DN is not a code).
+          if (step === 1) {
+            for (const m of [1.25, 1.5, 1.75]) if (!raw || isWhole(m * p * raw.range)) push(sign * m * p);
+          } else if (pxPerStop >= 6 && i % step !== 0) push(sign * p);
+        }
+      }
+    } else if (major.length >= 2) {
+      const toL = (v: number) => (raw ? raw.black + v * raw.range : v);
+      const fromL = (l: number) => (raw ? (l - raw.black) / raw.range : l);
+      const ls = major.map((t) => toL(t.v));
+      const ends = [toL(this.fromU(this.uAt(0))), toL(this.fromU(this.uAt(w)))];
+      for (let i = 0; i <= ls.length; i++) {
+        // Between labels i-1 and i; past the first and last, with their neighbor's step.
+        const g = Math.min(Math.max(i, 1), ls.length - 1);
+        const d = ls[g] - ls[g - 1];
+        const p = 10 ** Math.floor(Math.log10(d / 4));
+        let ms = [5, 2, 1].map((m) => m * p).find((m) => m <= d / 4 * (1 + 1e-9))!;
+        if (raw) ms = Math.max(1, Math.round(ms));
+        if (!(ms < d)) continue;
+        const l0 = i === 0 ? ends[0] : ls[i - 1], l1 = i === ls.length ? ends[1] : ls[i];
+        for (let k = Math.ceil(l0 / ms - 1e-9); k * ms < l1 - ms * 1e-6; k++) {
+          const l = k * ms;
+          if (Math.abs(l - l0) > ms * 1e-6) push(fromL(l));
+        }
+      }
+    }
+    // Drop ticks closer than 3 px to a label's or to one already kept.
+    const taken = major.map((t) => this.xAt(this.toU(t.v)));
+    xs.sort((a, b) => a - b);
+    const out: number[] = [];
+    for (const x of xs) {
+      if (taken.some((t) => Math.abs(t - x) < 3) || (out.length && x - out[out.length - 1] < 3)) continue;
+      out.push(x);
+    }
+    return out;
+  }
+
+  /**
+   * The y grid, as a share of the peak (the tallest column of the curves drawn). Lin: every 10 %,
+   * labeled every 20 %. Sqrt and Log: 1…9 × each power of ten, like a log plot's ticks, while a
+   * decade's ticks are 4 px or more apart; labels go on 1, then 5, then 2 × a power of ten where
+   * there is room.
+   */
+  private yGrid(max: number, top: number, bottom: number): { y: number; label?: string }[] {
+    if (!(max > 0)) return [];
+    const yOf = (f: number) => bottom - this.yMap(f * max, max) * (bottom - top - 4);
+    const lines: { f: number; prio: number }[] = [];
+    if (this.yScale === 'linear') {
+      for (let i = 1; i <= 10; i++) lines.push({ f: i / 10, prio: i % 2 ? 9 : 0 });
+    } else {
+      lines.push({ f: 1, prio: 0 });
+      for (let k = 1; k <= 12; k++) {
+        const d = 10 ** -k;
+        if (bottom - yOf(d) < 4) break;
+        const dense = yOf(9 * d) - yOf(10 * d) >= 4;
+        for (let m = 1; m <= 9; m++) {
+          if (m === 1 || dense) lines.push({ f: m * d, prio: m === 1 ? 0 : m === 5 ? 1 : m === 2 ? 2 : 9 });
+        }
+      }
+    }
+    const out = lines.map(({ f, prio }) => ({ y: yOf(f), f, prio, label: undefined as string | undefined }));
+    // Labels sit above their line, clear of the scale name at the top and of each other.
+    const labeled: number[] = [];
+    for (const prio of [0, 1, 2]) {
+      for (const t of out) {
+        if (t.prio !== prio || t.y - 12 < top + 16 || labeled.some((y) => Math.abs(y - t.y) < 13)) continue;
+        const pct = t.f * 100;
+        t.label = pct >= 0.01 ? `${+pct.toPrecision(3)}%` : `${pct.toExponential(0)}%`;
+        labeled.push(t.y);
+      }
+    }
+    return out;
+  }
+
   private yMap(d: number, max: number) {
     if (max <= 0) return 0;
     switch (this.yScale) {
@@ -839,25 +942,45 @@ export class HistogramView {
     g.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
     g.textAlign = 'center';
     g.textBaseline = 'top';
-    for (const t of this.ticks(w)) {
-      const x = Math.round(this.xAt(this.toU(t.v))) + 0.5;
-      g.strokeStyle = t.major ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.07)';
+    g.lineWidth = 1;
+    const ticks = this.ticks(w);
+    for (const mx of this.minorTicks(w, ticks)) {
+      const x = Math.round(mx) + 0.5;
+      g.strokeStyle = 'rgba(255,255,255,0.05)';
       g.beginPath();
       g.moveTo(x, plotTop);
       g.lineTo(x, plotBottom);
       g.stroke();
+      g.strokeStyle = 'rgba(255,255,255,0.45)';
+      g.beginPath();
+      g.moveTo(x, plotBottom);
+      g.lineTo(x, plotBottom + 3);
+      g.stroke();
+    }
+    for (const t of ticks) {
+      const x = Math.round(this.xAt(this.toU(t.v))) + 0.5;
+      g.strokeStyle = t.major ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.1)';
+      g.beginPath();
+      g.moveTo(x, plotTop);
+      g.lineTo(x, plotBottom);
+      g.stroke();
+      g.strokeStyle = 'rgba(255,255,255,0.65)';
+      g.beginPath();
+      g.moveTo(x, plotBottom);
+      g.lineTo(x, plotBottom + 5);
+      g.stroke();
       g.fillStyle = 'rgba(220,220,220,0.85)';
       if (SHOW_STOPS && t.v > 0) {
-        g.fillText(fmtStops(Math.log2(t.v), t.fine ? 3 : 0), x, plotBottom + 4);
+        g.fillText(fmtStops(Math.log2(t.v), t.fine ? 3 : 0), x, plotBottom + 6);
         g.fillStyle = 'rgba(160,160,160,0.75)';
-        g.fillText(fmtLinear(t.v), x, plotBottom + 17);
+        g.fillText(fmtLinear(t.v), x, plotBottom + 18);
       } else if (rawReadout()) {
         // RAW: the raw integer (green), and below it the ratio to the white level.
-        g.fillText(fmtLinear(t.v), x, plotBottom + 4);
+        g.fillText(fmtLinear(t.v), x, plotBottom + 6);
         g.fillStyle = 'rgba(160,160,160,0.75)';
-        g.fillText(fmtValue(t.v), x, plotBottom + 17);
+        g.fillText(fmtValue(t.v), x, plotBottom + 18);
       } else {
-        g.fillText(fmtValue(t.v), x, plotBottom + 4);
+        g.fillText(fmtValue(t.v), x, plotBottom + 6);
       }
     }
 
@@ -883,6 +1006,21 @@ export class HistogramView {
         if (arr[c] > max) max = arr[c];
       }
       dens[k] = arr;
+    }
+    // Y grid (behind the curves; its labels go on top at the end).
+    const yGrid = this.yGrid(max, plotTop, plotBottom);
+    for (const t of yGrid) {
+      const y = Math.round(t.y) + 0.5;
+      g.strokeStyle = t.label ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.05)';
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(w, y);
+      g.stroke();
+      g.strokeStyle = t.label ? 'rgba(255,255,255,0.65)' : 'rgba(255,255,255,0.45)';
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(t.label ? 5 : 3, y);
+      g.stroke();
     }
     for (const k of keys) {
       const arr = dens[k];
@@ -997,8 +1135,19 @@ export class HistogramView {
       g.stroke();
     }
 
-    // Y-axis label and special-value counters.
+    // Y-axis tick labels, scale name and special-value counters.
     g.textAlign = 'left';
+    g.textBaseline = 'bottom';
+    g.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    for (const t of yGrid) {
+      if (!t.label) continue;
+      const tw = g.measureText(t.label).width;
+      g.fillStyle = 'rgba(22,24,28,0.6)';
+      g.fillRect(6, t.y - 12, tw + 4, 11);
+      g.fillStyle = 'rgba(200,200,200,0.75)';
+      g.fillText(t.label, 8, t.y - 1);
+    }
+    g.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
     g.textBaseline = 'top';
     g.fillStyle = 'rgba(200,200,200,0.7)';
     const peakPct = (max / this.total) * 100; // per stop on the log axis
@@ -1007,7 +1156,7 @@ export class HistogramView {
     const gn = rawRefName();
     const xUnit = rawReadout() ? ` · x: ${gn} DN, × ${gn} white` : gn ? ` · x: × ${gn} white` : '';
     const per = this.per === 'value' ? ' per value' : '';
-    g.fillText(`${SHOW_STOPS && !per ? peak : ''}${this.yScale}${per}${xUnit}`, 6, plotTop + 4);
+    g.fillText(`${SHOW_STOPS && !per ? peak : ''}${this.yScale}${per} · y: % of peak${xUnit}`, 6, plotTop + 4);
     const s = this.stats.L!;
     const specials: [string, number, readonly number[]][] = [
       [rawReadout() ? 'at black' : 'zero', s.zero, CLIP_COLORS.under],
@@ -1230,3 +1379,5 @@ function fmtCount(n: number) {
   if (n < 1e6) return `${(n / 1000).toFixed(1)}k`;
   return `${(n / 1e6).toFixed(2)}M`;
 }
+
+const isWhole = (x: number) => Math.abs(x - Math.round(x)) < 1e-6;
