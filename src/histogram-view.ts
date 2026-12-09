@@ -806,9 +806,9 @@ export class HistogramView {
 
   /**
    * Unlabeled ticks between the labeled ones, so the grid shows the axis's shape the way a log
-   * plot's 2…9 per decade does. Log₂ with a label every stop: 1.25, 1.5 and 1.75 × each power of
-   * two (bunching toward the next one); labels several stops apart: every stop. Otherwise a round
-   * step, a fourth or a fifth of the labels' (RAW: whole DN), which on Sqrt spreads out near 0.
+   * plot's 2…9 per decade does. Log₂: even steps of value between two labels, bunching toward the
+   * upper one (labels a stop apart: 1.125, 1.25 … 1.875 × the lower one). Otherwise a round step,
+   * a fourth or a fifth of the labels' (RAW: whole DN), which on Sqrt spreads out near 0.
    */
   private minorTicks(w: number, major: { v: number }[]): number[] {
     const raw = rawReadout();
@@ -826,13 +826,34 @@ export class HistogramView {
       if (s && s.nStart !== null && this.v0 < s.z0) {
         sides.push([s.nStart + Math.max(0, s.z0 - this.v1), s.nStart + (s.z0 - this.v0), -1]);
       }
-      for (const [a, b, sign] of sides) {
-        for (let i = Math.floor(a - origin); i <= Math.ceil(b - origin); i++) {
-          const p = 2 ** (i + origin);
-          // RAW: these are DN above black, so only whole ones (1.25 × 2 DN is not a code).
-          if (step === 1) {
-            for (const m of [1.25, 1.5, 1.75]) if (!raw || isWhole(m * p * raw.range)) push(sign * m * p);
-          } else if (pxPerStop >= 6 && i % step !== 0) push(sign * p);
+      // Between labels P and B·P (B = 2^step) ticks go every q of value, bunching toward B·P.
+      // q = P × a power of two: the finest whose ticks just below B·P, where they bunch up most,
+      // are 4 px or more apart. Labels several stops apart may leave room only for steps that
+      // start near B·P; then each span of `sub` stops between them gets its own (1, 2, 5 …
+      // dividing step).
+      let sub = 0, q = 0;
+      for (const d of [50, 20, 10, 5, 2, 1]) {
+        if (d > step || step % d) continue;
+        const B = 2 ** d;
+        let t = 0;
+        for (let n = -3; n < d; n++) {
+          if (Math.log2(B / (B - 2 ** n)) * pxPerStop >= 4) { t = 2 ** n; break; }
+        }
+        // At least one tick, and the first one in the span's lower half (in stops), so the ticks
+        // don't all crowd its top.
+        if (t && t <= 2 ** (d / 2) && Math.ceil(B / t) - Math.floor(1 / t) - 1 >= 1) { sub = d; q = t; break; }
+      }
+      if (sub) {
+        const B = 2 ** sub;
+        for (const [a, b, sign] of sides) {
+          for (let J = Math.floor((a - origin) / sub); J <= Math.ceil((b - origin) / sub); J++) {
+            const P = 2 ** (J * sub + origin);
+            // P itself: a label (the overlap pass drops it), or a span's start between labels.
+            const vs = [P];
+            for (let k = Math.floor(1 / q) + 1; k * q < B; k++) vs.push(k * q * P);
+            // RAW: these are DN above black, so only whole ones.
+            for (const v of vs) if (!raw || isWhole(v * raw.range)) push(sign * v);
+          }
         }
       }
     } else if (major.length >= 2) {
