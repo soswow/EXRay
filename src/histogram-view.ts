@@ -723,29 +723,32 @@ export class HistogramView {
   }
 
   /**
-   * The Log₂ axis's grid, at any zoom: decimal ticks, as on a log plot, from one scheme so zooming
-   * only adds or thins them out where a decade, 2 or 5 starts. In label units (the value; RAW: DN above black, so the
-   * label reads black + 1, 2, 5, 10 … DN) each decade splits into [1, 2), [2, 5) and [5, 10), and
-   * each part gets ticks every s from 1, 0.5, 0.2, 0.1, 0.05 … × the decade, so the labels step
-   * evenly within a part (1.1, 1.2 … then 2.2, 2.4 … then 5.5, 6 …). Labels take the finest s
-   * whose closest pair, at the top of the part (or of the view), is LABEL_PX apart; unlabeled
-   * ticks the finest that divides the labels' step and is MINOR_PX apart. Decades
-   * too narrow for 1, 2 and 5 all labeled are labeled every 1, 2, 4, 8 … decades. RAW: whole DN
-   * only. The negative side of a split axis mirrors the positive one.
+   * The Log₂ axis's grid, at any zoom, as on a log plot: labels mark where each run of unlabeled
+   * ticks starts and ends, and between two labels the unlabeled ticks step evenly in value, so they
+   * bunch up toward the upper label and start over there (1, then 2 … 9, then 10).
+   *
+   * Labels, in label units (the value; RAW: DN above black, so they read black + 10, 20, 50 … DN):
+   * each decade splits at 1, 2 and 5, and each part steps by 1, 0.5, 0.2, 0.1 … × the decade, the
+   * finest whose labels near the top of the part (or of the view) stay LABEL_PX apart. Decades too
+   * narrow for 1, 2 and 5 are labeled alone, every 1, 2, 4 … decades. Between two labels: the
+   * finest round step (… 1, 0.5, 0.2 …, dividing the gap and the lower label) whose ticks below
+   * the upper label stay MINOR_PX apart; between labels decades apart, each decade between them.
+   * RAW: whole DN only. The negative side of a split axis mirrors the positive one.
    */
-  private logGrid(w: number): { labels: { v: number; major: boolean; decade: boolean }[]; minors: { v: number; decade: boolean }[] } {
-    const LABEL_PX = 64, MINOR_PX = 8;
+  private logGrid(w: number): { labels: { v: number; major: boolean }[]; minors: { v: number; decade: boolean }[] } {
+    const LABEL_PX = 64, MINOR_PX = 5;
     const raw = rawReadout();
     const unit = raw ? raw.range : 1; // label units per value
     const pxPerStop = w / (this.v1 - this.v0);
     const pxPerDecade = pxPerStop * Math.log2(10);
     const gap = (lo: number, hi: number) => Math.log2(hi / lo) * pxPerStop;
+    const clean = (x: number) => Number(x.toPrecision(12));
+    const whole = (x: number) => Math.abs(x - Math.round(x)) < 1e-6;
     // Mantissa steps: 1, 0.5, 0.2, 0.1, 0.05 …
     const stepAt = (j: number) => [1, 0.5, 0.2][j % 3] * 10 ** -Math.floor(j / 3);
-    const clean = (x: number) => Number(x.toPrecision(12));
     const startsLabeled = gap(1, 2) >= LABEL_PX; // 1, 2 and 5 × every decade
     const every = startsLabeled ? 1 : [1, 2, 4, 8, 16, 32].find((n) => n * pxPerDecade >= LABEL_PX) ?? 64;
-    const labels: { v: number; major: boolean; decade: boolean }[] = [];
+    const labels: { v: number; major: boolean }[] = [];
     const minors: { v: number; decade: boolean }[] = [];
     const s = this.split;
     // Each side's visible range in log2 of the magnitude (value units), as for the bins.
@@ -755,47 +758,62 @@ export class HistogramView {
     }
     for (const [lo2, hi2, sign] of sides) {
       const mLo = 2 ** lo2 * unit, mHi = 2 ** hi2 * unit; // visible magnitudes, in label units
+      // Labels, reaching one past each end of the view so the ticks between them reach its edges.
+      const ls: number[] = [];
       const k0 = Math.floor(Math.log10(mLo)), k1 = Math.floor(Math.log10(mHi));
-      for (let k = k0; k <= k1; k++) {
+      for (let k = k0 - every; k <= k1 + every; k++) {
         const dec = 10 ** k;
+        if (!startsLabeled) {
+          if (((k % every) + every) % every === 0) ls.push(dec);
+          continue;
+        }
         for (const [a, b] of [[1, 2], [2, 5], [5, 10]]) {
-          // The part's start: 1 (the decade), 2 or 5.
-          const first = a === 1 ? (startsLabeled || k % every === 0 ? 'label' : gap(1, 10) >= MINOR_PX ? 'minor' : null)
-            : startsLabeled ? 'label' : gap(1, 2) >= MINOR_PX ? 'minor' : null;
-          if (!first) continue;
-          const add = (m: number, kind: 'label' | 'minor') => {
-            const l = clean(m * dec);
-            if (raw && Math.abs(l - Math.round(l)) > 1e-6) return;
-            const v = (sign * l) / unit;
-            const decade = m === 1;
-            if (kind === 'label') labels.push({ v, major: l === 1, decade });
-            else minors.push({ v, decade });
-          };
-          add(a, first);
-          // Finer steps inside the part, spaced where ticks crowd most: the top of the part, or of
-          // the view when it ends inside the part (zoomed in, that keeps labels from thinning out).
+          ls.push(clean(a * dec));
           if (b * dec <= mLo || a * dec >= mHi) continue;
           const top = Math.min(b, mHi / dec);
-          let sLabel = 0, sMinor = 0;
+          let sLabel = 0;
           for (let j = 0; j < 60; j++) {
             const st = stepAt(j);
             if (st >= b - a) continue;
-            if (raw && st * dec < 1 - 1e-9) break;
-            const g = gap(top - st, top);
-            if (g < MINOR_PX) break;
-            if (first === 'label' && g >= LABEL_PX) sLabel = st;
-            // Unlabeled ticks must include the labels' (0.2 doesn't divide 0.5).
-            const r = sLabel / st;
-            if (!sLabel || Math.abs(r - Math.round(r)) < 1e-6) sMinor = st;
+            if ((raw && st * dec < 1 - 1e-9) || gap(top - st, top) < LABEL_PX) break;
+            sLabel = st;
           }
-          if (!sMinor) continue;
-          // Only the steps in view: zoomed far in, a part holds far more than are shown.
-          const n = Math.round((b - a) / sMinor);
-          const per = sLabel ? Math.round(sLabel / sMinor) : 0;
-          const i0 = Math.max(1, Math.floor((mLo / dec - a) / sMinor));
-          const i1 = Math.min(n - 1, Math.ceil((mHi / dec - a) / sMinor));
-          for (let i = i0; i <= i1; i++) add(clean(a + i * sMinor), per && i % per === 0 ? 'label' : 'minor');
+          if (!sLabel) continue;
+          const n = Math.round((b - a) / sLabel);
+          const i0 = Math.max(1, Math.floor((mLo / dec - a) / sLabel)), i1 = Math.min(n - 1, Math.ceil((mHi / dec - a) / sLabel));
+          for (let i = i0; i <= i1; i++) ls.push(clean((a + i * sLabel) * dec));
         }
+      }
+      const sorted = [...new Set(ls.filter((l) => !raw || whole(l)))].sort((x, y) => x - y);
+      const at = (l: number) => (sign * l) / unit;
+      for (const l of sorted) labels.push({ v: at(l), major: l === 1 });
+      // Between each two labels.
+      for (let p = 0; p + 1 < sorted.length; p++) {
+        const l0 = sorted[p], l1 = sorted[p + 1];
+        if (l1 <= mLo || l0 >= mHi) continue;
+        if (l1 / l0 > 10 + 1e-9) {
+          if (pxPerDecade >= MINOR_PX) {
+            for (let d = 10 ** Math.round(Math.log10(l0)) * 10; d < l1 * (1 - 1e-9); d = clean(d * 10)) minors.push({ v: at(d), decade: true });
+          }
+          continue;
+        }
+        const span = l1 - l0;
+        let st = 0;
+        for (let e = Math.floor(Math.log10(span)); e > Math.floor(Math.log10(span)) - 15; e--) {
+          let done = false;
+          for (const c of [5, 2, 1]) {
+            const t = c * 10 ** e;
+            if (t >= span * (1 - 1e-9)) continue;
+            if ((raw && t < 1 - 1e-9) || gap(l1 - t, l1) < MINOR_PX) { done = true; break; }
+            if (whole(span / t) && whole(l0 / t)) st = t;
+          }
+          if (done) break;
+        }
+        if (!st) continue;
+        // Only the ticks in view: zoomed far in, a gap between labels can hold far more.
+        const n = Math.round(span / st);
+        const i0 = Math.max(1, Math.floor((mLo - l0) / st)), i1 = Math.min(n - 1, Math.ceil((mHi - l0) / st));
+        for (let i = i0; i <= i1; i++) minors.push({ v: at(clean(l0 + i * st)), decade: false });
       }
     }
     return { labels, minors };
@@ -805,11 +823,11 @@ export class HistogramView {
    * Labeled axis ticks as values. Log₂: see logGrid. Lin and Sqrt: round numbers in what the label
    * shows (RAW: green DN, which are whole numbers, else the value).
    */
-  private ticks(w: number): { v: number; major: boolean; decade: boolean; fine?: boolean }[] {
+  private ticks(w: number): { v: number; major: boolean; fine?: boolean }[] {
     if (this.xScale === 'log') {
       const out = this.logGrid(w).labels.filter((t) => this.onAxis(t.v) && this.inView(this.toU(t.v)));
       if (this.split) {
-        if (this.inView(this.toU(0))) out.push({ v: 0, major: true, decade: true });
+        if (this.inView(this.toU(0))) out.push({ v: 0, major: true });
         // Keep the labels next to 0 clear of its own.
         const zx = this.xAt(this.toU(0));
         return out.filter((t) => t.v === 0 || Math.abs(this.xAt(this.toU(t.v)) - zx) >= 56);
@@ -841,12 +859,12 @@ export class HistogramView {
       }
     }
     ls.push(toL(0)); // zero: black for RAW
-    const ticks: { v: number; major: boolean; decade: boolean; fine: boolean; x: number }[] = [];
+    const ticks: { v: number; major: boolean; fine: boolean; x: number }[] = [];
     for (const l of [...new Set(ls)]) {
       const v = fromL(l);
       if (!this.onAxis(v)) continue;
       const x = this.xAt(this.toU(v));
-      if (x >= -1 && x <= w + 1) ticks.push({ v, major: Math.abs(v) < 1e-12, decade: true, fine: true, x });
+      if (x >= -1 && x <= w + 1) ticks.push({ v, major: Math.abs(v) < 1e-12, fine: true, x });
     }
     ticks.sort((a, b) => a.x - b.x);
     // Keep labels apart; zero (black) wins over its neighbors.
@@ -986,9 +1004,8 @@ export class HistogramView {
     g.textAlign = 'center';
     g.textBaseline = 'top';
     g.lineWidth = 1;
-    // Three tiers, so the axis's structure reads at a glance: decades (on Lin and Sqrt, every
-    // label) strongest, other labels (2, 5, 1.2 … × a decade) lighter, unlabeled ticks faint. The
-    // origin (1, or 1 DN above black; 0 on the other axes) is brightest.
+    // Labels strong (the origin, 1 or 1 DN above black, or 0 on the other axes, brightest);
+    // unlabeled ticks faint, except decades between labels that are decades apart.
     const ticks = this.ticks(w);
     const line = (x: number, lineA: number, markLen: number, markA: number) => {
       g.strokeStyle = `rgba(255,255,255,${lineA})`;
@@ -1003,12 +1020,12 @@ export class HistogramView {
       g.stroke();
     };
     for (const m of this.minorTicks(w, ticks)) {
-      line(Math.round(m.x) + 0.5, m.decade ? 0.13 : 0.04, m.decade ? 5 : 3, m.decade ? 0.6 : 0.35);
+      line(Math.round(m.x) + 0.5, m.decade ? 0.12 : 0.06, m.decade ? 5 : 3, m.decade ? 0.6 : 0.4);
     }
     for (const t of ticks) {
       const x = Math.round(this.xAt(this.toU(t.v))) + 0.5;
-      line(x, t.major ? 0.32 : t.decade ? 0.2 : 0.09, t.decade ? 7 : 5, t.decade ? 0.85 : 0.6);
-      g.fillStyle = t.decade ? 'rgba(235,235,235,0.95)' : 'rgba(175,175,175,0.8)';
+      line(x, t.major ? 0.32 : 0.2, 7, 0.85);
+      g.fillStyle = 'rgba(235,235,235,0.95)';
       if (SHOW_STOPS && t.v > 0) {
         g.fillText(fmtStops(Math.log2(t.v), t.fine ? 3 : 0), x, plotBottom + 8);
         g.fillStyle = 'rgba(160,160,160,0.75)';
