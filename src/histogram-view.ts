@@ -1,7 +1,7 @@
 import { colormapLut } from './colormaps';
 import { CLIP_COLORS, logWindow, MIN_WINDOW, valueToDisplay, type DataBounds, type DisplayParams } from './display';
 import { barAfter, BINS_PER_STOP, distribution, EV_END, EV_ORIGIN, percentile, type Distribution } from './histogram';
-import { escapeHtml, fmtDn, fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, gridOrigin, rawReadout, rawRefName, SHOW_STOPS } from './format';
+import { escapeHtml, fmtDn, fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, rawReadout, rawRefName, SHOW_STOPS } from './format';
 import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage, ExactDistribution } from './types';
 
 export type YScale = 'linear' | 'sqrt' | 'log';
@@ -723,40 +723,97 @@ export class HistogramView {
   }
 
   /**
-   * Axis ticks as values. Log: a power-of-two grid from the grid origin (RAW: black + 1, 2, 4 …
-   * DN) while ticks are a stop or more apart. Zoomed further, and on the linear and sqrt axes:
-   * round numbers in what the label shows (RAW: green DN, which are whole numbers, else the value).
+   * The Log₂ axis's grid, at any zoom: decimal ticks, as on a log plot, from one scheme so zooming
+   * only adds or thins them out where a decade, 2 or 5 starts. In label units (the value; RAW: DN above black, so the
+   * label reads black + 1, 2, 5, 10 … DN) each decade splits into [1, 2), [2, 5) and [5, 10), and
+   * each part gets ticks every s from 1, 0.5, 0.2, 0.1, 0.05 … × the decade, so the labels step
+   * evenly within a part (1.1, 1.2 … then 2.2, 2.4 … then 5.5, 6 …). Labels take the finest s
+   * whose closest pair, at the top of the part (or of the view), is LABEL_PX apart; unlabeled
+   * ticks the finest that divides the labels' step and is MINOR_PX apart. Decades
+   * too narrow for 1, 2 and 5 all labeled are labeled every 1, 2, 4, 8 … decades. RAW: whole DN
+   * only. The negative side of a split axis mirrors the positive one.
    */
-  private logStep(w: number) {
+  private logGrid(w: number): { labels: { v: number; major: boolean }[]; minors: number[] } {
+    const LABEL_PX = 64, MINOR_PX = 5;
+    const raw = rawReadout();
+    const unit = raw ? raw.range : 1; // label units per value
     const pxPerStop = w / (this.v1 - this.v0);
-    return { pxPerStop, step: [1, 2, 5, 10, 20, 50].find((s) => s * pxPerStop >= 64) ?? 50 };
+    const pxPerDecade = pxPerStop * Math.log2(10);
+    const gap = (lo: number, hi: number) => Math.log2(hi / lo) * pxPerStop;
+    // Mantissa steps: 1, 0.5, 0.2, 0.1, 0.05 …
+    const stepAt = (j: number) => [1, 0.5, 0.2][j % 3] * 10 ** -Math.floor(j / 3);
+    const clean = (x: number) => Number(x.toPrecision(12));
+    const startsLabeled = gap(1, 2) >= LABEL_PX; // 1, 2 and 5 × every decade
+    const every = startsLabeled ? 1 : [1, 2, 4, 8, 16, 32].find((n) => n * pxPerDecade >= LABEL_PX) ?? 64;
+    const labels: { v: number; major: boolean }[] = [];
+    const minors: number[] = [];
+    const s = this.split;
+    // Each side's visible range in log2 of the magnitude (value units), as for the bins.
+    const sides: [number, number, number][] = [[s ? Math.max(this.v0, s.pStart) : this.v0, this.v1, 1]];
+    if (s && s.nStart !== null && this.v0 < s.z0) {
+      sides.push([s.nStart + Math.max(0, s.z0 - this.v1), s.nStart + (s.z0 - this.v0), -1]);
+    }
+    for (const [lo2, hi2, sign] of sides) {
+      const mLo = 2 ** lo2 * unit, mHi = 2 ** hi2 * unit; // visible magnitudes, in label units
+      const k0 = Math.floor(Math.log10(mLo)), k1 = Math.floor(Math.log10(mHi));
+      for (let k = k0; k <= k1; k++) {
+        const dec = 10 ** k;
+        for (const [a, b] of [[1, 2], [2, 5], [5, 10]]) {
+          // The part's start: 1 (the decade), 2 or 5.
+          const first = a === 1 ? (startsLabeled || k % every === 0 ? 'label' : gap(1, 10) >= MINOR_PX ? 'minor' : null)
+            : startsLabeled ? 'label' : gap(1, 2) >= MINOR_PX ? 'minor' : null;
+          if (!first) continue;
+          const add = (m: number, kind: 'label' | 'minor') => {
+            const l = clean(m * dec);
+            if (raw && Math.abs(l - Math.round(l)) > 1e-6) return;
+            const v = (sign * l) / unit;
+            if (kind === 'label') labels.push({ v, major: l === 1 });
+            else minors.push(v);
+          };
+          add(a, first);
+          // Finer steps inside the part, spaced where ticks crowd most: the top of the part, or of
+          // the view when it ends inside the part (zoomed in, that keeps labels from thinning out).
+          if (b * dec <= mLo || a * dec >= mHi) continue;
+          const top = Math.min(b, mHi / dec);
+          let sLabel = 0, sMinor = 0;
+          for (let j = 0; j < 60; j++) {
+            const st = stepAt(j);
+            if (st >= b - a) continue;
+            if (raw && st * dec < 1 - 1e-9) break;
+            const g = gap(top - st, top);
+            if (g < MINOR_PX) break;
+            if (first === 'label' && g >= LABEL_PX) sLabel = st;
+            // Unlabeled ticks must include the labels' (0.2 doesn't divide 0.5).
+            const r = sLabel / st;
+            if (!sLabel || Math.abs(r - Math.round(r)) < 1e-6) sMinor = st;
+          }
+          if (!sMinor) continue;
+          // Only the steps in view: zoomed far in, a part holds far more than are shown.
+          const n = Math.round((b - a) / sMinor);
+          const per = sLabel ? Math.round(sLabel / sMinor) : 0;
+          const i0 = Math.max(1, Math.floor((mLo / dec - a) / sMinor));
+          const i1 = Math.min(n - 1, Math.ceil((mHi / dec - a) / sMinor));
+          for (let i = i0; i <= i1; i++) add(clean(a + i * sMinor), per && i % per === 0 ? 'label' : 'minor');
+        }
+      }
+    }
+    return { labels, minors };
   }
 
+  /**
+   * Labeled axis ticks as values. Log₂: see logGrid. Lin and Sqrt: round numbers in what the label
+   * shows (RAW: green DN, which are whole numbers, else the value).
+   */
   private ticks(w: number): { v: number; major: boolean; fine?: boolean }[] {
     if (this.xScale === 'log') {
-      const { pxPerStop, step } = this.logStep(w);
-      if (pxPerStop < 128) {
-        const origin = gridOrigin(), s = this.split;
-        const out = [];
-        const p0 = s ? Math.max(this.v0, s.pStart) : this.v0;
-        for (let i = Math.ceil((p0 - origin) / step); i * step <= this.v1 - origin; i++) {
-          out.push({ v: 2 ** (i * step + origin), major: i === 0 });
-        }
-        if (s) {
-          // 0, and the negative side's grid mirrored: −1, −2, −4 … DN for RAW.
-          if (this.inView(this.toU(0))) out.push({ v: 0, major: true });
-          if (s.nStart !== null && this.v0 < s.z0) {
-            const mEnd = s.nStart + (s.z0 - this.v0), mStart = s.nStart + Math.max(0, s.z0 - this.v1);
-            for (let i = Math.ceil((mStart - origin) / step); i * step <= mEnd - origin; i++) {
-              out.push({ v: -(2 ** (i * step + origin)), major: i === 0 });
-            }
-          }
-          // Keep the labels next to 0 clear of its own.
-          const zx = this.xAt(this.toU(0));
-          return out.filter((t) => t.v === 0 || Math.abs(this.xAt(this.toU(t.v)) - zx) >= 56);
-        }
-        return out;
+      const out = this.logGrid(w).labels.filter((t) => this.onAxis(t.v) && this.inView(this.toU(t.v)));
+      if (this.split) {
+        if (this.inView(this.toU(0))) out.push({ v: 0, major: true });
+        // Keep the labels next to 0 clear of its own.
+        const zx = this.xAt(this.toU(0));
+        return out.filter((t) => t.v === 0 || Math.abs(this.xAt(this.toU(t.v)) - zx) >= 56);
       }
+      return out;
     }
     const raw = rawReadout();
     const toL = (v: number) => (raw ? raw.black + v * raw.range : v);
@@ -775,20 +832,20 @@ export class HistogramView {
       const step = nice(Math.abs(lAtX(GAP) - lAtX(0)));
       for (let i = Math.ceil(lAtX(0) / step); i * step <= lAtX(w); i++) ls.push(i * step);
     } else {
-      // Log and square root: spacing varies, so round closely spaced positions to local round
-      // numbers; the overlap pass below thins them out.
+      // Square root: spacing varies, so round closely spaced positions to local round numbers;
+      // the overlap pass below thins them out.
       for (let x = 0; x <= w; x += GAP / 3) {
         const step = nice(Math.abs(lAtX(x + GAP) - lAtX(x)) / 2);
         ls.push(Math.round(lAtX(x) / step) * step);
       }
     }
-    if (this.xScale !== 'log' || this.split) ls.push(toL(0)); // zero: black for RAW
+    ls.push(toL(0)); // zero: black for RAW
     const ticks: { v: number; major: boolean; fine: boolean; x: number }[] = [];
     for (const l of [...new Set(ls)]) {
       const v = fromL(l);
       if (!this.onAxis(v)) continue;
       const x = this.xAt(this.toU(v));
-      if (x >= -1 && x <= w + 1) ticks.push({ v, major: this.xScale === 'log' ? v === 0 : Math.abs(v) < 1e-12, fine: true, x });
+      if (x >= -1 && x <= w + 1) ticks.push({ v, major: Math.abs(v) < 1e-12, fine: true, x });
     }
     ticks.sort((a, b) => a.x - b.x);
     // Keep labels apart; zero (black) wins over its neighbors.
@@ -818,44 +875,8 @@ export class HistogramView {
       const x = this.xAt(this.toU(v));
       if (x >= 0 && x <= w) xs.push(x);
     };
-    if (this.xScale === 'log' && this.logStep(w).pxPerStop < 128) {
-      const { pxPerStop, step } = this.logStep(w);
-      const origin = gridOrigin(), s = this.split;
-      // Each side's stops in log2 of the magnitude, as in ticks().
-      const sides: [number, number, number][] = [[s ? Math.max(this.v0, s.pStart) : this.v0, this.v1, 1]];
-      if (s && s.nStart !== null && this.v0 < s.z0) {
-        sides.push([s.nStart + Math.max(0, s.z0 - this.v1), s.nStart + (s.z0 - this.v0), -1]);
-      }
-      // Between labels P and B·P (B = 2^step) ticks go every q of value, bunching toward B·P.
-      // q = P × a power of two: the finest whose ticks just below B·P, where they bunch up most,
-      // are 4 px or more apart. Labels several stops apart may leave room only for steps that
-      // start near B·P; then each span of `sub` stops between them gets its own (1, 2, 5 …
-      // dividing step).
-      let sub = 0, q = 0;
-      for (const d of [50, 20, 10, 5, 2, 1]) {
-        if (d > step || step % d) continue;
-        const B = 2 ** d;
-        let t = 0;
-        for (let n = -3; n < d; n++) {
-          if (Math.log2(B / (B - 2 ** n)) * pxPerStop >= 4) { t = 2 ** n; break; }
-        }
-        // At least one tick, and the first one in the span's lower half (in stops), so the ticks
-        // don't all crowd its top.
-        if (t && t <= 2 ** (d / 2) && Math.ceil(B / t) - Math.floor(1 / t) - 1 >= 1) { sub = d; q = t; break; }
-      }
-      if (sub) {
-        const B = 2 ** sub;
-        for (const [a, b, sign] of sides) {
-          for (let J = Math.floor((a - origin) / sub); J <= Math.ceil((b - origin) / sub); J++) {
-            const P = 2 ** (J * sub + origin);
-            // P itself: a label (the overlap pass drops it), or a span's start between labels.
-            const vs = [P];
-            for (let k = Math.floor(1 / q) + 1; k * q < B; k++) vs.push(k * q * P);
-            // RAW: these are DN above black, so only whole ones.
-            for (const v of vs) if (!raw || isWhole(v * raw.range)) push(sign * v);
-          }
-        }
-      }
+    if (this.xScale === 'log') {
+      for (const v of this.logGrid(w).minors) push(v);
     } else if (major.length >= 2) {
       const toL = (v: number) => (raw ? raw.black + v * raw.range : v);
       const fromL = (l: number) => (raw ? (l - raw.black) / raw.range : l);
@@ -1001,7 +1022,7 @@ export class HistogramView {
         g.fillStyle = 'rgba(160,160,160,0.75)';
         g.fillText(fmtValue(t.v), x, plotBottom + 18);
       } else {
-        g.fillText(fmtValue(t.v), x, plotBottom + 6);
+        g.fillText(fmtTick(t.v), x, plotBottom + 6);
       }
     }
 
@@ -1401,4 +1422,9 @@ function fmtCount(n: number) {
   return `${(n / 1e6).toFixed(2)}M`;
 }
 
-const isWhole = (x: number) => Math.abs(x - Math.round(x)) < 1e-6;
+/** A tick's value in full (fmtValue keeps 4 digits, too few for ticks far zoomed in): 0.25, 1.0005e5. */
+function fmtTick(v: number) {
+  const a = Math.abs(v);
+  if (a === 0 || (a >= 1e-3 && a < 1e5)) return String(Number(v.toPrecision(10)));
+  return Number(v.toPrecision(10)).toExponential().replace('e+', 'e');
+}
