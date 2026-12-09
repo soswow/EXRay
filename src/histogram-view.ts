@@ -6,6 +6,12 @@ import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage, ExactDis
 
 export type YScale = 'linear' | 'sqrt' | 'log';
 /**
+ * What the curve's height is a count per: one unit of the x axis (per stop on Log₂; the area under
+ * the curve is then the number of values, on any axis), or one unit of value, dN/dv (the Lin curve
+ * on every axis, only stretched sideways; area no longer means a count). Both are the same on Lin.
+ */
+export type CountPer = 'axis' | 'value';
+/**
  * X axis: log2 of the value (equal width per stop), the value itself (equal width per DN for
  * RAW), or its signed square root (shot noise looks about equally wide everywhere).
  */
@@ -84,6 +90,7 @@ export class HistogramView {
   v0 = -10;
   v1 = 10;
   yScale: YScale = 'sqrt';
+  countPer: CountPer = 'axis';
   xScale: XScale = 'log';
   channels = new Set<ChannelKey>(['L']);
   /** Label for the count of values below 0 ("below black" for camera RGB). */
@@ -530,10 +537,13 @@ export class HistogramView {
 
   // ---------- density ----------
 
-  /** Values of channel k per axis unit over [u0, u1) (per stop on the log axis), as drawn (see Distribution.drawnBelow). */
-  private density(k: ChannelKey, u0: number, u1: number) {
-    const d = this.dist[k]!;
-    return (d.drawnBelow(this.fromU(u1)) - d.drawnBelow(this.fromU(u0))) / Math.max(1e-300, u1 - u0);
+  /**
+   * Values of channel k over [u0, u1), as drawn (see Distribution.drawnBelow), per axis unit (per
+   * stop on the log axis) or per unit value (see CountPer).
+   */
+  private density(k: ChannelKey, u0: number, u1: number, per: CountPer = this.countPer) {
+    const d = this.dist[k]!, v0 = this.fromU(u0), v1 = this.fromU(u1);
+    return (d.drawnBelow(v1) - d.drawnBelow(v0)) / Math.max(1e-300, per === 'value' ? v1 - v0 : u1 - u0);
   }
 
   /** Axis units an exact value's step spans; on the log axis a step reaching zero starts at half its value. */
@@ -544,8 +554,8 @@ export class HistogramView {
 
   /**
    * Density drawn in the pixel column [u0, u1). Where an exact value's step is at least a column
-   * wide, the column takes that step's mean density (count ÷ its width on the axis), so each
-   * step is flat and its edges vertical. Spread evenly in value, a step would slope on the log and
+   * wide, the column takes that step's mean density (count ÷ its width on the axis, or in value
+   * per CountPer), so each step is flat and its edges vertical. Spread evenly in value, a step would slope on the log and
    * sqrt axes, and a column across an edge would average two steps into a notch.
    */
   private columnDensity(k: ChannelKey, u0: number, u1: number) {
@@ -561,7 +571,7 @@ export class HistogramView {
     const onLog = (i: number) => this.xScale !== 'log' || ex.values[i] > 0;
     if (j < n && ex.lo[j] <= vm && onLog(j) && wide(j)) {
       const [a, b] = this.stepU(ex, j);
-      return (ex.cum[j + 1] - ex.cum[j]) / (b - a);
+      return (ex.cum[j + 1] - ex.cum[j]) / (this.countPer === 'value' ? ex.hi[j] - ex.lo[j] : b - a);
     }
     if (j >= n || ex.lo[j] > vm) {
       // Between values: empty, unless a step too narrow to own a column reaches in.
@@ -837,7 +847,8 @@ export class HistogramView {
     // RAW: say what the x labels are, since there are two rows of them (or a scale that isn't DN).
     const gn = rawRefName();
     const xUnit = rawReadout() ? ` · x: ${gn} DN, × ${gn} white` : gn ? ` · x: × ${gn} white` : '';
-    g.fillText(`${SHOW_STOPS ? peak : ''}${this.yScale}${xUnit}`, 6, plotTop + 4);
+    const per = this.countPer === 'value' && this.xScale !== 'linear' ? ' per value' : '';
+    g.fillText(`${SHOW_STOPS && !per ? peak : ''}${this.yScale}${per}${xUnit}`, 6, plotTop + 4);
     const s = this.stats.L!;
     const specials: [string, number, readonly number[]][] = [
       [rawReadout() ? 'at black' : 'zero', s.zero, CLIP_COLORS.under],
@@ -967,7 +978,7 @@ export class HistogramView {
       const dist = this.dist[k]!, ex = dist.exact, bars = steps?.bars[k];
       // A channel's own step, else the hovered range.
       const ka = ex && bars !== undefined ? ex.lo[bars] : a, kb = ex && bars !== undefined ? ex.hi[bars] : b;
-      const perStop = (this.density(k, u - halfU, u + halfU) / total) * 100;
+      const perStop = (this.density(k, u - halfU, u + halfU, 'axis') / total) * 100;
       const below = (dist.below(ka) / total) * 100;
       const density = SHOW_STOPS && this.xScale === 'log' ? `${perStop.toPrecision(3)}%/stop · ` : '';
       const pctBelow = `${below.toFixed(below > 99.99 && below < 100 ? 4 : 2)}%`;

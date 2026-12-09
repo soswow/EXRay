@@ -4,7 +4,7 @@ import { CLIP_COLORS, clampWindow, LOG_OF, TRANSFERS, type DisplayMode, type Dis
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fromStops, gridCeil, gridFloor, inputToValue, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
-import { HistogramView, type HistMarker, type XScale, type YScale } from './histogram-view';
+import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { Renderer } from './renderer';
 import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type WorkerRequest, type WorkerResponse } from './types';
 
@@ -179,6 +179,7 @@ const hist = new HistogramView($<HTMLCanvasElement>('hist'), $<HTMLCanvasElement
 });
 hist.display = params;
 hist.yScale = pick('histY', oneOf<YScale>(['linear', 'sqrt', 'log']), hist.yScale);
+hist.countPer = pick('histPer', oneOf<CountPer>(['axis', 'value']), hist.countPer);
 /** The x axis the user picked. EXR files show Log₂ in place of Sqrt, without forgetting the choice. */
 let xScaleChosen: XScale = pick('histX', oneOf<XScale>(['log', 'linear', 'sqrt']), hist.xScale);
 hist.setXScale(xScaleChosen);
@@ -206,6 +207,7 @@ function saveSettings() {
     windowFit,
     histX: xScaleChosen,
     histY: hist.yScale,
+    histPer: hist.countPer,
     histChannels: [...hist.channels],
     info: !$('info').hidden,
     histHeight: Number.isFinite(histH) ? histH : undefined,
@@ -1091,6 +1093,7 @@ function bindSeg(id: string, get: () => string, set: (v: string) => void) {
 
 const syncMode = bindSeg('mode', () => params.mode, (v) => (params.mode = v as DisplayMode));
 const syncY = bindSeg('yscale', () => hist.yScale, (v) => (hist.yScale = v as YScale));
+const syncPer = bindSeg('countper', () => hist.countPer, (v) => (hist.countPer = v as CountPer));
 const syncX = bindSeg('xscale', () => hist.xScale, (v) => hist.setXScale((xScaleChosen = v as XScale)));
 
 const histChannels = $('hist-channels');
@@ -1269,6 +1272,7 @@ function syncLegend() {
 function syncControls() {
   syncMode();
   syncY();
+  syncPer();
   syncX();
   const shown = hist.shownKeys();
   histChannels.querySelectorAll('button').forEach((b) =>
