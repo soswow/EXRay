@@ -91,9 +91,9 @@
           <button data-v="sqrt">Sqrt</button>
           <button data-v="log">Log</button>
         </div>
-        <div class="seg small" id="countper" aria-label="Histogram count per">
-          <button data-v="axis" title="Count per unit of the x axis (per stop on Log₂): the area under the curve is the number of values, on any axis. Near 0 the Sqrt axis stretches values apart, so the curve dips there">per x</button>
-          <button data-v="value" title="Count per unit of value (dN/dv): the Lin curve on every axis, only stretched sideways, but the area no longer means a count. The same as per x on Lin">per value</button>
+        <div class="seg small" id="countper" aria-label="Histogram count per (Sqrt axis)">
+          <button data-v="value" title="Count per unit of value (dN/dv): the Lin curve, only stretched sideways. The area no longer means a count">per value</button>
+          <button data-v="axis" title="Count per unit of the Sqrt axis: the area under the curve is the number of values, but near 0 the axis stretches values apart, so the curve dips there">per x</button>
         </div>
         <div class="chan-toggles" id="hist-channels">
           <button data-v="L" class="kL" title="Relative luminance Y">Y</button>

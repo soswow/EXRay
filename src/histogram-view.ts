@@ -6,9 +6,11 @@ import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage, ExactDis
 
 export type YScale = 'linear' | 'sqrt' | 'log';
 /**
- * What the curve's height is a count per: one unit of the x axis (per stop on Log₂; the area under
- * the curve is then the number of values, on any axis), or one unit of value, dN/dv (the Lin curve
- * on every axis, only stretched sideways; area no longer means a count). Both are the same on Lin.
+ * What the curve's height is a count per on the Sqrt axis: one unit of the axis (the area under the
+ * curve is then the number of values, but the curve dips to 0 at 0, where the axis stretches values
+ * apart), or one unit of value, dN/dv (the Lin curve, only stretched sideways). Log₂ and Lin always
+ * count per unit of their axis: on Lin that is the same thing, and dN/dv on Log₂ is just the per-stop
+ * curve divided by the value, halving with every stop.
  */
 export type CountPer = 'axis' | 'value';
 /**
@@ -32,6 +34,26 @@ const AXIS = 32; // tick labels at the bottom
 const EDGE_GRAB = 6;
 const MIN_SPAN = 1 / 8;
 const MAX_SPAN = EV_END - EV_ORIGIN;
+/** Width of the zero column on the split log axis, in axis units (stops). */
+const ZERO_W = 1;
+/** Smallest normal float32: the hover range [0, this) holds exactly 0 on the GPU. */
+const JUST_ABOVE_ZERO = 2 ** -126;
+
+/**
+ * The log axis when the image has zeros or negative values: right of the zero column, log2 of the
+ * value as usual; in the column [z0, pStart), 0; left of it, log2 of the magnitude, mirrored, so
+ * negatives also get the same width per stop. Each side starts a stop below the value nearest 0 on
+ * it (half that value, so the step of a RAW value 1 DN from black still fits whole). Values
+ * between those starts and 0 don't occur in the data; they sit at the column's edges.
+ */
+interface SplitLog {
+  /** Axis units where the positive side starts: log2 of its smallest value. */
+  pStart: number;
+  /** Axis units where the zero column starts (= pStart - ZERO_W). */
+  z0: number;
+  /** log2 of the smallest magnitude on the negative side (at z0), or null when there are no negatives. */
+  nStart: number | null;
+}
 
 const CHANNEL_STYLE: Record<ChannelKey, { stroke: string; fill: string }> = {
   L: { stroke: 'rgba(235,235,235,0.9)', fill: 'rgba(235,235,235,0.22)' },
@@ -85,12 +107,17 @@ export class HistogramView {
   private totals: Partial<Record<ChannelKey, number>> = {};
   markers: HistMarker[] = [];
   private extent: [number, number] = [-10, 10];
+  /** The log axis's layout around 0; null when the image has no zeros or negatives, or off Log₂. */
+  private split: SplitLog | null = null;
+  /** Magnitude of the negative value nearest 0 in any channel; Infinity when there are none. */
+  private nearNeg = Infinity;
 
   /** Visible range of the main histogram, in axis units. */
   v0 = -10;
   v1 = 10;
   yScale: YScale = 'sqrt';
-  countPer: CountPer = 'axis';
+  /** The Sqrt axis's choice (see CountPer); the other axes count per unit of the axis. */
+  countPer: CountPer = 'value';
   xScale: XScale = 'log';
   channels = new Set<ChannelKey>(['L']);
   /** Label for the count of values below 0 ("below black" for camera RGB). */
@@ -138,8 +165,10 @@ export class HistogramView {
     this.tooltip.hidden = true; // its readout belonged to the previous image
     this.total = img.width * img.height;
     let minPos = Infinity, max = -Infinity, floor = Infinity;
+    this.nearNeg = Infinity;
     for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
       const h = k === 'L' && l ? l : img.histograms[k];
+      this.nearNeg = Math.min(this.nearNeg, nearestNegative(h));
       this.dist[k] = distribution(h);
       this.mixedCells[k] = new Set(h.exact?.sources?.flat().map((d) => d.cell)).size > 1;
       const st = (this.stats[k] = h.stats);
@@ -149,19 +178,50 @@ export class HistogramView {
     }
     this.bounds = Number.isFinite(minPos) ? { floor: Math.min(floor, minPos), minPos, max } : null;
     this.computeExtent();
+    [this.v0, this.v1] = this.focus;
     this.fitView();
   }
 
-  /** Switches the x axis and shows the data's focus range in the new units. */
+  /**
+   * Switches the x axis, rescaling the view around two anchors, one per side: the display window's
+   * mark on that side keeps its place on screen when it is in view; when it is off screen, the
+   * value at that edge of the view stays at the edge. Without a usable window, the view keeps its
+   * place in the overview strip instead.
+   */
   setXScale(x: XScale) {
     if (x === this.xScale) return;
+    // f: the anchor's place across the plot (0 left edge, 1 right edge); win: which window end it
+    // is, or v: the value at the view edge.
+    type Anchor = { f: number; win?: 0 | 1; v?: number };
+    let anchors: [Anchor, Anchor] | null = null;
+    if (this.display && this.dist.L) {
+      const [w0, w1] = this.winU(), span = this.v1 - this.v0;
+      const fa = (w0 - this.v0) / span, fb = (w1 - this.v0) / span;
+      anchors = [
+        fa >= 0 && fa <= 1 ? { f: fa, win: 0 } : { f: 0, v: this.fromU(this.v0) },
+        fb >= 0 && fb <= 1 ? { f: fb, win: 1 } : { f: 1, v: this.fromU(this.v1) },
+      ];
+    }
+    const [e0, e1] = this.extent;
+    const a = (this.v0 - e0) / (e1 - e0), b = (this.v1 - e0) / (e1 - e0);
     this.xScale = x;
     if (!this.dist.L) return;
     this.computeExtent();
+    const w = this.winU();
+    const [u0, u1] = (anchors ?? []).map((an) => (an.win !== undefined ? w[an.win] : this.toU(an.v!)));
+    // A view edge at or below 0 has no place on the log axis: the extent's start stands in.
+    const lo = Number.isFinite(u0) ? u0 : this.extent[0];
+    const s = anchors ? (u1 - lo) / (anchors[1].f - anchors[0].f) : NaN;
+    if (Number.isFinite(s) && s > 0) {
+      this.setView(lo - anchors![0].f * s, lo + (1 - anchors![0].f) * s);
+    } else {
+      const [n0, n1] = this.extent;
+      this.setView(n0 + a * (n1 - n0), n0 + b * (n1 - n0));
+    }
     this.tooltip.hidden = true;
   }
 
-  /** Overview extent and default view, in axis units. */
+  /** Overview extent and default view (focus), in axis units. */
   private computeExtent() {
     const statsL = this.stats.L!;
     const cumL = this.dist.L!.cum;
@@ -177,18 +237,27 @@ export class HistogramView {
         hi = c + 4;
       }
       this.extent = [Math.max(EV_ORIGIN, lo), Math.min(EV_END, hi)];
+      // Zeros or negatives: the zero column and the mirrored negative side go left of the positive
+      // side, which keeps its place.
+      const s = (this.split = b && b.floor <= 0 ? splitLayout(this.extent[0], this.nearNeg) : null);
+      const pStart = this.extent[0];
+      if (s) this.extent[0] = (s.nStart === null ? s.z0 : this.toU(b!.floor)) - 1;
       // The default view focuses on where the data is (ignoring a few far outliers such as
       // denormals); the overview strip always shows the full extent.
       if (statsL.pos) {
         let f0 = Math.floor(Math.log2(percentile(cumL, 0.005))) - 3;
         let f1 = Math.ceil(Math.log2(percentile(cumL, 0.9995))) + 2;
-        f0 = Math.min(f0, Math.log2(statsL.maxPos) - 8);
+        f0 = Math.max(pStart, Math.min(f0, Math.log2(statsL.maxPos) - 8));
         f1 = Math.max(f1, Math.log2(statsL.maxPos) + 1);
+        // Zeros and negatives in at least 0.5% of the luminance: show them too, the negatives down
+        // to the magnitude 99.5% of them stay under.
+        if (s && statsL.zero + statsL.neg >= 0.005 * this.totals.L!) f0 = this.negFocus(s);
         this.focus = [Math.max(this.extent[0], f0), Math.min(this.extent[1], f1)];
       } else {
         this.focus = this.extent;
       }
     } else {
+      this.split = null;
       // From the lowest value in any channel (RAW: below black; Rec.709: channels outside its
       // gamut) or 0, to the largest.
       const lo = Math.min(0, b?.floor ?? 0);
@@ -206,16 +275,30 @@ export class HistogramView {
       const f0 = this.toU(Math.max(lo, -f1)) - pad;
       this.focus = [Math.max(this.extent[0], f0), Math.min(this.extent[1], this.toU(f1))];
     }
-    [this.v0, this.v1] = this.focus;
-    this.redraw();
   }
 
   // ---------- axis units ----------
 
+  /** Where the negatives start: how far left the default view reaches on the split log axis. */
+  private negFocus(s: SplitLog) {
+    const st = this.stats.L!, L = this.dist.L!, b = this.bounds!;
+    if (s.nStart === null || !st.neg) return s.z0 - ZERO_W / 2;
+    let m = s.nStart;
+    while (m < Math.log2(-b.floor) && L.below(-(2 ** m)) > 0.005 * st.neg) m++;
+    return this.toU(-(2 ** m)) - 1;
+  }
+
   /** Value → axis units. */
   private toU(v: number) {
     switch (this.xScale) {
-      case 'log': return v > 0 ? Math.log2(v) : -Infinity;
+      case 'log': {
+        const s = this.split;
+        if (!s) return v > 0 ? Math.log2(v) : -Infinity;
+        if (v > 0) return Math.max(s.pStart, Math.log2(v));
+        if (v === 0) return s.z0 + ZERO_W / 2;
+        if (v < 0) return s.nStart === null ? s.z0 : s.z0 - Math.max(0, Math.log2(-v) - s.nStart);
+        return NaN;
+      }
       case 'linear': return v;
       case 'sqrt': return Math.sign(v) * Math.sqrt(Math.abs(v));
     }
@@ -223,25 +306,42 @@ export class HistogramView {
   /** Axis units → value. */
   private fromU(u: number) {
     switch (this.xScale) {
-      case 'log': return 2 ** u;
+      case 'log': {
+        const s = this.split;
+        if (!s || u >= s.pStart) return 2 ** u;
+        if (u >= s.z0 || s.nStart === null) return 0;
+        return -(2 ** (s.nStart + s.z0 - u));
+      }
       case 'linear': return u;
       case 'sqrt': return Math.sign(u) * u * u;
     }
+  }
+  /** Whether v has its own place on the axis (on the split log axis: not between a side's start and 0). */
+  private onAxis(v: number) {
+    const s = this.xScale === 'log' ? this.split : null;
+    if (this.xScale === 'log' && !s) return v > 0;
+    if (!s || v === 0) return true;
+    return v > 0 ? Math.log2(v) >= s.pStart : s.nStart !== null && Math.log2(-v) >= s.nStart;
   }
   /** The value under canvas x. */
   private valueAt(x: number) {
     return this.fromU(this.uAt(x));
   }
   /**
-   * The display window in axis units. On the log axis that is the window log and false color
-   * use (logWindow), which starts at the smallest positive value when the low is at or below 0.
+   * The display window in axis units. On the log axis without zeros or negatives that is the
+   * window log and false color use (logWindow), which starts at the smallest positive value when
+   * the low is at or below 0; on the split log axis a low at or below 0 has a place of its own.
    */
   private winU(p: DisplayParams = this.display): [number, number] {
-    return this.xScale === 'log' ? logWindow(p) : [this.toU(p.lo), this.toU(p.hi)];
+    return this.xScale === 'log' && !this.split ? logWindow(p) : [this.toU(p.lo), this.toU(p.hi)];
   }
   /** Smallest/largest view span and how far the view may go, in axis units. */
   private limits() {
-    if (this.xScale === 'log') return { min: MIN_SPAN, max: MAX_SPAN, lo: EV_ORIGIN, hi: EV_END };
+    if (this.xScale === 'log') {
+      // The split axis reaches left of the positive values: past EV_ORIGIN with denormals.
+      const lo = Math.min(EV_ORIGIN, this.extent[0] - 2);
+      return { min: MIN_SPAN, max: Math.max(MAX_SPAN, EV_END - lo), lo, hi: EV_END };
+    }
     const e = this.extent[1] - this.extent[0];
     return { min: e * 1e-6, max: e * 3, lo: this.extent[0] - e, hi: this.extent[1] + e };
   }
@@ -285,6 +385,9 @@ export class HistogramView {
   private get width() {
     return this.main.clientWidth;
   }
+  private inView(u: number) {
+    return u >= this.v0 && u <= this.v1;
+  }
   /** Axis units at canvas x. */
   private uAt(x: number) {
     return this.v0 + (x / this.width) * (this.v1 - this.v0);
@@ -319,7 +422,7 @@ export class HistogramView {
   private moveWindow(loU: number, hiU: number, du: number) {
     const d = this.bounds;
     if (!d) return;
-    const a = this.toU(this.xScale === 'log' ? d.minPos : d.floor), b = this.toU(d.max);
+    const a = this.toU(this.xScale === 'log' && !this.split ? d.minPos : d.floor), b = this.toU(d.max);
     const span = Math.min(hiU - loU, b - a);
     const lo = Math.min(Math.max(loU + du, a), b - span);
     this.setWindow(this.fromU(lo), this.fromU(lo + span));
@@ -444,7 +547,9 @@ export class HistogramView {
     let half = ((this.v1 - this.v0) / this.width) * 3;
     if (this.xScale === 'log') half = Math.max(1 / (2 * BINS_PER_STOP), half);
     const u = this.uAt(this.hoverX);
-    this.cb.onHover([this.fromU(u - half), this.fromU(u + half)]);
+    const a = this.fromU(u - half), b = this.fromU(u + half);
+    // In the zero column both ends are 0: [0, the smallest normal float) holds exactly 0.
+    this.cb.onHover([a, b === 0 ? JUST_ABOVE_ZERO : b]);
   }
 
   /** Canvas x span of value j's step. */
@@ -459,14 +564,13 @@ export class HistogramView {
    * values; null when no shown channel has one.
    */
   private stepsAt(x: number): HoverSteps | null {
-    const c = this.valueAt(x);
+    const u = this.uAt(x), c = this.fromU(u);
     const steps: HoverSteps = { bars: {}, lo: Infinity, hi: -Infinity };
     for (const k of this.shownKeys()) {
       const ex = this.dist[k]?.exact;
       if (!ex) continue;
       const j = barAfter(ex, c);
-      // Values at or below zero aren't on the log axis.
-      if (j >= ex.values.length || ex.lo[j] > c || (this.xScale === 'log' && ex.values[j] <= 0)) continue;
+      if (!this.onStep(ex, j, u)) continue;
       const [x0, x1] = this.barX(ex, j);
       if (x1 - x0 < 1) continue;
       steps.bars[k] = j;
@@ -539,17 +643,52 @@ export class HistogramView {
 
   /**
    * Values of channel k over [u0, u1), as drawn (see Distribution.drawnBelow), per axis unit (per
-   * stop on the log axis) or per unit value (see CountPer).
+   * stop on the log axis) or per unit value (on Sqrt, see CountPer).
    */
-  private density(k: ChannelKey, u0: number, u1: number, per: CountPer = this.countPer) {
-    const d = this.dist[k]!, v0 = this.fromU(u0), v1 = this.fromU(u1);
-    return (d.drawnBelow(v1) - d.drawnBelow(v0)) / Math.max(1e-300, per === 'value' ? v1 - v0 : u1 - u0);
+  private density(k: ChannelKey, u0: number, u1: number, per: CountPer = this.per) {
+    const n = this.drawnU(k, u1) - this.drawnU(k, u0);
+    return n / Math.max(1e-300, per === 'value' ? this.fromU(u1) - this.fromU(u0) : u1 - u0);
+  }
+  /** What the curve counts per: the Sqrt axis's choice; the other axes, per unit of the axis. */
+  private get per(): CountPer {
+    return this.xScale === 'sqrt' ? this.countPer : 'axis';
   }
 
-  /** Axis units an exact value's step spans; on the log axis a step reaching zero starts at half its value. */
+  /**
+   * Channel k's values drawn left of axis position u (see Distribution.drawnBelow). On the split
+   * log axis zeros spread evenly over the zero column, and each side holds only its own sign,
+   * though an exact value's step may reach across 0.
+   */
+  private drawnU(k: ChannelKey, u: number) {
+    const d = this.dist[k]!, s = this.split;
+    if (!s) return d.drawnBelow(this.fromU(u));
+    const st = this.stats[k]!;
+    if (u < s.z0) return Math.min(d.drawnBelow(this.fromU(u)), st.neg);
+    if (u < s.pStart) return st.neg + (st.zero * (u - s.z0)) / ZERO_W;
+    // Binned data leaves zeros out of drawnBelow; exact data counts them in.
+    const atOrBelow0 = d.exact ? st.zero : 0;
+    return Math.max(d.drawnBelow(this.fromU(u)) - atOrBelow0, st.neg) + st.zero;
+  }
+
+  /**
+   * Axis units an exact value's step spans. On the log axis a step reaching zero ends at half its
+   * value; on the split log axis a zero's step is the zero column.
+   */
   private stepU(ex: ExactDistribution, j: number): [number, number] {
-    const lo = this.xScale === 'log' && ex.lo[j] <= 0 ? ex.values[j] / 2 : ex.lo[j];
-    return [this.toU(lo), this.toU(ex.hi[j])];
+    const v = ex.values[j];
+    if (this.xScale === 'log') {
+      const s = this.split;
+      if (s && v === 0) return [s.z0, s.pStart];
+      if (v > 0 && ex.lo[j] <= 0) return [this.toU(v / 2), this.toU(ex.hi[j])];
+      if (v < 0 && ex.hi[j] >= 0) return [this.toU(ex.lo[j]), this.toU(v / 2)];
+    }
+    return [this.toU(ex.lo[j]), this.toU(ex.hi[j])];
+  }
+  /** Whether axis position u lies on exact value j's step. */
+  private onStep(ex: ExactDistribution, j: number, u: number) {
+    if (j >= ex.values.length || !this.onAxis(ex.values[j])) return false;
+    const [a, b] = this.stepU(ex, j);
+    return a <= u && u < b;
   }
 
   /**
@@ -566,14 +705,14 @@ export class HistogramView {
       const [a, b] = this.stepU(ex, j);
       return b - a >= cu;
     };
-    const vm = this.fromU((u0 + u1) / 2);
-    const j = barAfter(ex, vm);
-    const onLog = (i: number) => this.xScale !== 'log' || ex.values[i] > 0;
-    if (j < n && ex.lo[j] <= vm && onLog(j) && wide(j)) {
+    const um = (u0 + u1) / 2;
+    const j = barAfter(ex, this.fromU(um));
+    const on = this.onStep(ex, j, um);
+    if (on && wide(j)) {
       const [a, b] = this.stepU(ex, j);
-      return (ex.cum[j + 1] - ex.cum[j]) / (this.countPer === 'value' ? ex.hi[j] - ex.lo[j] : b - a);
+      return (ex.cum[j + 1] - ex.cum[j]) / (this.per === 'value' ? ex.hi[j] - ex.lo[j] : b - a);
     }
-    if (j >= n || ex.lo[j] > vm) {
+    if (!on) {
       // Between values: empty, unless a step too narrow to own a column reaches in.
       const v0 = this.fromU(u0), v1 = this.fromU(u1);
       const left = j > 0 && ex.hi[j - 1] > v0 && !wide(j - 1);
@@ -593,10 +732,24 @@ export class HistogramView {
       const pxPerStop = w / (this.v1 - this.v0);
       const step = [1, 2, 5, 10, 20, 50].find((s) => s * pxPerStop >= 64) ?? 50;
       if (pxPerStop < 128) {
-        const origin = gridOrigin();
+        const origin = gridOrigin(), s = this.split;
         const out = [];
-        for (let i = Math.ceil((this.v0 - origin) / step); i * step <= this.v1 - origin; i++) {
+        const p0 = s ? Math.max(this.v0, s.pStart) : this.v0;
+        for (let i = Math.ceil((p0 - origin) / step); i * step <= this.v1 - origin; i++) {
           out.push({ v: 2 ** (i * step + origin), major: i === 0 });
+        }
+        if (s) {
+          // 0, and the negative side's grid mirrored: −1, −2, −4 … DN for RAW.
+          if (this.inView(this.toU(0))) out.push({ v: 0, major: true });
+          if (s.nStart !== null && this.v0 < s.z0) {
+            const mEnd = s.nStart + (s.z0 - this.v0), mStart = s.nStart + Math.max(0, s.z0 - this.v1);
+            for (let i = Math.ceil((mStart - origin) / step); i * step <= mEnd - origin; i++) {
+              out.push({ v: -(2 ** (i * step + origin)), major: i === 0 });
+            }
+          }
+          // Keep the labels next to 0 clear of its own.
+          const zx = this.xAt(this.toU(0));
+          return out.filter((t) => t.v === 0 || Math.abs(this.xAt(this.toU(t.v)) - zx) >= 56);
         }
         return out;
       }
@@ -625,11 +778,13 @@ export class HistogramView {
         ls.push(Math.round(lAtX(x) / step) * step);
       }
     }
-    if (this.xScale !== 'log') ls.push(toL(0)); // zero: black for RAW
+    if (this.xScale !== 'log' || this.split) ls.push(toL(0)); // zero: black for RAW
     const ticks: { v: number; major: boolean; fine: boolean; x: number }[] = [];
     for (const l of [...new Set(ls)]) {
-      const v = fromL(l), x = this.xAt(this.toU(v));
-      if (x >= -1 && x <= w + 1) ticks.push({ v, major: Math.abs(v) < 1e-12, fine: true, x });
+      const v = fromL(l);
+      if (!this.onAxis(v)) continue;
+      const x = this.xAt(this.toU(v));
+      if (x >= -1 && x <= w + 1) ticks.push({ v, major: this.xScale === 'log' ? v === 0 : Math.abs(v) < 1e-12, fine: true, x });
     }
     ticks.sort((a, b) => a.x - b.x);
     // Keep labels apart; zero (black) wins over its neighbors.
@@ -705,6 +860,10 @@ export class HistogramView {
         g.fillText(fmtValue(t.v), x, plotBottom + 4);
       }
     }
+
+    // Split log axis: the zero column, and a break on each side of it (no finite distance from 0
+    // to any value on a log axis).
+    if (this.split) this.drawZeroColumn(g, plotTop, plotBottom);
 
     // Histogram curves: compute densities per device pixel column, from prefix sums, so a column
     // spanning many bins sums them all exactly, and one inside a bin takes its share of it.
@@ -788,14 +947,14 @@ export class HistogramView {
     g.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
 
     // Probe markers: where the hovered image pixel sits. A value the plot can't show (at or below
-    // 0 on the log axis, or outside the view) gets a label at that edge instead, so no channel
+    // 0 on a log axis without a zero column, or outside the view) gets a label at that edge instead, so no channel
     // goes missing.
     if (this.probe) {
       const off: { k: ChannelKey; v: number; left: boolean }[] = [];
       for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
         const v = this.probe[k];
         if (v === undefined || !Number.isFinite(v)) continue;
-        const x = this.xScale === 'log' && !(v > 0) ? -Infinity : this.xAt(this.toU(v));
+        const x = this.xScale === 'log' && !this.split && !(v > 0) ? -Infinity : this.xAt(this.toU(v));
         if (x < 0 || x > w) {
           off.push({ k, v, left: x < 0 });
           continue;
@@ -814,7 +973,7 @@ export class HistogramView {
       const rows = { left: 0, right: 0 };
       for (const { k, v, left } of off) {
         const name = k === 'L' ? this.lName : k;
-        const why = this.xScale === 'log' && !(v > 0) ? ', not on log₂' : '';
+        const why = this.xScale === 'log' && !this.split && !(v > 0) ? ', not on log₂' : '';
         const text = left ? `◀ ${name} ${fmtValue(v)}${why}` : `${name} ${fmtValue(v)} ▶`;
         const tw = g.measureText(text).width;
         const x0 = left ? 3 : w - 3 - tw - 6, y0 = plotBottom - 16 - 13 * rows[left ? 'left' : 'right']++;
@@ -847,7 +1006,7 @@ export class HistogramView {
     // RAW: say what the x labels are, since there are two rows of them (or a scale that isn't DN).
     const gn = rawRefName();
     const xUnit = rawReadout() ? ` · x: ${gn} DN, × ${gn} white` : gn ? ` · x: × ${gn} white` : '';
-    const per = this.countPer === 'value' && this.xScale !== 'linear' ? ' per value' : '';
+    const per = this.per === 'value' ? ' per value' : '';
     g.fillText(`${SHOW_STOPS && !per ? peak : ''}${this.yScale}${per}${xUnit}`, 6, plotTop + 4);
     const s = this.stats.L!;
     const specials: [string, number, readonly number[]][] = [
@@ -865,6 +1024,30 @@ export class HistogramView {
       g.fillStyle = `rgb(${col.map((c) => Math.round(c * 255)).join(',')})`;
       g.fillText(text, tx, plotTop + 4);
       tx -= g.measureText(text).width + 12;
+    }
+  }
+
+  private drawZeroColumn(g: CanvasRenderingContext2D, top: number, bottom: number) {
+    const s = this.split!;
+    const x0 = this.xAt(s.z0), x1 = this.xAt(s.pStart);
+    g.fillStyle = 'rgba(255,255,255,0.035)';
+    g.fillRect(x0, top, x1 - x0, bottom - top);
+    g.strokeStyle = 'rgba(255,255,255,0.35)';
+    g.lineWidth = 1;
+    for (const x of [x0, x1]) {
+      // Two slanted strokes across the axis line, the usual mark for a broken axis.
+      g.beginPath();
+      for (const dx of [-2, 2]) {
+        g.moveTo(x + dx - 3, bottom + 5);
+        g.lineTo(x + dx + 3, bottom - 5);
+      }
+      g.stroke();
+      g.setLineDash([1, 4]);
+      g.beginPath();
+      g.moveTo(Math.round(x) + 0.5, top);
+      g.lineTo(Math.round(x) + 0.5, bottom);
+      g.stroke();
+      g.setLineDash([]);
     }
   }
 
@@ -972,6 +1155,7 @@ export class HistogramView {
       head = `<b>${fmtValue(v)}</b>${white} · ${span}`;
     } else head = `<b>${fmtValue(v)}</b>${white}`;
     const lines = [head];
+    const sp = this.split, inZero = !!sp && u >= sp.z0 && u < sp.pStart;
     for (const k of this.shownKeys()) {
       const st = this.stats[k]!;
       const total = this.totals[k]!;
@@ -995,7 +1179,9 @@ export class HistogramView {
         lines.push(`<span class="k k${k}">${k}</span> ${dn}${density}${pctBelow} below · ${at.toLocaleString()} here · ${above.toLocaleString()} above`);
         continue;
       }
-      lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${density}${pctBelow} below`);
+      // The zero column: how many values are exactly 0.
+      const zeros = inZero ? ` · ${st.zero.toLocaleString()} at 0` : '';
+      lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${density}${pctBelow} below${zeros}`);
     }
     const near = this.markers.filter((m) => Math.abs(this.xAt(this.toU(m.value)) - x) <= 4);
     // Marker notes wrap (the readout lines above stay on one line each).
@@ -1009,6 +1195,34 @@ export class HistogramView {
     tip.style.left = `${Math.max(4, Math.min(r.width - tw - 4, left))}px`;
     tip.style.top = `${Math.max(0, Math.min(r.height - th, y - 10))}px`;
   }
+}
+
+/**
+ * The split log axis: the positive side keeps its start (pStart, a stop below half the smallest
+ * positive value); the zero column goes left of it; the negative side, when there is one, starts a
+ * stop below half the magnitude nearest 0.
+ */
+function splitLayout(pStart: number, nearNeg: number): SplitLog {
+  return {
+    pStart,
+    z0: pStart - ZERO_W,
+    nStart: Number.isFinite(nearNeg) ? Math.max(EV_ORIGIN, Math.floor(Math.log2(nearNeg)) - 1) : null,
+  };
+}
+
+/** Magnitude of a channel's negative value nearest 0; Infinity when it has none. */
+function nearestNegative(h: ChannelHistogram): number {
+  if (!h.stats.neg) return Infinity;
+  if (h.exact) {
+    const vs = h.exact.values;
+    let i = 0;
+    while (i < vs.length && vs[i] < 0) i++;
+    return -vs[i - 1];
+  }
+  // The first used bin by magnitude: the half-float code it holds.
+  const i = h.negBins ? h.negBins.findIndex((n) => n > 0) : -1;
+  if (i < 0) return -h.stats.minNeg; // no bins kept: only the most negative is known
+  return 2 ** (Math.floor(i / BINS_PER_STOP) + EV_ORIGIN) * (1 + (i % BINS_PER_STOP) / BINS_PER_STOP);
 }
 
 function fmtCount(n: number) {

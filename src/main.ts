@@ -179,7 +179,8 @@ const hist = new HistogramView($<HTMLCanvasElement>('hist'), $<HTMLCanvasElement
 });
 hist.display = params;
 hist.yScale = pick('histY', oneOf<YScale>(['linear', 'sqrt', 'log']), hist.yScale);
-hist.countPer = pick('histPer', oneOf<CountPer>(['axis', 'value']), hist.countPer);
+// Sqrt only (the other axes count per unit of the axis). A new key: the old one was for every axis.
+hist.countPer = pick('histPerSqrt', oneOf<CountPer>(['axis', 'value']), hist.countPer);
 /** The x axis the user picked. EXR files show Log₂ in place of Sqrt, without forgetting the choice. */
 let xScaleChosen: XScale = pick('histX', oneOf<XScale>(['log', 'linear', 'sqrt']), hist.xScale);
 hist.setXScale(xScaleChosen);
@@ -207,7 +208,7 @@ function saveSettings() {
     windowFit,
     histX: xScaleChosen,
     histY: hist.yScale,
-    histPer: hist.countPer,
+    histPerSqrt: hist.countPer,
     histChannels: [...hist.channels],
     info: !$('info').hidden,
     histHeight: Number.isFinite(histH) ? histH : undefined,
@@ -1273,6 +1274,7 @@ function syncControls() {
   syncMode();
   syncY();
   syncPer();
+  $('countper').hidden = hist.xScale !== 'sqrt';
   syncX();
   const shown = hist.shownKeys();
   histChannels.querySelectorAll('button').forEach((b) =>
