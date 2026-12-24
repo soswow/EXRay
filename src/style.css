@@ -153,7 +153,7 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
   align-items: center;
   max-width: min(640px, calc(100% - 32px));
 }
-.error { color: var(--danger); border-color: #5a2a2a; pointer-events: auto; }
+.error { color: var(--danger); border-color: #5a2a2a; pointer-events: auto; cursor: pointer; }
 .spinner {
   width: 14px;
   height: 14px;
@@ -183,6 +183,7 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 .info details { margin-top: 6px; }
 .info summary { cursor: pointer; color: var(--muted); }
 .info .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.info .note.warn { color: var(--danger); }
 
 .hist {
   position: relative;

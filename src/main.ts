@@ -110,6 +110,7 @@ function pooledHistogram(img: DecodedImage): ChannelHistogram | undefined {
         minPos: withPos.length ? Math.min(...withPos.map((x) => x.minPos)) : 0,
         maxPos: withPos.length ? Math.max(...withPos.map((x) => x.maxPos)) : 0,
         minNeg: Math.min(...s.map((x) => x.minNeg)),
+        maxNeg: s.some((x) => x.neg) ? Math.max(...s.filter((x) => x.neg).map((x) => x.maxNeg)) : 0,
       },
     };
     pooled.set(img.histograms, p);
@@ -279,6 +280,8 @@ function showError(msg: string | null) {
   el.hidden = msg === null;
   el.textContent = msg ?? '';
 }
+$('error').title = 'Click to dismiss';
+$('error').addEventListener('click', () => showError(null));
 
 function decodeInWorker(req: WorkerRequest, transfer: Transferable[] = []): Promise<DecodedImage> {
   return new Promise((resolve, reject) => {
@@ -431,6 +434,10 @@ function setImage(img: DecodedImage, keepView: boolean) {
   } else {
     setWindow(params.lo, params.hi, true); // the new layer may have a different range
   }
+  if (img.missing) {
+    const { blocks, of, pixels } = img.missing;
+    showError(`${img.name} is incomplete: ${blocks.toLocaleString()} of its ${of.toLocaleString()} blocks are cut off or damaged. Their ${pixels.toLocaleString()} pixels are shown and counted as NaN.`);
+  }
   syncControls(); // window inputs: the range or their units (RAW mode) may have changed
   renderInfo();
   requestRender();
@@ -505,7 +512,7 @@ viewport.addEventListener('wheel', (e) => {
 
 let pan: { x: number; y: number; vx: number; vy: number } | null = null;
 viewport.addEventListener('pointerdown', (e) => {
-  if (!image || e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+  if (!image || e.button !== 0 || (e.target as HTMLElement).closest('button, .error')) return;
   pan = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
   viewport.setPointerCapture(e.pointerId);
   viewport.classList.add('panning');
@@ -803,6 +810,8 @@ function renderInfo() {
     const [x0, y0, x1, y1] = part.dataWindow, [dx0, dy0, dx1, dy1] = part.displayWindow;
     fileInfo.push(['Data window', `${x0},${y0} – ${x1},${y1}`]);
     if (x0 !== dx0 || y0 !== dy0 || x1 !== dx1 || y1 !== dy1) fileInfo.push(['Display window', `${dx0},${dy0} – ${dx1},${dy1}`]);
+    if (part.pixelAspect) fileInfo.push(['Pixel aspect', `${fmtValue(part.pixelAspect)} — shown with square pixels`]);
+    if (part.deep) fileInfo.push(['Deep data', 'Flattened: the samples of each pixel are composited front to back by alpha. Values, histogram and statistics are of the result']);
   }
   if (img.dataKind) {
     const kind = img.dataKind[0].toUpperCase() + img.dataKind.slice(1);
@@ -814,6 +823,13 @@ function renderInfo() {
   fileInfo.push(['Decode', `${img.timings.decodeMs.toFixed(0)} ms · histogram ${img.timings.histMs.toFixed(0)} ms`]);
   if (raw) fileInfo.push(['RAW timing', `LibRaw ${raw.timings.unpackMs ? `${raw.timings.unpackMs.toFixed(0)} ms` : 'cached'} · develop ${raw.timings.developMs.toFixed(0)} ms`]);
   rows.push('<h2>Image</h2>', dl(fileInfo));
+  if (img.missing) {
+    const { blocks, of, pixels } = img.missing;
+    rows.push(`<p class="note warn">${blocks.toLocaleString()} of ${of.toLocaleString()} blocks are cut off or damaged. Their ${pixels.toLocaleString()} pixels are shown and counted as NaN; the statistics cover the rest.</p>`);
+  }
+  if (img.rounded) {
+    rows.push(`<p class="note warn">${img.rounded.toLocaleString()} UINT values are above 2²⁴ and were rounded to float32, so different IDs can read the same.</p>`);
+  }
   if (raw) rows.push(...rawInfo(raw));
   if (part && !raw) {
     const c = part.chromaticities;
@@ -946,9 +962,9 @@ function renderInfo() {
     rows.push(
       '<h2>Channels</h2>',
       `<table><tr><th></th>${keys.map((k) => `<th>${k === 'L' ? escapeHtml(grayName(img)) : k}</th>`).join('')}</tr>` +
-        `<tr><td>max</td>${stat((s) => fmtLinear(s.maxPos))}</tr>` +
-        `<tr><td>min &gt; 0</td>${stat((s) => fmtLinear(s.minPos))}</tr>` +
-        `<tr><td>min</td>${stat((s) => (s.neg ? fmtLinear(s.minNeg) : s.zero ? fmtLinear(0) : fmtLinear(s.minPos)))}</tr>` +
+        `<tr><td>max</td>${stat((s) => (s.pos ? fmtLinear(s.maxPos) : s.zero ? fmtLinear(0) : s.neg ? fmtLinear(s.maxNeg) : '·'))}</tr>` +
+        `<tr><td>min &gt; 0</td>${stat((s) => (s.pos ? fmtLinear(s.minPos) : '·'))}</tr>` +
+        `<tr><td>min</td>${stat((s) => (s.neg ? fmtLinear(s.minNeg) : s.zero ? fmtLinear(0) : s.pos ? fmtLinear(s.minPos) : '·'))}</tr>` +
         `<tr><td>zero</td>${stat((s) => pct(s.zero))}</tr>` +
         `<tr><td>negative</td>${stat((s) => pct(s.neg))}</tr>` +
         `<tr><td>NaN</td>${stat((s) => pct(s.nan))}</tr>` +

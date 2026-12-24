@@ -17,6 +17,8 @@ export interface ChannelStats {
   maxPos: number;
   /** Most negative finite value, or 0 if none. */
   minNeg: number;
+  /** The negative value closest to 0, or 0 if none. */
+  maxNeg: number;
 }
 
 export interface ChannelHistogram {
@@ -94,6 +96,8 @@ export interface ExrPart {
   deep: boolean;
   /** [rx, ry, gx, gy, bx, by, wx, wy] */
   chromaticities?: number[];
+  /** Width ÷ height of a pixel, when it isn't 1. */
+  pixelAspect?: number;
   attributes: ExrAttribute[];
   layers: ExrLayer[];
 }
@@ -124,6 +128,10 @@ export interface DecodedImage {
    */
   displayMatrix: number[] | null;
   histograms: Record<ChannelKey, ChannelHistogram>;
+  /** EXR: blocks that couldn't be read (cut off or damaged file); their pixels are NaN in `data`. */
+  missing?: { blocks: number; of: number; pixels: number } | null;
+  /** EXR: how many UINT values were rounded, being too large for float32 to hold exactly. */
+  rounded?: number;
   timings: { decodeMs: number; histMs: number };
   /** Present for camera RAW files. `data` then holds the demosaiced, normalized image. */
   raw?: RawImage;

@@ -195,6 +195,16 @@ export function parseExrHeaders(buffer: ArrayBuffer): ExrPart[] {
 }
 
 export function parseExrLayout(buffer: ArrayBuffer): ExrFileLayout {
+  try {
+    return parseLayout(buffer);
+  } catch (e) {
+    // Reading past the end of the buffer.
+    if (e instanceof RangeError) throw new Error('The file ends inside its header, or the header is damaged');
+    throw e;
+  }
+}
+
+function parseLayout(buffer: ArrayBuffer): ExrFileLayout {
   const view = new DataView(buffer);
   if (buffer.byteLength < 8 || view.getUint32(0, true) !== 20000630) {
     throw new Error('Not an OpenEXR file (bad magic number)');
@@ -233,6 +243,7 @@ export function parseExrLayout(buffer: ArrayBuffer): ExrFileLayout {
       tiles: v.get('tiles') as ExrPart['tiles'],
       deep: type ? type.startsWith('deep') : deep,
       chromaticities: v.get('chromaticities') as number[] | undefined,
+      pixelAspect: v.get('pixelAspectRatio') === 1 ? undefined : (v.get('pixelAspectRatio') as number | undefined),
       attributes: p.attrs,
       layers: listLayers((v.get('channels') as ExrChannel[]) ?? []),
     };

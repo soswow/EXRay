@@ -53,12 +53,14 @@ async function decode(buffer: ArrayBuffer, name: string, part: number, layerId?:
 
   const t0 = performance.now();
   let data: Float32Array, width: number, height: number;
+  let missing: DecodedImage['missing'] = null, rounded = 0;
   if (canDecodeNatively(header, layer)) {
-    ({ data, width, height } = await decodeNative(buffer, layout, part, layer));
+    ({ data, width, height, missing, rounded } = await decodeNative(buffer, layout, part, layer));
   } else {
     // EXRLoader reads every channel with one pixel type and treats UINT as 0 bytes wide.
     const types = new Set(header.channels.map((c) => c.pixelType));
     if (types.size > 1 || types.has(0)) {
+      if (header.deep) throw new Error("Deep images (several samples per pixel) whose channels have different pixel types aren't supported yet");
       throw new Error(
         `Channels with mixed pixel types (${[...types].map(pixelTypeName).join(', ')}) ` +
           `in ${header.compression} files aren't supported by the decoder yet`,
@@ -94,6 +96,8 @@ async function decode(buffer: ArrayBuffer, name: string, part: number, layerId?:
     // A single channel is shown as gray, and data has no primaries: nothing to convert.
     displayMatrix: luminanceOnly || dataKind ? null : displayMatrix(header.chromaticities),
     histograms,
+    missing,
+    rounded,
     timings: { decodeMs: t1 - t0, histMs: t2 - t1 },
   };
 }

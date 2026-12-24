@@ -31,7 +31,7 @@ function binOf(v: number): number {
 }
 
 export function emptyStats(): ChannelStats {
-  return { zero: 0, neg: 0, nan: 0, inf: 0, pos: 0, minPos: 0, maxPos: 0, minNeg: 0 };
+  return { zero: 0, neg: 0, nan: 0, inf: 0, pos: 0, minPos: 0, maxPos: 0, minNeg: 0, maxNeg: 0 };
 }
 
 /**
@@ -53,11 +53,12 @@ export class HistogramAccumulator {
   private minPosBits = 0xffffffff;
   private maxPosBits = 0;
   private minNeg = 0;
+  private maxNeg = -Infinity;
 
   add(f32: Float32Array, u32: Uint32Array, start: number, stride: number, count: number): void {
     const bins = this.bins;
     let zero = 0, neg = 0, nan = 0, inf = 0, pos = 0;
-    let minPosBits = this.minPosBits, maxPosBits = this.maxPosBits, minNeg = this.minNeg;
+    let minPosBits = this.minPosBits, maxPosBits = this.maxPosBits, minNeg = this.minNeg, maxNeg = this.maxNeg;
     const end = start + stride * count;
     for (let i = start; i < end; i += stride) {
       const bits = u32[i];
@@ -75,6 +76,7 @@ export class HistogramAccumulator {
         neg++;
         const v = f32[i];
         if (v < minNeg) minNeg = v;
+        if (v > maxNeg) maxNeg = v;
         const nb = (this.negBins ??= new Uint32Array(NUM_BINS));
         // The magnitude's bits: the same bin as the positive value would get.
         nb[exp === 0 ? binOf(-v) : (((bits & 0x7fffffff) + 0x1000) >>> 13) - (127 + EV_ORIGIN) * BINS_PER_STOP]++;
@@ -100,6 +102,7 @@ export class HistogramAccumulator {
     this.minPosBits = minPosBits;
     this.maxPosBits = maxPosBits;
     this.minNeg = minNeg;
+    this.maxNeg = maxNeg;
   }
 
   result(): ChannelHistogram {
@@ -118,6 +121,7 @@ export class HistogramAccumulator {
       minPos: this.pos ? bitsToFloat(this.minPosBits) : 0,
       maxPos: this.pos ? bitsToFloat(this.maxPosBits) : 0,
       minNeg: this.minNeg,
+      maxNeg: this.neg ? this.maxNeg : 0,
     };
     return { bins: this.bins, negBins: this.negBins ?? undefined, stats };
   }
@@ -267,6 +271,7 @@ export function exactHistogram(values: Float64Array, counts: Float64Array, steps
     else if (v < 0) {
       stats.neg += n;
       if (v < stats.minNeg) stats.minNeg = v;
+      if (!stats.maxNeg || v > stats.maxNeg) stats.maxNeg = v;
     } else {
       stats.pos += n;
       if (!stats.minPos) stats.minPos = v;
