@@ -1159,8 +1159,10 @@ for (const id of ['bands', 'clip', 'isolate', 'blackPoint'] as const) {
 }
 
 const winLo = $<HTMLInputElement>('win-lo'), winHi = $<HTMLInputElement>('win-hi');
-const onWinInput = () => {
-  const lo = inputToValue(parseFloat(winLo.value)), hi = inputToValue(parseFloat(winHi.value));
+// Only the side being typed in is read: the other box shows a rounded number.
+const onWinInput = (side: 'lo' | 'hi') => {
+  const lo = side === 'lo' ? inputToValue(parseFloat(winLo.value)) : params.lo;
+  const hi = side === 'hi' ? inputToValue(parseFloat(winHi.value)) : params.hi;
   if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo && hi > 0) {
     setWindow(lo, hi);
     requestRender();
@@ -1177,8 +1179,8 @@ if (!SHOW_STOPS) {
   $('bands-text').textContent = 'Bands';
   $('bands-text').parentElement!.title = 'One color band per power of two (B)';
 }
-winLo.addEventListener('input', onWinInput);
-winHi.addEventListener('input', onWinInput);
+winLo.addEventListener('input', () => onWinInput('lo'));
+winHi.addEventListener('input', () => onWinInput('hi'));
 // On commit, show the window as it actually is (typed values may have been clamped).
 for (const [el, side] of [[winLo, 'lo'], [winHi, 'hi']] as const) {
   const show = () => (el.value = valueToInput(side === 'lo' ? params.lo : params.hi));
