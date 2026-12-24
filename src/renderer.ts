@@ -92,39 +92,47 @@ float srgbDecode(float x) {
   return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
 }
 
-void main() {
-  vec2 frag = vec2(gl_FragCoord.x, u_canvasH - gl_FragCoord.y);
-  vec2 ip = (frag - u_offset) / u_scale;
+// CFA color at a photosite: 0 R, 1 G (either green), 2 B.
+int siteColor(ivec2 p) {
+  int c = min(int(texelFetch(u_cell, p % u_period, 0).r + 0.5), 3);
+  return c == 3 ? 1 : c;
+}
 
-  if (ip.x < 0.0 || ip.y < 0.0 || ip.x >= u_size.x || ip.y >= u_size.y) {
-    // Checkerboard outside the image so black pixels are distinguishable from "no image".
-    vec2 c = floor(frag / 12.0);
-    float k = mod(c.x + c.y, 2.0);
-    outColor = vec4(vec3(0.11 + 0.025 * k), 1.0);
-    return;
+// The photosite a device pixel shows below 2 device px per photosite. Taking the one under it would
+// alias with the CFA's period: near 1/2, 1/4, … zoom whole blocks of the screen land on a single
+// color, and near 3/2 they lean to one. So the pattern is laid out in device pixels instead (d, from
+// the image's corner), and each shows the nearest photosite of its color: one true value, not a mean.
+ivec2 mosaicSite(vec2 ip, ivec2 d) {
+  ivec2 p = ivec2(ip);
+  int want = siteColor(d);
+  ivec2 best = p;
+  float bestDist = 1e9;
+  // Two photosites each way reach every color of a Bayer or X-Trans pattern, also at the edges.
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+    ivec2 s = p + ivec2(x, y);
+    if (s.x < 0 || s.y < 0 || s.x >= int(u_size.x) || s.y >= int(u_size.y) || siteColor(s) != want) continue;
+    vec2 e = vec2(s) + 0.5 - ip;
+    float dist = dot(e, e);
+    if (dist < bestDist) { bestDist = dist; best = s; }
   }
+  return best;
+}
 
-  ivec2 tc = ivec2(int(ip.x), int(u_size.y) - 1 - int(ip.y));
+// Screen color of image pixel p (rows top-down).
+vec3 shade(ivec2 p) {
+  ivec2 tc = ivec2(p.x, int(u_size.y) - 1 - p.y);
   vec4 px;
   int site = -1;
   float siteValue = 0.0;
   if (u_mosaic) {
-    ivec2 p = ivec2(ip);
     vec4 cell = texelFetch(u_cell, p % u_period, 0);
     siteValue = (float(texelFetch(u_cfa, p, 0).r) - cell.g) * cell.b;
-    site = min(int(cell.r + 0.5), 3);
-    if (site == 3) site = 1;
+    site = siteColor(p);
     px = vec4(0.0, 0.0, 0.0, 1.0);
     px[site] = siteValue;
     if (u_channel >= 1 && u_channel <= 3 && site != u_channel - 1) {
       // A photosite of another color: there is no value for this channel here.
-      vec3 c = vec3(0.045);
-      if (u_scale >= 16.0) {
-        vec2 f = fract(ip) * u_scale;
-        if (f.x < 1.0 || f.y < 1.0) c = mix(c, vec3(0.5), 0.25);
-      }
-      outColor = vec4(c, 1.0);
-      return;
+      return vec3(0.045);
     }
   } else {
     px = texelFetch(u_img, tc, 0);
@@ -211,6 +219,51 @@ void main() {
     if (hit) color = c_hover;
     else color *= 0.4;
   }
+
+  return color;
+}
+
+vec3 toLight(vec3 c) { return vec3(srgbDecode(c.r), srgbDecode(c.g), srgbDecode(c.b)); }
+
+// Mosaic at 2 to 16 device px per photosite. At a fractional zoom some photosites would get a pixel
+// more than others, and that beats with the CFA into colored tiles. So a pixel on the edge between
+// photosites shows each by the area it covers, mixed in linear light; the rest show one photosite.
+vec3 shadeEdges(vec2 ip) {
+  vec2 corner = ip - 0.5 / u_scale;
+  vec2 a = floor(corner);
+  vec2 next = clamp((corner - a - 1.0) * u_scale + 1.0, 0.0, 1.0); // share of the photosites right / below
+  ivec2 last = ivec2(u_size) - 1;
+  vec3 light = vec3(0.0);
+  float total = 0.0;
+  for (int k = 0; k < 4; k++) {
+    ivec2 o = ivec2(k & 1, k >> 1);
+    float share = (o.x == 1 ? next.x : 1.0 - next.x) * (o.y == 1 ? next.y : 1.0 - next.y);
+    if (share < 0.002) continue;
+    vec3 c = shade(clamp(ivec2(a) + o, ivec2(0), last));
+    if (share > 0.998) return c;
+    light += toLight(c) * share;
+    total += share;
+  }
+  light /= total;
+  return vec3(srgb(light.r), srgb(light.g), srgb(light.b));
+}
+
+void main() {
+  vec2 frag = vec2(gl_FragCoord.x, u_canvasH - gl_FragCoord.y);
+  vec2 ip = (frag - u_offset) / u_scale;
+
+  if (ip.x < 0.0 || ip.y < 0.0 || ip.x >= u_size.x || ip.y >= u_size.y) {
+    // Checkerboard outside the image so black pixels are distinguishable from "no image".
+    vec2 c = floor(frag / 12.0);
+    float k = mod(c.x + c.y, 2.0);
+    outColor = vec4(vec3(0.11 + 0.025 * k), 1.0);
+    return;
+  }
+
+  vec3 color;
+  if (u_mosaic && u_scale < 2.0) color = shade(mosaicSite(ip, ivec2(frag - u_offset)));
+  else if (u_mosaic && u_scale < 16.0) color = shadeEdges(ip);
+  else color = shade(ivec2(ip));
 
   // Pixel grid when zoomed in far.
   if (u_scale >= 16.0) {
@@ -335,7 +388,9 @@ export class Renderer {
     gl.uniform2i(this.u('u_period'), Math.max(1, this.period[0]), Math.max(1, this.period[1]));
 
     gl.uniform2f(this.u('u_size'), this.size[0], this.size[1]);
-    gl.uniform2f(this.u('u_offset'), view.offsetX, view.offsetY);
+    // The mosaic starts on a whole device pixel, so at a whole zoom no pixel straddles photosites.
+    const at = (v: number) => (useMosaic ? Math.round(v) : v);
+    gl.uniform2f(this.u('u_offset'), at(view.offsetX), at(view.offsetY));
     gl.uniform1f(this.u('u_scale'), view.scale);
     gl.uniform1f(this.u('u_canvasH'), height);
     const [logLo, logHi] = logWindow(p);
