@@ -285,6 +285,7 @@ function showError(msg: string | null) {
 function decodeInWorker(req: WorkerRequest, transfer: Transferable[] = []): Promise<DecodedImage> {
   return new Promise((resolve, reject) => {
     worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
+      if (e.data.id !== req.id) return; // the answer to an earlier request
       if (e.data.type === 'result') resolve(e.data.image);
       else reject(new Error(e.data.message));
     };
@@ -293,7 +294,10 @@ function decodeInWorker(req: WorkerRequest, transfer: Transferable[] = []): Prom
   });
 }
 
+/** Counts loads, so a slower earlier one can't replace what was asked for last. */
+let loads = 0;
 async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 0, layer?: string, keepView = false) {
+  const id = ++loads;
   showError(null);
   if (!keepView) rawOptions = {};
   if (!keepView && image?.raw && image.byteSize > 80 * 2 ** 20) {
@@ -305,14 +309,17 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
   setBusy(`Reading ${name}…`);
   try {
     const buffer = await getBuffer();
+    if (id !== loads) return;
     setBusy(`Decoding ${name} (${fmtBytes(buffer.byteLength)})…`);
-    const img = await decodeInWorker({ type: 'decode', buffer, name, part, layer, rawOptions }, [buffer]);
+    const img = await decodeInWorker({ type: 'decode', id, buffer, name, part, layer, rawOptions }, [buffer]);
+    if (id !== loads) return;
     reload = (p, l) => load(name, getBuffer, p, l, true);
     setImage(img, keepView);
   } catch (e) {
+    if (id !== loads) return;
     showError(`Couldn't open ${name}: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
-    setBusy(null);
+    if (id === loads) setBusy(null);
   }
 }
 

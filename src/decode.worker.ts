@@ -22,9 +22,9 @@ ctx.onmessage = async (e) => {
       transfer.push(h.bins.buffer);
       if (h.negBins) transfer.push(h.negBins.buffer);
     }
-    ctx.postMessage({ type: 'result', image }, transfer);
+    ctx.postMessage({ type: 'result', id: e.data.id, image }, transfer);
   } catch (err) {
-    ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    ctx.postMessage({ type: 'error', id: e.data.id, message: err instanceof Error ? err.message : String(err) });
   }
 };
 

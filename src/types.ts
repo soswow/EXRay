@@ -242,8 +242,8 @@ export interface RawImage {
   timings: { unpackMs: number; developMs: number };
 }
 
-export type WorkerRequest = { type: 'decode'; buffer: ArrayBuffer; name: string; part: number; layer?: string; rawOptions?: Partial<RawOptions> };
+export type WorkerRequest = { type: 'decode'; id: number; buffer: ArrayBuffer; name: string; part: number; layer?: string; rawOptions?: Partial<RawOptions> };
 
 export type WorkerResponse =
-  | { type: 'result'; image: DecodedImage }
-  | { type: 'error'; message: string };
+  | { type: 'result'; id: number; image: DecodedImage }
+  | { type: 'error'; id: number; message: string };
