@@ -81,15 +81,15 @@
       <div class="hist-controls">
         <span class="tb-label" title="Histogram x axis: the value">x</span>
         <div class="seg small" id="xscale" aria-label="Histogram X scale">
-          <button data-v="log" title="log2 of the value: every stop gets the same width">Log₂</button>
-          <button data-v="linear" title="The value itself: every DN gets the same width (RAW), and values at or below black show">Lin</button>
+          <button data-v="log" title="log2 of the value: every stop gets the same width. Zeros get a column of their own, and negatives mirror to its left by magnitude">Log₂</button>
+          <button data-v="linear" title="The value itself: every DN gets the same width (RAW)">Lin</button>
           <button data-v="sqrt" title="Square root of the value (RAW only): photon shot noise looks about equally wide at every level well above the read-noise floor">Sqrt</button>
         </div>
         <span class="tb-label" title="Histogram y axis: the count">count</span>
         <div class="seg small" id="yscale" aria-label="Histogram Y scale">
           <button data-v="linear">Lin</button>
           <button data-v="sqrt">Sqrt</button>
-          <button data-v="log">Log</button>
+          <button data-v="log" title="log₁₀(1 + n): n counts single values per pixel column, or per code or DN where one is wider, so even one value shows">Log</button>
         </div>
         <div class="seg small" id="countper" aria-label="Histogram count per (Sqrt axis)">
           <button data-v="value" title="Count per unit of value (dN/dv): the Lin curve, only stretched sideways. The area no longer means a count">per value</button>

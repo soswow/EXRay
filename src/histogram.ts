@@ -159,30 +159,45 @@ function valueToBin(v: number): number {
   return base + s + 0.5;
 }
 
-/** Inverse of valueToBin. */
-function binToValue(bin: number): number {
-  const i = Math.floor(bin), f = bin - i;
+/** The half-float code bin i holds: the value it stands for. */
+export function binCode(i: number): number {
   const stop = Math.floor(i / BINS_PER_STOP);
-  const k = i - stop * BINS_PER_STOP;
-  const s = k === 0 ? 0.75 * f - 0.25 : k + f - 0.5;
-  return 2 ** (stop + EV_ORIGIN) * (1 + s / BINS_PER_STOP);
+  return 2 ** (stop + EV_ORIGIN) * (1 + (i - stop * BINS_PER_STOP) / BINS_PER_STOP);
 }
 
-/** Value below which the given fraction (0..1) of the positive values lies (0 when there are none). */
-export function percentile(cum: Float64Array, fraction: number): number {
+/**
+ * The edges [lo, hi) of the bin a value falls in: half a code to either side of its code. For a
+ * negative value the mirrored bin's; for 0 (which has no bin), [0, 0].
+ */
+export function binEdges(v: number): [number, number] {
+  if (v === 0) return [0, 0];
+  if (v < 0) {
+    const [lo, hi] = binEdges(-v);
+    return [-hi, -lo];
+  }
+  const i = binOf(v), code = binCode(i);
+  return [(binCode(i - 1) + code) / 2, (code + binCode(i + 1)) / 2];
+}
+
+/**
+ * Percentile of the positive values (0 when there are none): the half-float code of the value that
+ * the given fraction (0..1) of them lies at or below. A code, not a position inside its bin: half
+ * data then gives values that are in the image, float32 data the code nearest one (within 0.05 %).
+ * Kept inside the smallest and largest positive value, which float32 data has between codes.
+ */
+export function percentile(cum: Float64Array, fraction: number, st: { minPos: number; maxPos: number }): number {
   const total = cum[cum.length - 1];
   if (total === 0) return 0;
-  const target = fraction * total;
-  // Binary search for the first bin whose cumulative exceeds the target.
-  let lo = 0, hi = cum.length - 1;
+  // At least the first value, so 0 gives the smallest one.
+  const target = Math.max(1, Math.min(total, fraction * total));
+  // Binary search for the first bin whose cumulative reaches the target.
+  let lo = 0, hi = cum.length - 2;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     if (cum[mid + 1] < target) lo = mid + 1;
     else hi = mid;
   }
-  const inBin = cum[lo + 1] - cum[lo];
-  const frac = inBin > 0 ? (target - cum[lo]) / inBin : 0;
-  return binToValue(lo + frac);
+  return Math.min(st.maxPos, Math.max(st.minPos, binCode(lo)));
 }
 
 /**

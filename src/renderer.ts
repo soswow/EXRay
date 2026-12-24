@@ -1,5 +1,6 @@
-import { CLIP_COLORS, logWindow, type DisplayParams } from './display';
+import { CLIP_COLORS, logWindow, markLimits, negativeLimit, type DisplayParams } from './display';
 import { gridOrigin } from './format';
+import type { ChannelKey } from './types';
 
 const VERT = /* glsl */ `#version 300 es
 void main() {
@@ -21,17 +22,18 @@ uniform float u_scale;     // device px per image px
 uniform float u_canvasH;
 uniform float u_lo, u_hi;  // window, as values (lo may be 0 or negative)
 uniform float u_logLo, u_logHi; // log and false color: the window in log2 (see logWindow)
+uniform float u_under, u_over, u_negAt; // values below / above these are marked (see markLimits)
 uniform int u_mode;        // 0 log, 1 linear, 2 false color
 uniform int u_transfer;    // linear mode encoding: 0 sRGB, 1 x^(1/2.4), 2 x^(1/2.2), 3 none
 uniform bool u_blackPoint; // linear mode: window low is black; else exposure only (v / hi)
 uniform bool u_logY;       // log mode, RGB view: log2 of Y sets brightness, R:G:B kept
 uniform int u_channel;     // 0 rgb, 1 r, 2 g, 3 b, 4 luminance, 5 alpha
 uniform bool u_clip, u_isolate, u_bands;
-uniform vec2 u_hover;      // values [x, y) highlighted from the histogram, any sign; x > y means off
-// Mosaic: per photosite color R, G, B, the hovered step of its own channel (white balance gives
-// the channels steps of different widths). Off: u_hover for every photosite.
-uniform bool u_hoverBySite;
-uniform vec2 u_hoverR, u_hoverG, u_hoverB;
+// Highlight from the histogram: pixels where a channel it shows lies in the hovered values [x, y),
+// any sign; x > y means off. R, G and B each have their own range (a RAW channel's own DN step).
+uniform vec2 u_hover[4];     // Y, R, G, B
+uniform bvec4 u_hoverOn;     // which of them the histogram shows
+uniform bool u_hoverSites;   // mosaic: the R, G, B curves count photosites, not demosaiced values
 uniform vec3 u_weights;
 uniform mat3 u_toDisplay;  // RGB as stored → linear Rec.709 for the screen (identity when it already is)
 
@@ -57,8 +59,9 @@ float srgb(float x) {
   return x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
 }
 
-// Position of a value in the window; < 0 under, > 1 over. Non-positive values are "under".
-// Drives the under / over marks in every mode.
+// Position of a value in the window, for its color; < 0 below, > 1 above. Marks compare the value
+// itself (u_under, u_over): a band's color stands for its center, which can lie outside the window
+// when the value doesn't.
 float windowT(float v) {
   if (u_mode == 1) return (v - u_lo) / (u_hi - u_lo);
   if (v <= 0.0) return -1.0;
@@ -66,6 +69,9 @@ float windowT(float v) {
   if (u_mode == 2 && u_bands) ev = floor(ev - u_gridOrigin) + 0.5 + u_gridOrigin;
   return (ev - u_logLo) / (u_logHi - u_logLo);
 }
+bool isUnder(float v) { return v < u_under || (u_mode != 1 && v <= 0.0); }
+
+bool inHover(int k, float v) { return v >= u_hover[k].x && v < u_hover[k].y; }
 
 float encode(float x) {
   x = clamp(x, 0.0, 1.0);
@@ -138,21 +144,20 @@ void main() {
   vec3 disp = u_toDisplay * px.rgb;
   // Marked negative or out of gamut: below 0, or below the window low when linear mode puts that
   // under 0 (the values between are then shown, not marked).
-  float negAt = u_mode == 1 ? min(u_lo, 0.0) : 0.0;
   bool negative, gamut = false;
-  if (u_channel != 0) negative = v < negAt;
+  if (u_channel != 0) negative = v < u_negAt;
   else if (u_gamut) {
-    negative = v < negAt;
+    negative = v < u_negAt;
     // False color shows Y only, so the gamut has no say there.
-    gamut = !negative && u_mode != 2 && any(lessThan(disp, vec3(negAt)));
-  } else negative = px.r < negAt || px.g < negAt || px.b < negAt;
+    gamut = !negative && u_mode != 2 && any(lessThan(disp, vec3(u_negAt)));
+  } else negative = px.r < u_negAt || px.g < u_negAt || px.b < u_negAt;
 
   vec3 color;
   bool over, under;
   if (u_mode == 2 || u_channel != 0) {
     float t = windowT(v);
-    under = t < 0.0;
-    over = t > 1.0;
+    under = isUnder(v);
+    over = v > u_over;
     color = u_mode == 2 ? texture(u_lut, vec2((clamp(t, 0.0, 1.0) * 255.0 + 0.5) / 256.0, 0.5)).rgb
                         : vec3(toDisplay(v, t));
   } else if (u_mode == 0 && u_logY && site < 0) {
@@ -164,16 +169,16 @@ void main() {
     float t = windowT(v);
     float yd = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     vec3 lin = v > 0.0 && yd > 0.0 ? rgb * (srgbDecode(clamp(t, 0.0, 1.0)) / yd) : vec3(0.0);
-    under = t < 0.0;
+    under = isUnder(v);
     // Only the window decides over; colors too saturated for the screen at this brightness clip unmarked.
-    over = t > 1.0;
+    over = v > u_over;
     color = vec3(srgb(lin.r), srgb(lin.g), srgb(lin.b));
   } else {
     // Only the RGB view is converted; values, single channels and Y stay in the file's RGB.
     vec3 rgb = disp;
     vec3 t = vec3(windowT(rgb.r), windowT(rgb.g), windowT(rgb.b));
-    under = all(lessThan(t, vec3(0.0)));
-    over = any(greaterThan(t, vec3(1.0)));
+    under = isUnder(rgb.r) && isUnder(rgb.g) && isUnder(rgb.b);
+    over = any(greaterThan(rgb, vec3(u_over)));
     color = vec3(toDisplay(rgb.r, t.r), toDisplay(rgb.g, t.g), toDisplay(rgb.b, t.b));
   }
 
@@ -196,9 +201,14 @@ void main() {
     color = u_clip ? color * 0.35 : vec3(0.06);
   }
 
-  if (u_hover.x <= u_hover.y) {
-    vec2 hr = !u_hoverBySite || site < 0 ? u_hover : site == 0 ? u_hoverR : site == 1 ? u_hoverG : u_hoverB;
-    if (v >= hr.x && v < hr.y) color = c_hover;
+  if (u_hover[0].x <= u_hover[0].y) {
+    // The channels the histogram counts, whatever the image view shows. Y and Rec.709 values are
+    // the demosaiced image's also in the mosaic view.
+    vec4 stored = site < 0 ? px : texelFetch(u_img, tc, 0);
+    bool hit = u_hoverOn.x && inHover(0, dot(stored.rgb, u_weights));
+    if (site >= 0 && u_hoverSites) hit = hit || (u_hoverOn[site + 1] && inHover(site + 1, siteValue));
+    else for (int k = 0; k < 3; k++) hit = hit || (u_hoverOn[k + 1] && inHover(k + 1, stored[k]));
+    if (hit) color = c_hover;
     else color *= 0.4;
   }
 
@@ -214,6 +224,9 @@ void main() {
 const MODE = { log: 0, linear: 1, false: 2 } as const;
 const TRANSFER = { srgb: 0, bt1886: 1, g22: 2, none: 3 } as const;
 const CHANNEL = { rgb: 0, r: 1, g: 2, b: 3, l: 4, a: 5 } as const;
+
+/** Values hovered on the histogram: the range [a, b) in each channel it shows. */
+export type HoverRanges = Partial<Record<ChannelKey, [number, number]>>;
 
 export interface ViewTransform {
   /** Device px per image px. */
@@ -293,12 +306,13 @@ export class Renderer {
   render(
     view: ViewTransform,
     p: DisplayParams,
-    hover: [number, number] | null,
+    hover: HoverRanges | null,
     weights: [number, number, number],
     mosaic = false,
     toDisplay: number[] | null = null,
     gamutMarks = false,
-    hoverSites: [number, number][] | null = null,
+    /** Mosaic: the histogram's R, G, B are photosites (not demosaiced Rec.709 values). */
+    hoverSites = false,
   ) {
     const gl = this.gl;
     const { width, height } = this.canvas;
@@ -327,6 +341,10 @@ export class Renderer {
     const [logLo, logHi] = logWindow(p);
     gl.uniform1f(this.u('u_lo'), p.lo);
     gl.uniform1f(this.u('u_hi'), p.hi);
+    const [under, over] = markLimits(p);
+    gl.uniform1f(this.u('u_under'), under);
+    gl.uniform1f(this.u('u_over'), over);
+    gl.uniform1f(this.u('u_negAt'), negativeLimit(p));
     gl.uniform1f(this.u('u_logLo'), logLo);
     gl.uniform1f(this.u('u_logHi'), Math.max(logHi, logLo + 1e-4));
     gl.uniform1i(this.u('u_mode'), MODE[p.mode]);
@@ -338,12 +356,11 @@ export class Renderer {
     gl.uniform1i(this.u('u_isolate'), p.isolate ? 1 : 0);
     gl.uniform1i(this.u('u_bands'), p.bands ? 1 : 0);
     gl.uniform1f(this.u('u_gridOrigin'), gridOrigin());
-    gl.uniform2f(this.u('u_hover'), hover ? hover[0] : 1, hover ? hover[1] : 0);
-    gl.uniform1i(this.u('u_hoverBySite'), hover && hoverSites ? 1 : 0);
-    (['u_hoverR', 'u_hoverG', 'u_hoverB'] as const).forEach((name, k) => {
-      const r = hoverSites?.[k] ?? hover;
-      gl.uniform2f(this.u(name), r ? r[0] : 1, r ? r[1] : 0);
-    });
+    // Channels not shown get an empty range; the first one says whether anything is hovered.
+    const ranges = (['L', 'R', 'G', 'B'] as const).map((k) => hover?.[k]);
+    gl.uniform2fv(this.u('u_hover'), ranges.flatMap((r) => r ?? (hover ? [0, 0] : [1, 0])));
+    gl.uniform4iv(this.u('u_hoverOn'), ranges.map((r) => (r ? 1 : 0)));
+    gl.uniform1i(this.u('u_hoverSites'), hoverSites ? 1 : 0);
     gl.uniform3f(this.u('u_weights'), weights[0], weights[1], weights[2]);
     // GLSL matrices are column-major; toDisplay is row-major.
     const m = toDisplay ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];

@@ -5,7 +5,7 @@ import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-he
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fromStops, gridCeil, gridFloor, inputToValue, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
-import { Renderer } from './renderer';
+import { Renderer, type HoverRanges } from './renderer';
 import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type WorkerRequest, type WorkerResponse } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -51,9 +51,8 @@ let reload: ((part: number, layer?: string) => Promise<void>) | null = null;
 let rawOptions: Partial<RawOptions> = {};
 /** CSS px per image px, and CSS px offset of the image's top-left corner. */
 const view = { scale: 1, x: 0, y: 0 };
-let hover: [number, number] | null = null;
-/** Mosaic hover per photosite color R, G, B (each its own channel's step), or null. */
-let hoverSites: [number, number][] | null = null;
+/** Values hovered on the histogram, per curve shown: the image highlights pixels that have them. */
+let hover: HoverRanges | null = null;
 /** RAW sensor view: the mosaic of photosites, the demosaiced image, or the mosaic once zoomed in. */
 type SensorView = 'auto' | 'demosaic' | 'mosaic';
 let sensorView: SensorView = pick('sensor', oneOf<SensorView>(['auto', 'mosaic', 'demosaic']), 'auto');
@@ -171,9 +170,8 @@ const hist = new HistogramView($<HTMLCanvasElement>('hist'), $<HTMLCanvasElement
     syncControls();
     requestRender();
   },
-  onHover(range, sites) {
-    hover = range;
-    hoverSites = sites ?? null;
+  onHover(ranges) {
+    hover = ranges;
     requestRender();
   },
 });
@@ -256,7 +254,7 @@ function render() {
     mosaicShown(),
     image.displayMatrix,
     gamutMarks(),
-    hoverSites,
+    image.raw?.mode !== '709',
   );
   // Mosaic and demosaiced views mark different things; zooming can switch between them.
   syncLegend();
@@ -401,6 +399,9 @@ function setImage(img: DecodedImage, keepView: boolean) {
   lBtn.hidden = dataRgb(img);
   hist.lName = grayN;
   hist.lHidden = dataRgb(img);
+  hist.lOnly = img.luminanceOnly;
+  // A single channel has one curve: nothing to pick.
+  histChannels.hidden = img.luminanceOnly;
 
   // RAW axis and window positions read out as green DN, on the green channel's black and white
   // level, while the values are camera channels; not in Rec.709 mode, where they are mixes, nor
@@ -451,8 +452,8 @@ function autoWindow() {
   const cum = src.cum;
   // RAW: the 0.001–99.999% luminance percentiles; otherwise 0.5–99.9%.
   const [pLo, pHi] = image.raw ? [0.00001, 0.99999] : [0.005, 0.999];
-  let lo = percentile(cum, pLo);
-  let hi = percentile(cum, pHi);
+  let lo = percentile(cum, pLo, src.stats);
+  let hi = percentile(cum, pHi, src.stats);
   // Under a stop wide: half a stop more on each side.
   if (hi < lo * 2) {
     lo /= Math.SQRT2;
@@ -885,26 +886,26 @@ function renderInfo() {
     if (!raw) drPairs.push(['Min … max', range(L.minPos, L.maxPos)]);
     else drPairs.push(['Max', `${fmtValue(L.maxPos)} × ${raw.ref.name} white`]);
     for (const [a, b] of [[0.001, 0.999], [0.01, 0.99]]) {
-      const pa = percentile(cum, a), pb = percentile(cum, b);
+      const pa = percentile(cum, a, L), pb = percentile(cum, b, L);
       drPairs.push([`${a * 100}–${b * 100}%`, range(pa, pb)]);
     }
-    const med = percentile(cum, 0.5);
+    const med = percentile(cum, 0.5, L);
     drPairs.push(['Median', raw ? `${fmtValue(med)} × ${raw.ref.name} white` : fmtLevel(med)]);
   }
   const heading = src.name === 'Y' ? 'Luminance (Y) range' : src.name === 'value' ? 'Range of R, G and B, pooled' : `${escapeHtml(src.name)} range`;
   rows.push(`<h2>${heading}${area ? ` in ${escapeHtml(area.label)}` : ''}</h2>`, drPairs.length ? dl(drPairs) : '<p class="note">No positive values.</p>');
   if (drPairs.length) {
-    // Only finite Y > 0 has a log₂; say how much is left out when anything is.
-    const left = allY - L.pos;
-    const share = (L.pos / allY) * 100;
-    const kept = share.toFixed(2) === '100.00' ? `all but ${left.toLocaleString()}` : `the ${share.toFixed(2)}%`;
+    // They set windows that start above 0, so they cover positive values only; say what that leaves out.
+    const left = [[L.zero, 'zero'], [L.neg, 'negative'], [L.nan + L.inf, 'NaN or Inf']] as const;
+    const out = left.filter(([n]) => n).map(([n, what]) => `${n.toLocaleString()} ${what}`);
+    const share = ((L.pos / allY) * 100).toFixed(2);
     const notes = [
-      left
-        ? `Percentiles and median are of ${kept} of ${q === 'value' ? 'values' : 'pixels'} with finite ${escapeHtml(q)} &gt; 0, since ${escapeHtml(q)} ≤ 0 has no log₂.`
+      out.length
+        ? `Percentiles and median cover only ${escapeHtml(q)} &gt; 0${share === '100.00' ? '' : ` (${share}% of ${q === 'value' ? 'values' : 'pixels'})`}. Left out: ${out.join(', ')}.`
         : '',
-      // Normals, motion vectors and the like are signed; the log views and axis can't place negatives.
+      // Normals, motion vectors and the like are signed; the log views can't show negatives.
       img.dataKind && L.neg
-        ? `Signed data: ${((L.neg / allY) * 100).toFixed(2)}% of ${q === 'value' ? 'values' : 'pixels'} are negative. Log₂ views and the histogram place only positive values; negatives are marked.`
+        ? `Signed data: ${((L.neg / allY) * 100).toFixed(2)}% of ${q === 'value' ? 'values' : 'pixels'} are negative. Log₂ and false color show only positive values and mark the negatives; the histogram has both.`
         : '',
       raw ? 'No minimum for RAW: the smallest positive Y is set by noise and interpolation.' : '',
     ].filter(Boolean);

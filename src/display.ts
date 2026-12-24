@@ -124,8 +124,23 @@ export function clampWindow(lo: number, hi: number, d: DataBounds | null, keepSp
   return [lo, hi];
 }
 
-/** The window in log2, for log and false color: from the smallest positive value when lo is at or below 0. */
-export const logWindow = (p: DisplayParams): [number, number] => [Math.log2(p.lo > 0 ? p.lo : Math.min(p.minPos, p.hi / 2)), Math.log2(p.hi)];
+/** Where log and false color start: the window low, or the smallest positive value when it is at or below 0. */
+const logLow = (p: DisplayParams) => (p.lo > 0 ? p.lo : Math.min(p.minPos, p.hi / 2));
+/** The window in log2, for log and false color. */
+export const logWindow = (p: DisplayParams): [number, number] => [Math.log2(logLow(p)), Math.log2(p.hi)];
+
+/**
+ * Values below the first are marked under, above the second over. Compared as values, not as
+ * log2 or band positions, so a value exactly at a window edge (the maximum, with Full) is inside.
+ * The slack, a few float32 roundings, is for values the GPU computes (photosites, Y).
+ */
+export function markLimits(p: DisplayParams): [number, number] {
+  const lo = p.mode === 'linear' ? p.lo : logLow(p);
+  const slack = 4e-7;
+  return [lo - Math.abs(lo) * slack, p.hi * (1 + slack)];
+}
+/** Values below this are marked negative: 0, or the window low where linear mode puts that below 0. */
+export const negativeLimit = (p: DisplayParams) => (p.mode === 'linear' ? Math.min(p.lo, 0) : 0);
 
 export const srgbEncode = (x: number) =>
   x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
@@ -140,18 +155,18 @@ export function encode(x: number, t: Transfer): number {
 }
 
 /**
- * For a neutral value v (any sign): its position in the window (`pos` < 0 under, > 1 over) and the
- * display code value it gets (`level`, 0..1). The shader in renderer.ts does the same per pixel.
+ * For a neutral value v (any sign): how it is marked (null: inside the window) and the display code
+ * value it gets (`level`, 0..1). The shader in renderer.ts does the same per pixel.
  */
-export function valueToDisplay(v: number, p: DisplayParams): { pos: number; level: number } {
+export function valueToDisplay(v: number, p: DisplayParams): { mark: 'negative' | 'under' | 'over' | null; level: number } {
   const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+  const [under, over] = markLimits(p);
+  const mark = v < negativeLimit(p) ? 'negative' : v > over ? 'over' : v < under ? 'under' : null;
   if (p.mode === 'linear') {
-    const pos = (v - p.lo) / (p.hi - p.lo);
-    return { pos, level: encode(clamp01(p.blackPoint ? pos : v / p.hi), p.transfer) };
+    return { mark, level: encode(clamp01(p.blackPoint ? (v - p.lo) / (p.hi - p.lo) : v / p.hi), p.transfer) };
   }
-  if (!(v > 0)) return { pos: -Infinity, level: 0 };
+  if (!(v > 0)) return { mark: mark ?? 'under', level: 0 };
   const [a, b] = logWindow(p);
   const e = p.mode === 'false' && p.bands ? gridFloor(Math.log2(v)) + 0.5 : Math.log2(v);
-  const pos = (e - a) / (b - a);
-  return { pos, level: clamp01(pos) };
+  return { mark, level: clamp01((e - a) / (b - a)) };
 }

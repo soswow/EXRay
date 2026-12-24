@@ -1,7 +1,8 @@
 import { colormapLut } from './colormaps';
 import { CLIP_COLORS, logWindow, MIN_WINDOW, valueToDisplay, type DataBounds, type DisplayParams } from './display';
-import { barAfter, BINS_PER_STOP, distribution, EV_END, EV_ORIGIN, percentile, type Distribution } from './histogram';
+import { barAfter, binCode, binEdges, distribution, EV_END, EV_ORIGIN, percentile, type Distribution } from './histogram';
 import { escapeHtml, fmtDn, fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, rawReadout, rawRefName, SHOW_STOPS } from './format';
+import type { HoverRanges } from './renderer';
 import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage, ExactDistribution } from './types';
 
 export type YScale = 'linear' | 'sqrt' | 'log';
@@ -23,10 +24,10 @@ interface Callbacks {
   /** The user changed the display window (values, lo < hi; the caller keeps it inside the data). */
   onWindow(lo: number, hi: number): void;
   /**
-   * Hovered values [a, b) (for highlighting pixels), any sign, or null. `sites`: for exact (RAW
-   * photosite) channels, the range per photosite color R, G, B, each its own channel's hovered step.
+   * Hovered values, for highlighting pixels: in each curve shown, the range [a, b) the tooltip
+   * counts. Null when nothing is hovered.
    */
-  onHover(range: [number, number] | null, sites?: [number, number][]): void;
+  onHover(ranges: HoverRanges | null): void;
 }
 
 const LANE = 20; // window bar at the top of the main histogram, CSS px
@@ -71,14 +72,17 @@ export interface HistMarker {
   title?: string;
 }
 
-/**
- * The hovered exact values (RAW photosites): per channel, the index of the value whose step is
- * under the cursor, and the union of those steps.
- */
-interface HoverSteps {
-  bars: Partial<Record<ChannelKey, number>>;
+/** The hovered values [lo, hi), which the tooltip counts and the image highlights. */
+interface HoverRange {
   lo: number;
   hi: number;
+  /**
+   * Exact channels (RAW photosites): the index of the value whose step is under the cursor. Such a
+   * channel counts its own step; [lo, hi) is then the union of the steps.
+   */
+  bars?: Partial<Record<ChannelKey, number>>;
+  /** Binned channels: the one half-float code the range is, when a code is wide enough on screen. */
+  code?: number;
 }
 
 type Drag =
@@ -127,8 +131,12 @@ export class HistogramView {
   /** Data layers with three channels have no luminance: the L curve is left out. */
   lHidden = false;
 
+  /** A single channel: R, G and B only repeat the L curve, so there is just that one. */
+  lOnly = false;
+
   /** The curves this image has. */
   availableKeys(): ChannelKey[] {
+    if (this.lOnly) return ['L'];
     return (['L', 'R', 'G', 'B'] as ChannelKey[]).filter((k) => !(k === 'L' && this.lHidden));
   }
   /** The curves to draw: the chosen ones the image has, or all it has when none of those. */
@@ -141,7 +149,7 @@ export class HistogramView {
 
   private probe: Partial<Record<ChannelKey, number>> | null = null;
   private hoverX: number | null = null;
-  private steps: HoverSteps | null = null;
+  private hovered: HoverRange | null = null;
   private drag: Drag | null = null;
   private frame = 0;
 
@@ -158,8 +166,8 @@ export class HistogramView {
   }
 
   /**
-   * `l` replaces the image's L histogram, which the focus, the overview strip and the special
-   * counts follow: for data with three channels, the R, G and B values pooled.
+   * `l` replaces the image's L histogram, which the default view follows: for data with three
+   * channels, the R, G and B values pooled.
    */
   setImage(img: DecodedImage, l?: ChannelHistogram) {
     this.tooltip.hidden = true; // its readout belonged to the previous image
@@ -228,9 +236,11 @@ export class HistogramView {
     const b = this.bounds;
     if (this.xScale === 'log') {
       let [lo, hi] = b ? [Math.log2(b.minPos), Math.log2(b.max)] : [-10, 10];
+      // Reference markers (e.g. the RAW white levels) stay reachable even above the data.
+      const topMark = Math.max(-Infinity, ...this.markers.map((m) => Math.log2(m.value)));
       // Pad and keep a minimum span so tiny ranges are still readable.
       lo = Math.floor(lo) - 1;
-      hi = Math.ceil(hi) + 1;
+      hi = Math.max(Math.ceil(hi) + 1, topMark + 0.25);
       if (hi - lo < 8) {
         const c = (lo + hi) / 2;
         lo = c - 4;
@@ -245,10 +255,10 @@ export class HistogramView {
       // The default view focuses on where the data is (ignoring a few far outliers such as
       // denormals); the overview strip always shows the full extent.
       if (statsL.pos) {
-        let f0 = Math.floor(Math.log2(percentile(cumL, 0.005))) - 3;
-        let f1 = Math.ceil(Math.log2(percentile(cumL, 0.9995))) + 2;
+        let f0 = Math.floor(Math.log2(percentile(cumL, 0.005, statsL))) - 3;
+        let f1 = Math.ceil(Math.log2(percentile(cumL, 0.9995, statsL))) + 2;
         f0 = Math.max(pStart, Math.min(f0, Math.log2(statsL.maxPos) - 8));
-        f1 = Math.max(f1, Math.log2(statsL.maxPos) + 1);
+        f1 = Math.max(f1, Math.log2(statsL.maxPos) + 1, topMark + 0.25);
         // Zeros and negatives in at least 0.5% of the luminance: show them too, the negatives down
         // to the magnitude 99.5% of them stay under.
         if (s && statsL.zero + statsL.neg >= 0.005 * this.totals.L!) f0 = this.negFocus(s);
@@ -262,7 +272,6 @@ export class HistogramView {
       // gamut) or 0, to the largest.
       const lo = Math.min(0, b?.floor ?? 0);
       let hi = b?.max ?? 0;
-      // Reference markers (e.g. the RAW white level) stay reachable even above the data.
       for (const m of this.markers) hi = Math.max(hi, m.value);
       if (!(hi > lo)) hi = lo + 1;
       const e0 = this.toU(lo), e1 = this.toU(hi), pad = (e1 - e0) * 0.02;
@@ -270,7 +279,7 @@ export class HistogramView {
       // Focus: the bulk of the luminance, and every reference marker (e.g. RAW white levels).
       // Negatives only down to as far below 0 as that reaches above it, so far outliers don't
       // squeeze the view (the overview and Fit still show them).
-      let f1 = statsL.pos ? percentile(cumL, 0.9995) * 1.25 : hi;
+      let f1 = statsL.pos ? percentile(cumL, 0.9995, statsL) * 1.25 : hi;
       for (const m of this.markers) f1 = Math.max(f1, m.value * 1.03);
       const f0 = this.toU(Math.max(lo, -f1)) - pad;
       this.focus = [Math.max(this.extent[0], f0), Math.min(this.extent[1], this.toU(f1))];
@@ -530,26 +539,43 @@ export class HistogramView {
   }
 
   private emitHover() {
-    this.steps = this.hoverX === null || !this.dist.L ? null : this.stepsAt(this.hoverX);
-    if (this.hoverX === null || !this.dist.L) return this.cb.onHover(null);
-    if (this.steps) {
-      // Exactly the hovered values. Each photosite color gets its own channel's step, as the
-      // tooltip counts it; a channel without one (not shown, or its steps too narrow) gets the
-      // union, as in the tooltip.
-      const { lo, hi, bars } = this.steps;
-      const sites = (['R', 'G', 'B'] as const).map((k): [number, number] => {
-        const ex = this.dist[k]?.exact, j = bars[k];
-        return ex && j !== undefined ? [ex.lo[j], ex.hi[j]] : [lo, hi];
-      });
-      return this.cb.onHover([lo, hi], sites);
-    }
-    // What sits under the cursor: ±3 CSS px (log axis: at least one bin).
-    let half = ((this.v1 - this.v0) / this.width) * 3;
-    if (this.xScale === 'log') half = Math.max(1 / (2 * BINS_PER_STOP), half);
-    const u = this.uAt(this.hoverX);
-    const a = this.fromU(u - half), b = this.fromU(u + half);
+    const h = (this.hovered = this.hoverX === null || !this.dist.L ? null : this.rangeAt(this.hoverX));
+    if (!h) return this.cb.onHover(null);
     // In the zero column both ends are 0: [0, the smallest normal float) holds exactly 0.
-    this.cb.onHover([a, b === 0 ? JUST_ABOVE_ZERO : b]);
+    this.cb.onHover(Object.fromEntries(this.shownKeys().map((k) => {
+      const [a, b] = this.channelRange(k, h);
+      return [k, [a, a === 0 && b === 0 ? JUST_ABOVE_ZERO : b]];
+    })));
+  }
+
+  /** The hovered range in channel k: its own step where it has one, else the common range. */
+  private channelRange(k: ChannelKey, h: HoverRange): [number, number] {
+    const j = h.bars?.[k], ex = this.dist[k]!.exact;
+    return ex && j !== undefined ? [ex.lo[j], ex.hi[j]] : [h.lo, h.hi];
+  }
+
+  /**
+   * The values the cursor stands for: the exact value (RAW DN) whose step is under it, else ±3 CSS
+   * px, enough to see in the image. With binned channels that range is made of whole bins, so the
+   * count is of real values, not a share of a bin; where one bin is wider than it, just that one.
+   */
+  private rangeAt(x: number): HoverRange {
+    const steps = this.stepsAt(x);
+    if (steps) return steps;
+    const u = this.uAt(x), half = ((this.v1 - this.v0) / this.width) * 3;
+    let u0 = u - half, u1 = u + half;
+    const s = this.split;
+    if (s) {
+      // Stay on the cursor's side of the split axis: positive values, exactly 0, or negatives.
+      if (u >= s.z0 && u < s.pStart) return { lo: 0, hi: 0 };
+      if (u >= s.pStart) u0 = Math.max(u0, s.pStart);
+      else u1 = Math.min(u1, s.z0 - 1e-9);
+    }
+    const lo = this.fromU(u0), hi = this.fromU(u1);
+    if (this.shownKeys().every((k) => this.dist[k]!.exact)) return { lo, hi };
+    const v = this.fromU(u), [c0, c1] = binEdges(v);
+    if (c1 - c0 >= hi - lo) return { lo: c0, hi: c1, code: (Math.sign(v) * (Math.abs(c0) + Math.abs(c1))) / 2 };
+    return { lo: binEdges(lo)[0], hi: binEdges(hi)[1] };
   }
 
   /** Canvas x span of value j's step. */
@@ -563,9 +589,9 @@ export class HistogramView {
    * are under a pixel wide (a pixel column then holds several values) or the cursor is between
    * values; null when no shown channel has one.
    */
-  private stepsAt(x: number): HoverSteps | null {
+  private stepsAt(x: number): HoverRange | null {
     const u = this.uAt(x), c = this.fromU(u);
-    const steps: HoverSteps = { bars: {}, lo: Infinity, hi: -Infinity };
+    const bars: HoverRange['bars'] = {}, steps: HoverRange = { bars, lo: Infinity, hi: -Infinity };
     for (const k of this.shownKeys()) {
       const ex = this.dist[k]?.exact;
       if (!ex) continue;
@@ -573,11 +599,11 @@ export class HistogramView {
       if (!this.onStep(ex, j, u)) continue;
       const [x0, x1] = this.barX(ex, j);
       if (x1 - x0 < 1) continue;
-      steps.bars[k] = j;
+      bars[k] = j;
       steps.lo = Math.min(steps.lo, ex.lo[j]);
       steps.hi = Math.max(steps.hi, ex.hi[j]);
     }
-    return Object.keys(steps.bars).length ? steps : null;
+    return Object.keys(bars).length ? steps : null;
   }
 
   // ---------- interaction: overview ----------
@@ -933,9 +959,9 @@ export class HistogramView {
    * decade's ticks are 4 px or more apart; labels go on 1, then 5, then 2 × a power of ten where
    * there is room.
    */
-  private yGrid(max: number, top: number, bottom: number): { y: number; decade: boolean; label?: string }[] {
+  private yGrid(max: number, one: number, top: number, bottom: number): { y: number; decade: boolean; label?: string }[] {
     if (!(max > 0)) return [];
-    const yOf = (f: number) => bottom - this.yMap(f * max, max) * (bottom - top - 4);
+    const yOf = (f: number) => bottom - this.yMap(f * max, max, one) * (bottom - top - 4);
     const lines: { f: number; prio: number }[] = [];
     if (this.yScale === 'linear') {
       for (let i = 1; i <= 10; i++) lines.push({ f: i / 10, prio: i % 2 ? 9 : 0 });
@@ -957,19 +983,49 @@ export class HistogramView {
       for (const t of out) {
         if (t.prio !== prio || t.y - 12 < top + 16 || labeled.some((y) => Math.abs(y - t.y) < 13)) continue;
         const pct = t.f * 100;
-        t.label = pct >= 0.01 ? `${+pct.toPrecision(3)}%` : `${pct.toExponential(0)}%`;
+        t.label = pct >= 0.00099 ? `${+pct.toPrecision(3)}%` : `${pct.toExponential(0)}%`;
         labeled.push(t.y);
       }
     }
     return out;
   }
 
-  private yMap(d: number, max: number) {
+  /**
+   * The Log count's unit: the density of a single value, spread over one pixel column, or over one
+   * step (half-float code, raw DN) where that is wider; both at the end of the view farthest from
+   * 0, where they cover the most. Heights are log₁₀(1 + density ÷ this), so one value stands just
+   * above the baseline whatever the x axis's unit is.
+   */
+  private oneValue(keys: ChannelKey[]) {
+    const { v0, v1 } = this, cu = (v1 - v0) / Math.max(1, Math.round(this.width * (window.devicePixelRatio || 1)));
+    const right = Math.abs(this.fromU(v1)) >= Math.abs(this.fromU(v0));
+    const size = (a: number, b: number) => (this.per === 'value' ? this.fromU(b) - this.fromU(a) : b - a);
+    const col = right ? size(v1 - cu, v1) : size(v0, v0 + cu);
+    const end = this.fromU(right ? v1 - cu / 2 : v0 + cu / 2);
+    let unit = Infinity;
+    for (const k of keys) {
+      const ex = this.dist[k]!.exact;
+      let step = 0;
+      if (ex?.values.length) {
+        const [a, b] = this.stepU(ex, Math.min(ex.values.length - 1, barAfter(ex, end)));
+        step = size(a, b);
+      } else if (end !== 0) {
+        const [a, b] = binEdges(end);
+        step = size(this.toU(a), this.toU(b));
+      }
+      const wide = Math.max(col, Number.isFinite(step) ? step : 0);
+      unit = Math.min(unit, this.total / this.totals[k]! / wide);
+    }
+    return unit;
+  }
+
+  /** Height (0..1) of density d; `one` is the Log count's unit (see oneValue). */
+  private yMap(d: number, max: number, one: number) {
     if (max <= 0) return 0;
     switch (this.yScale) {
       case 'linear': return d / max;
       case 'sqrt': return Math.sqrt(d / max);
-      case 'log': return Math.log10(1 + d) / Math.log10(1 + max);
+      case 'log': return Math.log1p(d / one) / Math.log1p(max / one);
     }
   }
 
@@ -1022,21 +1078,26 @@ export class HistogramView {
     for (const m of this.minorTicks(w, ticks)) {
       line(Math.round(m.x) + 0.5, m.decade ? 0.12 : 0.06, m.decade ? 5 : 3, m.decade ? 0.6 : 0.4);
     }
+    // A label near an edge moves inside it: cut off, "1.40e-4" would read ".40e-4".
+    const label = (s: string, x: number, y: number) => {
+      const half = g.measureText(s).width / 2 + 2;
+      g.fillText(s, Math.max(half, Math.min(w - half, x)), y);
+    };
     for (const t of ticks) {
       const x = Math.round(this.xAt(this.toU(t.v))) + 0.5;
       line(x, t.major ? 0.32 : 0.2, 7, 0.85);
       g.fillStyle = 'rgba(235,235,235,0.95)';
       if (SHOW_STOPS && t.v > 0) {
-        g.fillText(fmtStops(Math.log2(t.v), t.fine ? 3 : 0), x, plotBottom + 8);
+        label(fmtStops(Math.log2(t.v), t.fine ? 3 : 0), x, plotBottom + 8);
         g.fillStyle = 'rgba(160,160,160,0.75)';
-        g.fillText(fmtLinear(t.v), x, plotBottom + 20);
+        label(fmtLinear(t.v), x, plotBottom + 20);
       } else if (rawReadout()) {
-        // RAW: the raw integer (green), and below it the ratio to the white level.
-        g.fillText(fmtLinear(t.v), x, plotBottom + 8);
+        // RAW: DN (green), and below it the ratio to the white level.
+        label(this.dnTick(t.v), x, plotBottom + 8);
         g.fillStyle = 'rgba(160,160,160,0.75)';
-        g.fillText(fmtValue(t.v), x, plotBottom + 20);
+        label(fmtValue(t.v), x, plotBottom + 20);
       } else {
-        g.fillText(fmtTick(t.v), x, plotBottom + 8);
+        label(fmtTick(t.v), x, plotBottom + 8);
       }
     }
 
@@ -1063,8 +1124,9 @@ export class HistogramView {
       }
       dens[k] = arr;
     }
+    const one = this.oneValue(keys);
     // Y grid (behind the curves; its labels go on top at the end).
-    const yGrid = this.yGrid(max, plotTop, plotBottom);
+    const yGrid = this.yGrid(max, one, plotTop, plotBottom);
     for (const t of yGrid) {
       const y = Math.round(t.y) + 0.5;
       g.strokeStyle = `rgba(255,255,255,${t.decade ? 0.2 : t.label ? 0.09 : 0.04})`;
@@ -1084,7 +1146,7 @@ export class HistogramView {
       g.beginPath();
       g.moveTo(0, plotBottom);
       for (let c = 0; c < cols; c++) {
-        const y = plotBottom - this.yMap(arr[c], max) * (plotH - 4);
+        const y = plotBottom - this.yMap(arr[c], max, one) * (plotH - 4);
         g.lineTo(c / dpr, y);
         g.lineTo((c + 1) / dpr, y);
       }
@@ -1131,7 +1193,8 @@ export class HistogramView {
       g.fillStyle = m.color;
       const tw = g.measureText(m.label).width;
       const right = x + 3 + tw > w;
-      const x0 = right ? x - 3 - tw : x + 3;
+      // Clear of the count axis's labels at the left edge.
+      const x0 = right ? x - 3 - tw : Math.max(44, x + 3);
       let row = rowEnds.findIndex((end) => end < x0 - 4);
       if (row < 0) row = rowEnds.length;
       rowEnds[row] = x0 + tw;
@@ -1210,26 +1273,43 @@ export class HistogramView {
     const peak = `peak ${peakPct < 0.01 ? peakPct.toExponential(1) : peakPct.toPrecision(3)}% / stop · `;
     // RAW: say what the x labels are, since there are two rows of them (or a scale that isn't DN).
     const gn = rawRefName();
-    const xUnit = rawReadout() ? ` · x: ${gn} DN, × ${gn} white` : gn ? ` · x: × ${gn} white` : '';
+    const xUnit = rawReadout() ? ` · x: ${gn} DN${this.xScale === 'log' ? ' above black' : ''}, × ${gn} white` : gn ? ` · x: × ${gn} white` : '';
     const per = this.per === 'value' ? ' per value' : '';
     g.fillText(`${SHOW_STOPS && !per ? peak : ''}${this.yScale}${per} · y: % of peak${xUnit}`, 6, plotTop + 4);
-    const s = this.stats.L!;
-    const specials: [string, number, readonly number[]][] = [
-      [rawReadout() ? 'at black' : 'zero', s.zero, CLIP_COLORS.under],
-      [this.negLabel, s.neg, CLIP_COLORS.negative],
-      ['NaN', s.nan, CLIP_COLORS.nan],
-      ['Inf', s.inf, CLIP_COLORS.nan],
+    // Special values, counted in the curves shown: named and in their colors when there are several.
+    const specials: [string, 'zero' | 'neg' | 'nan' | 'inf', readonly number[]][] = [
+      [rawReadout() ? 'at black' : 'zero', 'zero', CLIP_COLORS.under],
+      [this.negLabel, 'neg', CLIP_COLORS.negative],
+      ['NaN', 'nan', CLIP_COLORS.nan],
+      ['Inf', 'inf', CLIP_COLORS.nan],
     ];
-    g.textAlign = 'right';
-    let tx = w - 6;
-    for (let i = specials.length - 1; i >= 0; i--) {
-      const [label, n, col] = specials[i];
-      if (!n) continue;
-      const text = `${label} ${fmtCount(n)}`;
-      g.fillStyle = `rgb(${col.map((c) => Math.round(c * 255)).join(',')})`;
-      g.fillText(text, tx, plotTop + 4);
-      tx -= g.measureText(text).width + 12;
+    const runs: { text: string; color: string }[] = [];
+    for (const [label, key, col] of specials) {
+      if (!keys.some((k) => this.stats[k]![key])) continue;
+      runs.push({ text: `${runs.length ? '  ' : ''}${label}`, color: `rgb(${col.map((c) => Math.round(c * 255)).join(',')})` });
+      for (const k of keys) {
+        const n = this.stats[k]![key];
+        if (n) runs.push({ text: ` ${keys.length > 1 ? `${k === 'L' ? this.lName : k} ` : ''}${fmtCount(n)}`, color: keys.length > 1 ? CHANNEL_STYLE[k].stroke : runs[runs.length - 1].color });
+      }
     }
+    g.textAlign = 'left';
+    let tx = w - 6 - runs.reduce((n, t) => n + g.measureText(t.text).width, 0);
+    for (const t of runs) {
+      g.fillStyle = t.color;
+      g.fillText(t.text, tx, plotTop + 4);
+      tx += g.measureText(t.text).width;
+    }
+  }
+
+  /**
+   * A RAW tick's DN: the raw integer on Lin and Sqrt. Log₂ is a log of the DN above black, so its
+   * ticks are round there and are labeled so (+10, +20, +50 …): black is rarely a whole number.
+   */
+  private dnTick(v: number) {
+    if (v === 0) return 'black';
+    if (this.xScale !== 'log') return fmtLinear(v);
+    const d = v * rawReadout()!.range;
+    return `${d < 0 ? '−' : '+'}${fmtDn(Math.abs(d))}`;
   }
 
   private drawZeroColumn(g: CanvasRenderingContext2D, top: number, bottom: number) {
@@ -1260,10 +1340,9 @@ export class HistogramView {
     const lut = colormapLut(p.mode === 'false' ? p.colormap : 'gray');
     const img = g.createImageData(Math.max(1, Math.round(w)), 1);
     for (let x = 0; x < img.width; x++) {
-      const { pos, level } = valueToDisplay(this.valueAt(x + 0.5), p);
+      const { mark, level } = valueToDisplay(this.valueAt(x + 0.5), p);
       let rgb: readonly number[];
-      if (pos < 0 && p.clip) rgb = CLIP_COLORS.under.map((c) => c * 0.6);
-      else if (pos > 1 && p.clip) rgb = CLIP_COLORS.over.map((c) => c * 0.6);
+      if (mark && p.clip) rgb = CLIP_COLORS[mark].map((c) => c * 0.6);
       else {
         const i = Math.round(level * 255) * 4;
         rgb = [lut[i] / 255, lut[i + 1] / 255, lut[i + 2] / 255];
@@ -1301,11 +1380,15 @@ export class HistogramView {
     const [e0, e1] = this.extent;
     const xAt = (u: number) => ((u - e0) / (e1 - e0)) * w;
     const cols = Math.max(1, Math.round(w));
+    // The outline of the curves shown above, each as a share of its own values.
     const arr = new Float64Array(cols);
     let max = 0;
-    for (let c = 0; c < cols; c++) {
-      arr[c] = this.density('L', e0 + (c / cols) * (e1 - e0), e0 + ((c + 1) / cols) * (e1 - e0));
-      max = Math.max(max, arr[c]);
+    for (const k of this.shownKeys()) {
+      const share = this.total / this.totals[k]!;
+      for (let c = 0; c < cols; c++) {
+        arr[c] = Math.max(arr[c], this.columnDensity(k, e0 + (c / cols) * (e1 - e0), e0 + ((c + 1) / cols) * (e1 - e0)) * share);
+        max = Math.max(max, arr[c]);
+      }
     }
     g.fillStyle = 'rgba(200,200,200,0.45)';
     for (let c = 0; c < cols; c++) {
@@ -1336,17 +1419,14 @@ export class HistogramView {
     }
     const u = this.uAt(x), v = this.fromU(u);
     const halfU = ((this.v1 - this.v0) / this.width) * 3;
-    const steps = this.steps;
-    // The hovered values [a, b): the steps under the cursor, or what the pixel column covers.
-    const a = steps ? steps.lo : this.valueAt(Math.floor(x));
-    const b = steps ? steps.hi : this.valueAt(Math.floor(x) + 1);
+    const h = (this.hovered ??= this.rangeAt(x)), { lo: a, hi: b, bars: steps } = h;
     const raw = rawReadout();
     const gn = rawRefName();
     const white = gn ? ` × ${gn} white` : '';
     let head: string;
     if (steps) {
       // The hovered value itself (or values, when channels on different scales differ).
-      const vs = (Object.entries(steps.bars) as [ChannelKey, number][]).map(([k, j]) => this.dist[k]!.exact!.values[j]);
+      const vs = (Object.entries(steps) as [ChannelKey, number][]).map(([k, j]) => this.dist[k]!.exact!.values[j]);
       const v0 = Math.min(...vs), v1 = Math.max(...vs);
       const dn = (w: number) => (raw ? fmtDn(raw.black + w * raw.range) : '');
       head = v0 === v1
@@ -1354,39 +1434,34 @@ export class HistogramView {
         : `<b>${fmtValue(v0)} – ${fmtValue(v1)}</b>${white}${raw ? ` · ${gn} DN ${dn(v0)} – ${dn(v1)}` : ''}`;
     } else if (SHOW_STOPS && v > 0) head = `<b>${fmtLevel(v)}</b> · ${fmtLinear(v)}`;
     else if (raw) {
-      // Position on the axis: the value, and the green DN codes this pixel column spans.
+      // Position on the axis: the value, and the green DN codes the hovered range spans.
       const d0 = Math.ceil(raw.black + a * raw.range - 1e-9), d1 = Math.ceil(raw.black + b * raw.range - 1e-9) - 1;
       const span = d1 < d0 ? `between ${gn} codes` : d1 === d0 ? `${gn} DN ${d0}` : `${gn} DN ${d0}–${d1}`;
       head = `<b>${fmtValue(v)}</b>${white} · ${span}`;
-    } else head = `<b>${fmtValue(v)}</b>${white}`;
+    } else if (h.code !== undefined) head = `<b>${fmtTick(h.code)}</b>${white} · one half-float code`;
+    else if (a === b) head = `<b>${fmtValue(v)}</b>${white}`;
+    else head = `<b>${fmtValue(v)}</b>${white} · ${fmtSpan(a, b)}`;
     const lines = [head];
-    const sp = this.split, inZero = !!sp && u >= sp.z0 && u < sp.pStart;
     for (const k of this.shownKeys()) {
       const st = this.stats[k]!;
       const total = this.totals[k]!;
-      const dist = this.dist[k]!, ex = dist.exact, bars = steps?.bars[k];
-      // A channel's own step, else the hovered range.
-      const ka = ex && bars !== undefined ? ex.lo[bars] : a, kb = ex && bars !== undefined ? ex.hi[bars] : b;
+      const dist = this.dist[k]!, ex = dist.exact, bar = steps?.[k];
+      const [ka, kb] = this.channelRange(k, h);
       const perStop = (this.density(k, u - halfU, u + halfU, 'axis') / total) * 100;
       const below = (dist.below(ka) / total) * 100;
       const density = SHOW_STOPS && this.xScale === 'log' ? `${perStop.toPrecision(3)}%/stop · ` : '';
       const pctBelow = `${below.toFixed(below > 99.99 && below < 100 ? 4 : 2)}%`;
-      // Exact channels also count what lies here and above, so a single photosite shows, and
-      // name the channel's own raw integer.
-      if (ex) {
-        const at = dist.below(kb) - dist.below(ka);
-        const above = st.pos + st.zero + st.neg - dist.below(kb);
-        const src = bars === undefined ? [] : ex.sources?.[bars] ?? [];
-        const one = src.every((d) => d.dn === src[0].dn);
-        // Where G and G2 photosites share the channel, say which one this step comes from.
-        const cells = this.mixedCells[k] ? `${[...new Set(src.map((d) => d.cell))].join(', ')} ` : '';
-        const dn = !src.length ? '' : one ? `${cells}DN ${src[0].dn} · ` : `${src.map((d) => `${d.cell} DN ${d.dn}`).join(' · ')} · `;
-        lines.push(`<span class="k k${k}">${k}</span> ${dn}${density}${pctBelow} below · ${at.toLocaleString()} here · ${above.toLocaleString()} above`);
-        continue;
-      }
-      // The zero column: how many values are exactly 0.
-      const zeros = inZero ? ` · ${st.zero.toLocaleString()} at 0` : '';
-      lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${density}${pctBelow} below${zeros}`);
+      // What lies in the range (the pixels highlighted) and above it, so a single pixel shows. The
+      // zero column's range is [0, 0]: the values that are exactly 0.
+      const at = ka === kb ? st.zero : Math.round(dist.below(kb) - dist.below(ka));
+      const above = Math.round(st.pos + st.zero + st.neg - dist.below(ka)) - at;
+      // Exact channels name their own raw integer.
+      const src = bar === undefined ? [] : ex?.sources?.[bar] ?? [];
+      const one = src.every((d) => d.dn === src[0].dn);
+      // Where G and G2 photosites share the channel, say which one this step comes from.
+      const cells = this.mixedCells[k] ? `${[...new Set(src.map((d) => d.cell))].join(', ')} ` : '';
+      const dn = !src.length ? '' : one ? `${cells}DN ${src[0].dn} · ` : `${src.map((d) => `${d.cell} DN ${d.dn}`).join(' · ')} · `;
+      lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${dn}${density}${pctBelow} below · ${at.toLocaleString()} here · ${above.toLocaleString()} above`);
     }
     const near = this.markers.filter((m) => Math.abs(this.xAt(this.toU(m.value)) - x) <= 4);
     // Marker notes wrap (the readout lines above stay on one line each).
@@ -1427,7 +1502,16 @@ function nearestNegative(h: ChannelHistogram): number {
   // The first used bin by magnitude: the half-float code it holds.
   const i = h.negBins ? h.negBins.findIndex((n) => n > 0) : -1;
   if (i < 0) return -h.stats.minNeg; // no bins kept: only the most negative is known
-  return 2 ** (Math.floor(i / BINS_PER_STOP) + EV_ORIGIN) * (1 + (i % BINS_PER_STOP) / BINS_PER_STOP);
+  return binCode(i);
+}
+
+/** A range of values, with as many digits as it takes to tell its ends apart. */
+function fmtSpan(a: number, b: number) {
+  for (let p = 4; p < 12; p++) {
+    const [x, y] = [a, b].map((v) => String(Number(v.toPrecision(p))));
+    if (x !== y) return `${x} – ${y}`.replace(/e\+/g, 'e');
+  }
+  return fmtValue(a);
 }
 
 function fmtCount(n: number) {
