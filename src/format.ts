@@ -9,6 +9,34 @@ export function fmtValue(v: number): string {
 }
 
 /**
+ * A stored value with as many digits as it takes to tell it from its neighbors in the file's own
+ * pixel type (0 UINT, 1 HALF, 2 FLOAT): the shortest decimal that reads back as the same number,
+ * and whole numbers in full.
+ */
+export function fmtStored(v: number, pixelType: number): string {
+  if (!Number.isFinite(v) || v === 0) return fmtValue(v);
+  // UINT is kept as float32, which is exact up to 2^24.
+  if (pixelType === 0) return `${v >= 2 ** 24 ? '≈' : ''}${v}`;
+  const a = Math.abs(v);
+  // Whole numbers in full: 65504, the largest half, not the 65500 that would identify it too.
+  if (Number.isInteger(v) && a < 1e7) return String(v);
+  const e = Math.floor(Math.log2(a));
+  const isHalf = (x: number) => Number.isInteger(x / 2 ** (Math.max(e, -14) - 10));
+  let same = (n: number) => Math.fround(n) === v;
+  if (pixelType === 1 && isHalf(a)) {
+    // Within half a step; the step below a power of two is half as wide.
+    const step = 2 ** (Math.max(e, -14) - 10);
+    same = (n) => Math.abs(n) >= a || e <= -14 || a !== 2 ** e ? Math.abs(n - v) < step / 2 : Math.abs(n - v) < step / 4;
+  }
+  for (let p = 1; p < 9; p++) if (same(Number(v.toPrecision(p)))) return fmtDigits(Number(v.toPrecision(p)));
+  return fmtDigits(Number(v.toPrecision(9)));
+}
+/** The widest fmtStored gets, sign included, per pixel type; keeps a column from shifting. */
+export const STORED_WIDTH = [11, 11, 15];
+/** A number with all its digits, in the notation fmtValue uses. */
+export const fmtDigits = (n: number) => (n === 0 || (Math.abs(n) >= 1e-3 && Math.abs(n) < 1e7) ? String(n) : n.toExponential().replace('e+', 'e'));
+
+/**
  * Readout toggle. Internally everything is plain log2(value) either way.
  *  - true:  levels are shown as stops relative to 0.18 middle grey (0 is 0.18, +1 is 0.36).
  *  - false: levels are shown as linear values; stops only appear as the width of a span.

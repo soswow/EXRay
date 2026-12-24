@@ -2,7 +2,7 @@ import './style.css';
 import { COLORMAPS, colormapLut, type ColormapId } from './colormaps';
 import { CLIP_COLORS, clampWindow, LOG_OF, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
-import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fromStops, gridCeil, gridFloor, inputToValue, setRawReadout, valueToInput, SHOW_STOPS } from './format';
+import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { Renderer, type HoverRanges } from './renderer';
@@ -246,6 +246,7 @@ function render() {
     canvas.height = h;
   }
   if (!image) return;
+  if (pointer) updateProbe(pointer);
   renderer.render(
     { scale: view.scale * dpr, offsetX: view.x * dpr, offsetY: view.y * dpr },
     // Three-channel data has no luminance to take the log of.
@@ -319,6 +320,16 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
   } catch (e) {
     if (id !== loads) return;
     showError(`Couldn't open ${name}: ${e instanceof Error ? e.message : String(e)}`);
+    // The image on screen is still the previous one: the pickers must say so.
+    if (image) {
+      $<HTMLSelectElement>('part').value = String(image.part);
+      $<HTMLSelectElement>('layer').value = image.layer;
+      rawOptions = { ...image.raw?.options };
+      if (image.raw) {
+        rawMode = image.layer as RawModeId;
+        renderInfo();
+      }
+    }
   } finally {
     if (id === loads) setBusy(null);
   }
@@ -329,7 +340,12 @@ function loadFile(file: File) {
 }
 
 function loadUrl(url: string) {
-  const name = decodeURIComponent(url.split('/').pop() || url);
+  let name = url.split(/[?#]/)[0].split('/').pop() || url;
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+    // A bare "%" in the name: keep it as it is.
+  }
   load(name, async () => {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -523,7 +539,8 @@ viewport.addEventListener('pointermove', (e) => {
     view.y = pan.vy + e.clientY - pan.y;
     requestRender();
   }
-  updateProbe(e);
+  pointer = { clientX: e.clientX, clientY: e.clientY };
+  updateProbe(pointer);
 });
 const endPan = (e: PointerEvent) => {
   if (!pan) return;
@@ -534,6 +551,7 @@ const endPan = (e: PointerEvent) => {
 viewport.addEventListener('pointerup', endPan);
 viewport.addEventListener('pointercancel', endPan);
 viewport.addEventListener('pointerleave', () => {
+  pointer = null;
   $('probe').hidden = true;
   hist.setProbe(null);
 });
@@ -541,7 +559,10 @@ viewport.addEventListener('dblclick', () => fitImage());
 
 // ---------- pixel probe ----------
 
-function updateProbe(e: PointerEvent) {
+/** Where the pointer is over the image; the probe is redone there when the view or image changes. */
+let pointer: { clientX: number; clientY: number } | null = null;
+
+function updateProbe(e: { clientX: number; clientY: number }) {
   if (!image) return;
   const r = viewport.getBoundingClientRect();
   const x = Math.floor((e.clientX - r.left - view.x) / view.scale);
@@ -559,24 +580,37 @@ function updateProbe(e: PointerEvent) {
   const L = w[0] * R + w[1] * G + w[2] * B;
   const raw = image.raw;
   if (raw) return rawProbe(probe, raw, x, y, R, G, B, L);
-  const row = (k: string, v: number, label = k) => `<span class="k${k}">${label}</span> ${fmtValue(v).padStart(10)}`;
+  const part = image.parts[image.part];
+  // Stored values get every digit they need in their channel's pixel type. Computed ones (Y, and
+  // RGB from luminance/chroma files) get five.
+  const map = part?.layers.find((l) => l.id === image!.layer)?.map ?? {};
+  const typeOf = (to: string) => part?.channels.find((c) => map[c.name] === to)?.pixelType;
+  const computed = (v: number) => (Number.isFinite(v) ? fmtDigits(Number(v.toPrecision(5))) : fmtValue(v));
+  const stored = (v: number, to: string) => (typeOf(to) === undefined ? computed(v) : fmtStored(v, typeOf(to)!));
+  const width = Math.max(...(part?.channels ?? []).filter((c) => map[c.name]).map((c) => STORED_WIDTH[c.pixelType] ?? 15), 11);
+  const row = (k: string, v: number, label = k, text = stored(v, k === 'L' ? 'Y' : k)) => `<span class="k${k}">${label}</span> ${text.padStart(width)}`;
   const lines = [coordLine(x, y)];
-  const chroma = image.parts[image.part]?.chromaticities;
+  const chroma = part?.chromaticities;
   if (image.luminanceOnly) lines.push(row('L', R, escapeHtml(grayName(image))));
   else if (dataRgb(image)) lines.push(row('R', R), row('G', G), row('B', B));
   // CIE XYZ files store X, Y, Z as R, G, B; Y is the luminance.
   else if (chroma && isXyz(chroma)) lines.push(row('R', R, 'X'), row('G', G, 'Y'), row('B', B, 'Z'));
-  else lines.push(row('R', R), row('G', G), row('B', B), row('L', L));
+  else lines.push(row('R', R), row('G', G), row('B', B), row('L', L, 'Y', computed(L)));
   if (image.hasAlpha) lines.push(row('A', A));
   probe.innerHTML = lines.join('\n');
   probe.hidden = false;
   hist.setProbe(image.luminanceOnly ? { L: R } : dataRgb(image) ? { R, G, B } : { R, G, B, L });
 }
 
-/** "x 12  y 345", padded to the image's widest coordinates so the line never shifts. */
+/**
+ * "x 12  y 345", padded to the image's widest coordinates so the line never shifts. An EXR's are
+ * the file's own pixel coordinates, which start at its data window's corner, not always at 0, 0.
+ */
 function coordLine(x: number, y: number) {
   const img = image!;
-  return `x ${String(x).padStart(String(img.width - 1).length)}  y ${String(y).padStart(String(img.height - 1).length)}`;
+  const [x0, y0] = img.parts[img.part]?.dataWindow ?? [0, 0];
+  const pad = (v: number, from: number, size: number) => String(v + from).padStart(Math.max(String(from).length, String(from + size - 1).length));
+  return `x ${pad(x, x0, img.width)}  y ${pad(y, y0, img.height)}`;
 }
 
 function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: number, G: number, B: number, L: number) {
@@ -803,7 +837,12 @@ function renderInfo() {
     ['Resolution', `${img.width} × ${img.height}${area ? ` (${area.label})` : ''}`],
   ];
   if (part) {
-    fileInfo.push(['Compression', part.compression]);
+    // PXR24 cuts FLOAT to 24 bits, B44 packs HALF only, DWA discards detail in color channels.
+    const has = (t: number) => part.channels.some((c) => c.pixelType === t);
+    const lossy = part.compression === 'PXR24' ? has(2) && 'float channels lose their last 8 bits'
+      : part.compression.startsWith('B44') ? has(1) && 'lossy for half channels'
+      : part.compression.startsWith('DWA') && 'lossy';
+    fileInfo.push(['Compression', `${part.compression}${lossy ? ` (${lossy})` : ''}`]);
     fileInfo.push(['Storage', `${part.deep ? 'deep ' : ''}${part.tiled ? 'tiled' : 'scanline'}`]);
     fileInfo.push(['Channels', part.channels.map((c) => `${c.name}:${pixelTypeName(c.pixelType)}`).join(' ')]);
     if (img.parts.length > 1) fileInfo.push(['Parts', String(img.parts.length)]);
