@@ -9,52 +9,43 @@
   </head>
   <body>
     <header class="toolbar">
-      <div class="brand"><span class="logo"></span>EXRay</div>
-      <button id="open" title="Open an EXR or camera RAW file (O)">Open…</button>
+      <span class="logo" role="img" aria-label="EXRay" title="EXRay"></span>
+      <button id="open" class="tool" aria-label="Open file" title="Open an EXR or camera RAW file (O)"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg></button>
       <input id="file" type="file" accept=".exr,image/x-exr,.dng,.cr2,.cr3,.crw,.nef,.nrw,.arw,.srf,.sr2,.raf,.orf,.rw2,.rwl,.pef,.srw,.x3f,.3fr,.fff,.iiq,.mos,.mrw,.erf,.kdc,.dcr,.raw,.gpr" hidden />
       <span id="filename" class="filename"></span>
-      <select id="part" title="Part" hidden></select>
-      <span id="layer-label" class="tb-label" hidden>Input</span>
-      <select id="layer" title="Layer / channels (RAW: how sensor values become RGB)" hidden></select>
-      <select id="sensor" title="RAW sensor view (M): photosite mosaic or demosaiced image" hidden>
-        <option value="auto">Mosaic when zoomed in</option>
-        <option value="mosaic">Mosaic (photosites)</option>
-        <option value="demosaic">Demosaiced</option>
-      </select>
-      <button id="raw-levels" class="levels-chip" hidden></button>
+      <div class="picker" id="part" data-name="Part" data-icon="parts" hidden></div>
+      <div class="picker" id="layer" data-name="Layer" data-icon="layers" hidden></div>
+      <div class="picker" id="sensor" data-name="RAW sensor view (M)" hidden></div>
+      <button id="raw-levels" class="levels-chip" hidden><svg class="icon" aria-hidden="true"><use href="#i-levels"/></svg><span id="raw-levels-text"></span></button>
       <div class="spacer"></div>
 
-      <div class="group">
-        <div class="seg" id="mode" role="radiogroup" aria-label="Display mode">
-          <button data-v="log" title="log2 of the value, spread linearly across the window: every stop gets the same width. Not a camera log curve or a view transform. (1)">Log₂</button>
-          <button data-v="linear" title="Exposure: the window high becomes white, then the selected display encoding. No tone curve or view transform: each channel clips on its own above the window (2)">Linear</button>
-          <button data-v="false" title="False color: log2 of the value through a colormap (3)">False color</button>
-        </div>
-        <select id="log-of" title="Log₂ of what"></select>
-        <select id="transfer" title="Display encoding for Linear mode (the canvas is treated as an sRGB display)"></select>
-        <label class="check" title="Make the window low black by subtracting it from every channel. Stretches contrast, and makes dark colors more saturated. Off: exposure only, the window low just marks values as under"><input type="checkbox" id="blackPoint" /><span>Black point</span></label>
-        <select id="colormap" title="Colormap">
-          <option value="turbo">Turbo</option>
-          <option value="viridis">Viridis</option>
-          <option value="inferno">Inferno</option>
-          <option value="gray">Gray</option>
-        </select>
-        <label class="check" title="One color band per stop (B)"><input type="checkbox" id="bands" /><span id="bands-text">Stop bands</span></label>
+      <div class="seg icons" id="mode" role="group" aria-label="Display mode">
+        <button data-v="log" aria-label="Log₂" title="Log₂: log2 of the value, spread linearly across the window: every stop gets the same width. Not a camera log curve or a view transform. (1)"><svg class="icon" aria-hidden="true"><use href="#i-log"/></svg></button>
+        <button data-v="linear" aria-label="Linear" title="Linear: Exposure: the window high becomes white, then the selected display encoding. No tone curve or view transform: each channel clips on its own above the window (2)"><svg class="icon" aria-hidden="true"><use href="#i-linear"/></svg></button>
+        <button data-v="false" aria-label="False color" title="False color: log2 of the value through a colormap (3)"><svg class="icon" aria-hidden="true"><use href="#i-false"/></svg></button>
+      </div>
+      <div class="picker" id="log-of" data-name="Log₂ of"></div>
+      <div class="picker" id="transfer" data-name="Display encoding" data-icon="transfer"></div>
+      <button id="blackPoint" class="tool" aria-label="Black point" title="Black point: make the window low black by subtracting it from every channel. Stretches contrast, and makes dark colors more saturated. Off: exposure only, the window low just marks values as under"><svg class="icon" aria-hidden="true"><use href="#i-black"/></svg></button>
+      <div class="picker" id="colormap" data-name="Colormap"></div>
+      <button id="bands" class="tool" aria-label="Stop bands" title="Stop bands: one color band per stop (B)"><svg class="icon" aria-hidden="true"><use href="#i-bands"/></svg></button>
+
+      <div class="seg icons" id="channel" role="group" aria-label="Channel">
+        <button data-v="rgb" aria-label="RGB" title="RGB"><svg class="icon" aria-hidden="true"><use href="#i-rgb"/></svg></button>
+        <button data-v="l" class="kL">Y</button>
+        <button data-v="r" class="kR">R</button>
+        <button data-v="g" class="kG">G</button>
+        <button data-v="b" class="kB">B</button>
+        <button data-v="a" class="kA" title="Alpha">A</button>
       </div>
 
       <div class="group">
-        <select id="channel" title="Channel">
-          <option value="rgb">RGB</option>
-          <option value="l">Luminance (Y)</option>
-          <option value="r">R</option>
-          <option value="g">G</option>
-          <option value="b">B</option>
-          <option value="a">Alpha</option>
-        </select>
-        <label class="check" title="Mark values under / over the window, NaN / Inf, negative or below black, and out of gamut (C)"><input type="checkbox" id="clip" checked />Clipping</label>
-        <label class="check" title="Dim everything outside the window (I)"><input type="checkbox" id="isolate" />Isolate</label>
+        <button id="clip" class="tool" aria-label="Clipping" title="Clipping: mark values under / over the window, NaN / Inf, negative or below black, and out of gamut (C)"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
+        <button id="isolate" class="tool" aria-label="Isolate" title="Isolate: dim everything outside the window (I)"><svg class="icon" aria-hidden="true"><use href="#i-isolate"/></svg></button>
       </div>
-      <button id="toggle-info" title="Show file info and statistics">Info</button>
+      <div class="group">
+        <button id="toggle-info" class="tool" aria-label="Info panel" title="Info panel: file info and statistics"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></button>
+      </div>
     </header>
 
     <main class="workspace">
@@ -73,6 +64,7 @@
         <div class="busy" id="busy" hidden><span class="spinner"></span><span id="busy-text">Decoding…</span></div>
         <div class="error" id="error" hidden></div>
       </div>
+      <div class="info-resize" id="info-resize" title="Drag to resize, double-click to reset"></div>
       <aside class="info" id="info" hidden></aside>
     </main>
 
@@ -118,6 +110,31 @@
     </section>
 
     <div class="drop" id="drop" hidden><div>Drop EXR or RAW to open</div></div>
+    <!-- Toolbar icons on a 20 × 20 grid, 1.5 stroke. R, G and B are colored; the rest takes the text color. -->
+    <svg class="sprite" aria-hidden="true">
+      <symbol id="i-open" viewBox="0 0 20 20"><path d="M2.75 15.25V5.75a1.5 1.5 0 0 1 1.5-1.5h3.4l2 2.25h6.1a1.5 1.5 0 0 1 1.5 1.5v7.25a1.5 1.5 0 0 1-1.5 1.5H4.25a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+      <symbol id="i-parts" viewBox="0 0 20 20"><rect x="2.75" y="6.25" width="9.5" height="11" rx="1.5"/><path d="M6.75 2.75h9a1.5 1.5 0 0 1 1.5 1.5v9.5"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 20 20"><path d="M10 2.75 17.25 6.5 10 10.25 2.75 6.5z"/><path d="M2.75 10.25 10 14l7.25-3.75"/><path d="M2.75 13.75 10 17.5l7.25-3.75"/></symbol>
+      <symbol id="i-cam" viewBox="0 0 20 20"><rect x="2.5" y="9.5" width="4" height="8" rx="1" fill="#ff7a7a" stroke="none"/><rect x="8" y="2.5" width="4" height="15" rx="1" fill="#7ae68a" stroke="none"/><rect x="13.5" y="7" width="4" height="10.5" rx="1" fill="#85a8ff" stroke="none"/></symbol>
+      <symbol id="i-wb" viewBox="0 0 20 20"><rect x="2.5" y="7" width="4" height="10.5" rx="1" fill="#ff7a7a" stroke="none"/><rect x="8" y="7" width="4" height="10.5" rx="1" fill="#7ae68a" stroke="none"/><rect x="13.5" y="7" width="4" height="10.5" rx="1" fill="#85a8ff" stroke="none"/><path d="M2.5 3.5h15"/></symbol>
+      <symbol id="i-709" viewBox="0 0 20 20"><path d="M7.75 3.75 17 11.25 4 16.75z"/><circle cx="7.75" cy="3.75" r="2.1" fill="#7ae68a" stroke="none"/><circle cx="16.75" cy="11.25" r="2.1" fill="#ff7a7a" stroke="none"/><circle cx="4" cy="16.5" r="2.1" fill="#85a8ff" stroke="none"/><circle cx="9.5" cy="10.75" r="1.1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-auto" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="6.25"/><path d="M13.25 13.25l4 4"/><rect x="5.2" y="5.2" width="2.9" height="2.9" rx="0.5" fill="#ff7a7a" stroke="none"/><rect x="8.9" y="5.2" width="2.9" height="2.9" rx="0.5" fill="#7ae68a" stroke="none"/><rect x="5.2" y="8.9" width="2.9" height="2.9" rx="0.5" fill="#7ae68a" stroke="none"/><rect x="8.9" y="8.9" width="2.9" height="2.9" rx="0.5" fill="#85a8ff" stroke="none"/></symbol>
+      <symbol id="i-mosaic" viewBox="0 0 20 20"><rect x="2.5" y="2.5" width="7" height="7" rx="1" fill="#ff7a7a" stroke="none"/><rect x="10.5" y="2.5" width="7" height="7" rx="1" fill="#7ae68a" stroke="none"/><rect x="2.5" y="10.5" width="7" height="7" rx="1" fill="#7ae68a" stroke="none"/><rect x="10.5" y="10.5" width="7" height="7" rx="1" fill="#85a8ff" stroke="none"/></symbol>
+      <symbol id="i-demosaic" viewBox="0 0 20 20"><rect x="2.75" y="2.75" width="14.5" height="14.5" rx="2"/><circle cx="7" cy="7.25" r="1.4"/><path d="M3 14.5l4-3.75 3 2.75 3.25-3.75L17 13.5"/></symbol>
+      <symbol id="i-levels" viewBox="0 0 20 20"><path d="M3.5 3h3v7.5h-3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" fill="#000" stroke="none"/><rect x="6.25" y="3" width="3.75" height="7.5" rx="0" fill="#5a5f68" stroke="none"/><rect x="10" y="3" width="3.75" height="7.5" rx="0" fill="#a3a8b0" stroke="none"/><path d="M13.75 3h2.75a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-2.75z" fill="#fff" stroke="none"/><rect x="2.75" y="3" width="14.5" height="7.5" rx="1.25" stroke-width="1"/><path d="M5 13l2.25 4h-4.5z" fill="#000" stroke-width="1.1"/><path d="M15 13l2.25 4h-4.5z" fill="currentColor" stroke-width="1.1"/></symbol>
+      <symbol id="i-log" viewBox="0 0 20 20"><path d="M3.25 2.75v14h14"/><path d="M5.75 14C6.25 8.25 9.5 5 17 4.25"/></symbol>
+      <symbol id="i-linear" viewBox="0 0 20 20"><path d="M3.25 2.75v14h14"/><path d="M5.75 14.25 16.5 3.75"/></symbol>
+      <symbol id="i-false" viewBox="0 0 20 20"><path d="M4.5 2.5h1.75v15H4.5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z" fill="#4686fb" stroke="none"/><path d="M6.25 2.5H10v15H6.25z" fill="#1ae4b6" stroke="none"/><path d="M10 2.5h3.75v15H10z" fill="#faba39" stroke="none"/><path d="M13.75 2.5h1.75a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-1.75z" fill="#e4460a" stroke="none"/></symbol>
+      <symbol id="i-each" viewBox="0 0 20 20"><path stroke="#ff7a7a" d="M2.75 8.75C4 5 8.5 3 17.25 2.75"/><path stroke="#7ae68a" d="M2.75 13C4 9.25 8.5 7.25 17.25 7"/><path stroke="#85a8ff" d="M2.75 17.25C4 13.5 8.5 11.5 17.25 11.25"/></symbol>
+      <symbol id="i-yhue" viewBox="0 0 20 20"><path d="M2.75 11.75C4 6 8.5 3.25 17.25 2.75"/><circle cx="6.5" cy="15.5" r="1.9" fill="#ff7a7a" stroke="none"/><circle cx="11" cy="15.5" r="1.9" fill="#7ae68a" stroke="none"/><circle cx="15.5" cy="15.5" r="1.9" fill="#85a8ff" stroke="none"/></symbol>
+      <symbol id="i-transfer" viewBox="0 0 20 20"><rect x="2.25" y="3.25" width="15.5" height="11" rx="1.75"/><path d="M7 17.25h6"/><path d="M5.25 11.5C5.75 8.25 9 6.5 14.75 6"/></symbol>
+      <symbol id="i-black" viewBox="0 0 20 20"><path d="M3.25 2.75v14h14"/><path d="M9.25 14.75 16.5 3.75"/><circle cx="8.25" cy="16.25" r="2" fill="#000"/></symbol>
+      <symbol id="i-bands" viewBox="0 0 20 20"><path d="M2.75 16.75h3.6v-4.25h3.6V8.25h3.65V4h3.65"/></symbol>
+      <symbol id="i-rgb" viewBox="0 0 20 20"><g fill-opacity=".28"><circle cx="10" cy="7" r="4.25" stroke="#ff7a7a" fill="#ff7a7a"/><circle cx="6.75" cy="12.75" r="4.25" stroke="#7ae68a" fill="#7ae68a"/><circle cx="13.25" cy="12.75" r="4.25" stroke="#85a8ff" fill="#85a8ff"/></g></symbol>
+      <symbol id="i-clip" viewBox="0 0 20 20"><rect x="2" y="3.5" width="3.25" height="13" rx="1" fill="#4766ff" stroke="none"/><rect x="7" y="4.25" width="6" height="11.5" rx="1"/><rect x="14.75" y="3.5" width="3.25" height="13" rx="1" fill="#ff3b3b" stroke="none"/></symbol>
+      <symbol id="i-isolate" viewBox="0 0 20 20"><rect x="7" y="4.25" width="6" height="11.5" rx="1" fill="currentColor"/><path d="M3.25 4.25v11.5M16.75 4.25v11.5" stroke-dasharray=".1 2.75"/></symbol>
+      <symbol id="i-info" viewBox="0 0 20 20"><rect x="2.25" y="3.25" width="15.5" height="13.5" rx="2"/><path d="M11.5 3.25H15.75a2 2 0 0 1 2 2v9.5a2 2 0 0 1-2 2H11.5z" fill="currentColor" fill-opacity=".35"/></symbol>
+    </svg>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

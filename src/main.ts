@@ -1,10 +1,11 @@
 import './style.css';
-import { COLORMAPS, colormapLut, type ColormapId } from './colormaps';
+import { COLORMAPS, colormapCss, colormapLut, type ColormapId } from './colormaps';
 import { CLIP_COLORS, clampWindow, LOG_OF, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
+import { Picker } from './picker';
 import { Renderer, type HoverRanges } from './renderer';
 import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type WorkerRequest, type WorkerResponse } from './types';
 
@@ -188,10 +189,14 @@ if (savedChannels) hist.channels = new Set(savedChannels);
 $('info').hidden = !pick('info', isBool, false);
 const savedHistH = pick('histHeight', (v): v is number => typeof v === 'number' && Number.isFinite(v), null);
 if (savedHistH) document.body.style.setProperty('--hist-h', `${Math.min(window.innerHeight * 0.8, Math.max(140, savedHistH))}px`);
+const MIN_INFO_W = 240;
+const savedInfoW = pick('infoWidth', (v): v is number => typeof v === 'number' && Number.isFinite(v), null);
+if (savedInfoW) document.body.style.setProperty('--info-w', `${Math.max(MIN_INFO_W, savedInfoW)}px`);
 
 let savedJson = JSON.stringify(saved);
 function saveSettings() {
   const histH = parseFloat(document.body.style.getPropertyValue('--hist-h'));
+  const infoW = parseFloat(document.body.style.getPropertyValue('--info-w'));
   const json = JSON.stringify({
     mode: params.mode,
     channel: params.channel,
@@ -211,6 +216,7 @@ function saveSettings() {
     histChannels: [...hist.channels],
     info: !$('info').hidden,
     histHeight: Number.isFinite(histH) ? histH : undefined,
+    infoWidth: Number.isFinite(infoW) ? infoW : undefined,
   });
   if (json === savedJson) return;
   savedJson = json;
@@ -267,7 +273,11 @@ function render() {
   $('zoom-label').textContent = `${view.scale >= 1 ? Math.round(view.scale * 100) : (view.scale * 100).toFixed(1)}%  ·  ${image.width}×${image.height}${raw}`;
 }
 
-new ResizeObserver(() => requestRender()).observe(viewport);
+new ResizeObserver(() => {
+  // Draw now, before the browser paints: a frame later, the old picture would show stretched.
+  render();
+  requestRender();
+}).observe(viewport);
 
 // ---------- loading ----------
 
@@ -322,8 +332,8 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
     showError(`Couldn't open ${name}: ${e instanceof Error ? e.message : String(e)}`);
     // The image on screen is still the previous one: the pickers must say so.
     if (image) {
-      $<HTMLSelectElement>('part').value = String(image.part);
-      $<HTMLSelectElement>('layer').value = image.layer;
+      partPick.value = String(image.part);
+      layerPick.value = image.layer;
       rawOptions = { ...image.raw?.options };
       if (image.raw) {
         rawMode = image.layer as RawModeId;
@@ -368,29 +378,25 @@ function setImage(img: DecodedImage, keepView: boolean) {
   $('filename').title = img.name;
   document.title = `${img.name} — EXRay`;
 
-  const partSel = $<HTMLSelectElement>('part');
-  partSel.hidden = img.parts.length < 2;
-  partSel.innerHTML = img.parts
-    .map((p) => `<option value="${p.index}">${escapeHtml(p.name ?? `part ${p.index}`)}</option>`)
-    .join('');
-  partSel.value = String(img.part);
+  partPick.hidden = img.parts.length < 2;
+  partPick.setItems(img.parts.map((p) => ({ id: String(p.index), label: p.name ?? `part ${p.index}` })), String(img.part));
 
-  const layers = img.raw ? RAW_MODES : img.parts[img.part]?.layers ?? [];
-  $('sensor').hidden = img.raw?.kind !== 'cfa';
-  $('layer-label').hidden = !img.raw;
+  sensorPick.hidden = img.raw?.kind !== 'cfa';
   if (img.raw) {
     rawOptions = { ...img.raw.options };
     rawMode = img.layer as RawModeId;
   }
   showRawLevels(img.raw);
-  const layerSel = $<HTMLSelectElement>('layer');
-  layerSel.hidden = layers.length < 2;
-  layerSel.innerHTML = layers.map((l) => `<option value="${escapeHtml(l.id)}">${escapeHtml(l.label)}</option>`).join('');
-  layerSel.value = img.layer;
+  const layers = img.raw
+    ? RAW_MODES.map((m) => ({ ...m, icon: m.id }))
+    : (img.parts[img.part]?.layers ?? []).map((l) => ({ id: l.id, label: l.label }));
+  $('layer').dataset.name = img.raw ? 'Input RGB' : 'Layer';
+  layerPick.hidden = layers.length < 2;
+  layerPick.setItems(layers, img.layer);
   // Offer only the channels the image has. RAW never has alpha (its alpha lane holds photosites).
   const offered = (c: ViewChannel) =>
     c === 'a' ? img.hasAlpha : c === 'l' ? !dataRgb(img) : !img.luminanceOnly || c === 'rgb';
-  for (const opt of channelSel.options) opt.hidden = opt.disabled = !offered(opt.value as ViewChannel);
+  for (const b of channelButtons) b.hidden = !offered(b.dataset.v as ViewChannel);
   if (!offered(params.channel)) params.channel = 'rgb';
   // Say which R, G, B these are: a camera's own channels, or Rec.709 primaries.
   const rgbName = img.raw ? (img.raw.mode === '709' ? 'Rec.709 ' : 'Camera ') : '';
@@ -402,9 +408,14 @@ function setImage(img: DecodedImage, keepView: boolean) {
   const chroma = img.raw ? undefined : img.parts[img.part]?.chromaticities;
   const xyz = !!chroma && isXyz(chroma);
   const chName = (c: string) => (xyz ? `${'XYZ'['RGB'.indexOf(c)]} (stored as ${c})` : rgbName + c);
-  for (const opt of channelSel.options) {
-    if ('rgb'.includes(opt.value) && opt.value.length === 1) opt.textContent = chName(opt.value.toUpperCase());
-    if (opt.value === 'l') opt.textContent = yName;
+  const shortN = grayN.slice(grayN.lastIndexOf('.') + 1);
+  const shortGray = shortN.length <= 6 ? shortN : `${shortN.slice(0, 5)}…`;
+  for (const b of channelButtons) {
+    const v = b.dataset.v!;
+    if (v === 'l') {
+      b.textContent = shortGray;
+      b.title = yName;
+    } else if (v !== 'rgb' && v !== 'a') b.title = chName(v.toUpperCase());
   }
   const photosites = img.raw?.kind === 'cfa' && img.raw.mode !== '709' ? ' photosites (exact)' : '';
   histChannels.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
@@ -413,8 +424,7 @@ function setImage(img: DecodedImage, keepView: boolean) {
       : `${chName(b.dataset.v ?? '')}${photosites}`;
   });
   const lBtn = histChannels.querySelector<HTMLButtonElement>('[data-v="L"]')!;
-  const shortN = grayN.slice(grayN.lastIndexOf('.') + 1);
-  lBtn.textContent = shortN.length <= 6 ? shortN : `${shortN.slice(0, 5)}…`;
+  lBtn.textContent = shortGray;
   lBtn.hidden = dataRgb(img);
   hist.lName = grayN;
   hist.lHidden = dataRgb(img);
@@ -698,16 +708,18 @@ function showRawLevels(raw: RawImage | undefined) {
   ];
   // Short on purpose: only what differs from the defaults; the tooltip has all three.
   const changed = parts.filter((p) => p[2]);
-  el.innerHTML = changed.length
-    ? `levels: ${changed.map(([k, v]) => `${k} <b class="changed">${escapeHtml(v)}</b>`).join(' · ')}`
-    : 'levels: default';
+  $('raw-levels-text').innerHTML = changed.length
+    ? changed.map(([k, v]) => `${k} <b class="changed">${escapeHtml(v)}</b>`).join(' · ')
+    : 'Default';
   el.title =
+    'RAW levels and area\n' +
     parts.map(([k, v]) => `${k}: ${v}`).join('\n') +
     '\n\nThe sensor area, black level and white level in use. Values, histograms and most statistics depend on them ' +
     '(the masked-border noise does not). Highlighted: not the default. Click to change them in the info panel.';
 }
 $('raw-levels').addEventListener('click', () => {
   $('info').hidden = false;
+  syncControls();
   requestRender();
   document.getElementById('raw-area-section')?.scrollIntoView({ block: 'start' });
 });
@@ -1174,41 +1186,48 @@ histChannels.addEventListener('click', (e) => {
   requestRender();
 });
 
-const transferSel = $<HTMLSelectElement>('transfer');
-transferSel.innerHTML = TRANSFERS.map((t) => `<option value="${t.id}" title="${t.title}">${t.label}</option>`).join('');
-transferSel.addEventListener('change', () => {
-  params.transfer = transferSel.value as Transfer;
-  syncControls();
-  requestRender();
-});
-const logOfSel = $<HTMLSelectElement>('log-of');
-logOfSel.innerHTML = LOG_OF.map((t) => `<option value="${t.id}" title="${escapeHtml(t.title)}">${t.label}</option>`).join('');
-logOfSel.addEventListener('change', () => {
-  params.logOf = logOfSel.value as LogOf;
-  syncControls();
-  requestRender();
-});
-
-const colormapSel = $<HTMLSelectElement>('colormap');
-colormapSel.addEventListener('change', () => {
-  params.colormap = colormapSel.value as ColormapId;
+/** A toolbar menu whose choice changes how the image is shown. */
+const viewPicker = (id: string, set: (v: string) => void) =>
+  new Picker($(id), (v) => {
+    set(v);
+    syncControls();
+    requestRender();
+  });
+const transferPick = viewPicker('transfer', (v) => (params.transfer = v as Transfer));
+transferPick.setItems(TRANSFERS, params.transfer);
+const logOfPick = viewPicker('log-of', (v) => (params.logOf = v as LogOf));
+logOfPick.setItems(LOG_OF, params.logOf);
+const colormapPick = viewPicker('colormap', (v) => {
+  params.colormap = v as ColormapId;
   renderer.setLut(colormapLut(params.colormap));
-  requestRender();
 });
-const sensorSel = $<HTMLSelectElement>('sensor');
-sensorSel.addEventListener('change', () => {
-  sensorView = sensorSel.value as SensorView;
-  requestRender();
+colormapPick.setItems(
+  (Object.keys(COLORMAPS) as ColormapId[]).map((id) => {
+    const lut = colormapLut(id);
+    return { id, label: COLORMAPS[id].label, swatch: `linear-gradient(90deg, ${Array.from({ length: 17 }, (_, i) => colormapCss(lut, i / 16)).join(', ')})` };
+  }),
+  params.colormap,
+);
+const sensorPick = viewPicker('sensor', (v) => (sensorView = v as SensorView));
+sensorPick.setItems(
+  [
+    { id: 'auto', icon: 'auto', label: 'Mosaic when zoomed in', short: 'Auto', note: `Photosites once each is ${MOSAIC_ZOOM} px wide, else demosaiced` },
+    { id: 'mosaic', icon: 'mosaic', label: 'Mosaic', note: 'Photosites at every zoom, no interpolation' },
+    { id: 'demosaic', icon: 'demosaic', label: 'Demosaiced', note: 'Interpolated image at every zoom' },
+  ],
+  sensorView,
+);
+const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
+const layerPick = new Picker($('layer'), (v) => {
+  if (image?.raw) rawModeChosen = v as RawModeId;
+  reload?.(image?.part ?? 0, v);
 });
-const channelSel = $<HTMLSelectElement>('channel');
-channelSel.addEventListener('change', () => {
-  params.channel = channelSel.value as ViewChannel;
-  syncControls();
-  requestRender();
-});
-for (const id of ['bands', 'clip', 'isolate', 'blackPoint'] as const) {
-  $<HTMLInputElement>(id).addEventListener('change', (e) => {
-    params[id] = (e.target as HTMLInputElement).checked;
+const syncChannel = bindSeg('channel', () => params.channel, (v) => (params.channel = v as ViewChannel));
+const channelButtons = $('channel').querySelectorAll<HTMLButtonElement>('button');
+const TOGGLES = ['bands', 'clip', 'isolate', 'blackPoint'] as const;
+for (const id of TOGGLES) {
+  $(id).addEventListener('click', () => {
+    params[id] = !params[id];
     syncControls();
     requestRender();
   });
@@ -1232,8 +1251,7 @@ if (!SHOW_STOPS) {
     el.step = 'any';
     el.classList.add('no-spin');
   }
-  $('bands-text').textContent = 'Bands';
-  $('bands-text').parentElement!.title = 'One color band per power of two (B)';
+  $('bands').title = 'Bands: one color band per power of two (B)';
 }
 winLo.addEventListener('input', () => onWinInput('lo'));
 winHi.addEventListener('input', () => onWinInput('hi'));
@@ -1252,13 +1270,6 @@ $('win-full').addEventListener('click', () => {
   fullWindow();
 });
 $('hist-fit').addEventListener('click', () => hist.fitView());
-
-$('part').addEventListener('change', (e) => reload?.(parseInt((e.target as HTMLSelectElement).value, 10)));
-$('layer').addEventListener('change', (e) => {
-  const v = (e.target as HTMLSelectElement).value;
-  if (image?.raw) rawModeChosen = v as RawModeId;
-  reload?.(image?.part ?? 0, v);
-});
 
 /**
  * Whether a channel below 0 with Y >= 0 is marked out of gamut rather than negative: in the RGB
@@ -1345,23 +1356,17 @@ function syncControls() {
   histChannels.querySelectorAll('button').forEach((b) =>
     b.setAttribute('aria-pressed', String(shown.includes(b.dataset.v as ChannelKey))),
   );
-  colormapSel.hidden = params.mode !== 'false';
-  colormapSel.value = params.colormap;
-  transferSel.hidden = params.mode !== 'linear';
-  transferSel.value = params.transfer;
-  transferSel.title = `Display encoding for Linear mode: ${TRANSFERS.find((t) => t.id === params.transfer)?.title}`;
-  $('blackPoint').parentElement!.hidden = params.mode !== 'linear';
-  $<HTMLInputElement>('blackPoint').checked = params.blackPoint;
+  colormapPick.hidden = $('bands').hidden = params.mode !== 'false';
+  colormapPick.value = params.colormap;
+  transferPick.hidden = $('blackPoint').hidden = params.mode !== 'linear';
+  transferPick.value = params.transfer;
   // Log of Y only differs from log of each channel in the RGB view.
-  logOfSel.hidden = params.mode !== 'log' || params.channel !== 'rgb' || (!!image && dataRgb(image));
-  logOfSel.value = params.logOf;
-  logOfSel.title = `Log₂ of what: ${LOG_OF.find((t) => t.id === params.logOf)?.title}`;
-  $('bands').parentElement!.hidden = params.mode !== 'false';
-  $<HTMLInputElement>('bands').checked = params.bands;
-  $<HTMLInputElement>('clip').checked = params.clip;
-  $<HTMLInputElement>('isolate').checked = params.isolate;
-  channelSel.value = params.channel;
-  sensorSel.value = sensorView;
+  logOfPick.hidden = params.mode !== 'log' || params.channel !== 'rgb' || (!!image && dataRgb(image));
+  logOfPick.value = params.logOf;
+  for (const id of TOGGLES) $(id).setAttribute('aria-pressed', String(params[id]));
+  $('toggle-info').setAttribute('aria-pressed', String(!$('info').hidden));
+  syncChannel();
+  sensorPick.value = sensorView;
   if (document.activeElement !== winLo) winLo.value = valueToInput(params.lo);
   if (document.activeElement !== winHi) winHi.value = valueToInput(params.hi);
   syncLegend();
@@ -1369,6 +1374,7 @@ function syncControls() {
 
 const toggleInfo = () => {
   $('info').hidden = !$('info').hidden;
+  syncControls();
   requestRender();
 };
 $('toggle-info').addEventListener('click', toggleInfo);
@@ -1404,23 +1410,38 @@ window.addEventListener('drop', (e) => {
   if (f) loadFile(f);
 });
 
-// Resizable histogram panel.
-$('hist-resize').addEventListener('pointerdown', (e) => {
-  const el = e.target as HTMLElement;
-  el.setPointerCapture(e.pointerId);
-  const startY = e.clientY;
-  const startH = $('hist-panel').getBoundingClientRect().height;
-  const move = (ev: PointerEvent) => {
-    const h = Math.min(window.innerHeight * 0.8, Math.max(140, startH - (ev.clientY - startY)));
-    document.body.style.setProperty('--hist-h', `${h}px`);
+// Resizable panels.
+/** Drag the handle `id`: `start` returns what to do with each move, given the distance dragged. */
+function bindResize(id: string, start: () => (dx: number, dy: number) => void) {
+  const el = $(id);
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    el.setPointerCapture(e.pointerId);
+    const apply = start();
+    const move = (ev: PointerEvent) => apply(ev.clientX - e.clientX, ev.clientY - e.clientY);
+    el.addEventListener('pointermove', move);
+    // Fires on release and on cancel alike.
+    el.addEventListener('lostpointercapture', () => {
+      el.removeEventListener('pointermove', move);
+      saveSettings();
+    }, { once: true });
+  });
+}
+bindResize('hist-resize', () => {
+  const h = $('hist-panel').getBoundingClientRect().height;
+  return (_, dy) => document.body.style.setProperty('--hist-h', `${Math.min(window.innerHeight * 0.8, Math.max(140, h - dy))}px`);
+});
+bindResize('info-resize', () => {
+  const w = $('info').getBoundingClientRect().width;
+  // The stylesheet caps the width; stop at the same place, so dragging back responds at once.
+  return (dx) => {
+    document.body.style.setProperty('--info-w', `${Math.max(MIN_INFO_W, w - dx)}px`);
+    document.body.style.setProperty('--info-w', `${Math.max(MIN_INFO_W, $('info').getBoundingClientRect().width)}px`);
   };
-  const up = () => {
-    saveSettings();
-    el.removeEventListener('pointermove', move);
-    el.removeEventListener('pointerup', up);
-  };
-  el.addEventListener('pointermove', move);
-  el.addEventListener('pointerup', up);
+});
+$('info-resize').addEventListener('dblclick', () => {
+  document.body.style.removeProperty('--info-w');
+  saveSettings();
 });
 
 // Keyboard shortcuts.

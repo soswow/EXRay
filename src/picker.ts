@@ -1,0 +1,156 @@
+import { escapeHtml } from './format';
+
+export interface PickItem {
+  id: string;
+  /** Full name, shown in the menu. */
+  label: string;
+  /** Name on the button, when the full one is too long. */
+  short?: string;
+  /** One line under the name in the menu. */
+  note?: string;
+  /** The long explanation, as a tooltip. */
+  title?: string;
+  /** Icon id in the sprite (index.html), without the `i-`. */
+  icon?: string;
+  /** CSS background of a color strip, in place of an icon. */
+  swatch?: string;
+}
+
+export const iconSvg = (id: string) => `<svg class="icon" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+const visual = (it: PickItem, fallback?: string) =>
+  it.swatch ? `<span class="swatch" style="background:${it.swatch}"></span>`
+  : it.icon ?? fallback ? iconSvg((it.icon ?? fallback)!)
+  : '';
+
+const MENU_W = 340;
+const GAP = 4;
+
+/**
+ * A toolbar dropdown: a button with the current item's icon and short name, and a menu that spells
+ * every item out. Works like a native select: arrows, Home / End and typing move, Enter picks,
+ * Escape closes.
+ */
+export class Picker {
+  private items: PickItem[] = [];
+  private current = '';
+  private readonly button = document.createElement('button');
+  private readonly menu = document.createElement('div');
+  private typed = '';
+  private typedAt = 0;
+
+  /**
+   * @param root an element with `data-name` (what is picked), and optionally `data-icon`, the
+   *   button's icon for items without one of their own
+   */
+  constructor(private readonly root: HTMLElement, private readonly onPick: (id: string) => void) {
+    const { button, menu } = this;
+    button.type = 'button';
+    button.className = 'picker-button';
+    button.setAttribute('aria-haspopup', 'menu');
+    menu.className = 'picker-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', root.dataset.name ?? '');
+    // An auto popover closes on Escape, on a click elsewhere, and when another one opens.
+    menu.popover = 'auto';
+    button.popoverTargetElement = menu;
+    root.append(button, menu);
+
+    menu.addEventListener('beforetoggle', (e) => {
+      if ((e as ToggleEvent).newState === 'open') this.place();
+    });
+    menu.addEventListener('toggle', (e) => {
+      const open = (e as ToggleEvent).newState === 'open';
+      button.setAttribute('aria-expanded', String(open));
+      if (open) (menu.querySelector<HTMLElement>('[aria-checked="true"]') ?? this.options()[0])?.focus();
+    });
+    menu.addEventListener('click', (e) => {
+      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id;
+      if (id === undefined) return;
+      menu.hidePopover();
+      if (id === this.current) return;
+      this.value = id;
+      this.onPick(id);
+    });
+    menu.addEventListener('keydown', (e) => this.onKey(e));
+    button.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      menu.showPopover();
+    });
+    // The menu doesn't follow the button, so close it when the layout moves.
+    window.addEventListener('resize', () => menu.hidePopover());
+  }
+
+  set hidden(v: boolean) {
+    this.root.hidden = v;
+    if (v) this.menu.hidePopover();
+  }
+
+  get value() {
+    return this.current;
+  }
+  set value(id: string) {
+    if (id === this.current) return;
+    this.current = id;
+    this.sync();
+  }
+
+  setItems(items: PickItem[], value: string) {
+    this.items = items;
+    this.current = value;
+    this.menu.innerHTML = items
+      .map(
+        (it) =>
+          `<button type="button" role="menuitemradio" tabindex="-1" data-id="${escapeHtml(it.id)}" title="${escapeHtml(it.title ?? '')}">` +
+          `${visual(it)}<span><b>${escapeHtml(it.label)}</b>${it.note ? `<small>${escapeHtml(it.note)}</small>` : ''}</span></button>`,
+      )
+      .join('');
+    this.sync();
+  }
+
+  private options() {
+    return [...this.menu.querySelectorAll<HTMLElement>('[data-id]')];
+  }
+
+  private sync() {
+    for (const el of this.options()) el.setAttribute('aria-checked', String(el.dataset.id === this.current));
+    const it = this.items.find((i) => i.id === this.current);
+    if (!it) return;
+    const { name, icon } = this.root.dataset;
+    this.button.innerHTML = `${visual(it, icon)}<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span><svg class="caret" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.5l3 3 3-3"/></svg>`;
+    this.button.title = `${name}: ${it.label}${it.title ? `\n\n${it.title}` : ''}`;
+    this.button.setAttribute('aria-label', `${name}: ${it.label}`);
+  }
+
+  private place() {
+    const r = this.button.getBoundingClientRect();
+    const s = this.menu.style;
+    s.width = `${Math.min(MENU_W, window.innerWidth - 16)}px`;
+    s.left = `${Math.max(8, Math.min(r.left, window.innerWidth - MENU_W - 8))}px`;
+    s.top = `${r.bottom + GAP}px`;
+    s.maxHeight = `${window.innerHeight - r.bottom - GAP - 8}px`;
+  }
+
+  private onKey(e: KeyboardEvent) {
+    // The page's one-key shortcuts must not fire while a menu is open.
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const els = this.options();
+    const at = els.indexOf(document.activeElement as HTMLElement);
+    const go = (i: number) => {
+      e.preventDefault();
+      els[Math.max(0, Math.min(els.length - 1, i))]?.focus();
+    };
+    if (e.key === 'ArrowDown') go(at + 1);
+    else if (e.key === 'ArrowUp') go(at - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(els.length - 1);
+    else if (e.key === 'Tab') this.menu.hidePopover();
+    else if (e.key.length === 1 && e.key !== ' ') {
+      this.typed = e.timeStamp - this.typedAt > 800 ? e.key : this.typed + e.key;
+      this.typedAt = e.timeStamp;
+      const i = this.items.findIndex((it) => it.label.toLowerCase().startsWith(this.typed.toLowerCase()));
+      if (i >= 0) go(i);
+    }
+  }
+}

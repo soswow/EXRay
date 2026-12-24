@@ -29,28 +29,34 @@ export type DisplayMode = 'log' | 'linear' | 'false';
  *  - none:   linear values written as code values
  */
 export type Transfer = 'srgb' | 'bt1886' | 'g22' | 'none';
-export const TRANSFERS: { id: Transfer; label: string; title: string }[] = [
-  { id: 'srgb', label: 'sRGB', title: 'IEC 61966-2-1 sRGB encoding: the right one for this canvas, which the browser shows as sRGB' },
+export const TRANSFERS: { id: Transfer; label: string; short?: string; note: string; title: string }[] = [
+  { id: 'srgb', label: 'sRGB', note: 'The right one for this canvas', title: 'IEC 61966-2-1 sRGB encoding: the right one for this canvas, which the browser shows as sRGB' },
   {
     id: 'bt1886',
     label: 'x^(1/2.4)',
+    short: '1/2.4',
+    note: 'Inverse of a 2.4 power. Mid-tones come out lighter here',
     title: 'Inverse of a 2.4 power, the BT.1886 EOTF with zero black. The canvas is still shown as sRGB, so mid-tones come out lighter than with sRGB encoding: this is not a BT.1886 display',
   },
-  { id: 'g22', label: 'x^(1/2.2)', title: 'Inverse of a pure 2.2 power. Shown as sRGB, it matches sRGB encoding except near black' },
-  { id: 'none', label: 'None', title: 'Linear values written as code values with no encoding. Shown as sRGB, mid-tones look far too dark: for comparing encodings, not for judging the image' },
+  { id: 'g22', label: 'x^(1/2.2)', short: '1/2.2', note: 'Inverse of a 2.2 power. Close to sRGB except near black', title: 'Inverse of a pure 2.2 power. Shown as sRGB, it matches sRGB encoding except near black' },
+  { id: 'none', label: 'None', note: 'Mid-tones far too dark: only for comparing encodings', title: 'Linear values written as code values with no encoding. Shown as sRGB, mid-tones look far too dark: for comparing encodings, not for judging the image' },
 ];
 
 /** What log mode takes the log2 of in the RGB view. */
 export type LogOf = 'channel' | 'luminance';
-export const LOG_OF: { id: LogOf; label: string; title: string }[] = [
+export const LOG_OF: { id: LogOf; label: string; icon: string; note: string; title: string }[] = [
   {
     id: 'channel',
     label: 'Each channel',
+    icon: 'each',
+    note: 'Equal stops in every channel; colors fade and shift hue',
     title: 'log2 of R, G and B separately: equal stops in every channel, but colors lose saturation and shift hue, like log footage without a LUT',
   },
   {
     id: 'luminance',
     label: 'Y, keep hue',
+    icon: 'yhue',
+    note: 'Y sets the brightness; R:G:B keep their ratios',
     title: "log2 of luminance Y sets the brightness on screen; R:G:B keep their linear-light ratios, then sRGB encoding. Colors too saturated for the screen at that brightness clip per channel, unmarked. RAW: shown demosaiced",
   },
 ];

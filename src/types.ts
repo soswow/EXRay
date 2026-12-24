@@ -139,10 +139,10 @@ export interface DecodedImage {
 
 /** How a RAW file's sensor values are turned into RGB. */
 export type RawModeId = 'cam' | 'wb' | '709';
-export const RAW_MODES: { id: RawModeId; label: string }[] = [
-  { id: 'cam', label: 'Camera RGB (no WB)' },
-  { id: 'wb', label: 'Camera RGB × as-shot WB' },
-  { id: '709', label: 'Linear Rec.709 primaries (WB + rgb_cam)' },
+export const RAW_MODES: { id: RawModeId; label: string; short: string; note: string }[] = [
+  { id: 'cam', label: 'Camera RGB (no WB)', short: 'Camera', note: 'As recorded: no white balance, no matrix' },
+  { id: 'wb', label: 'Camera RGB × as-shot WB', short: 'Camera × WB', note: 'White balance as gains, no matrix' },
+  { id: '709', label: 'Linear Rec.709 primaries (WB + rgb_cam)', short: 'Rec.709', note: "White balance, then LibRaw's camera matrix" },
 ];
 
 /** Where the black level used for normalization comes from. */
