@@ -89,7 +89,8 @@ export async function decodeNative(
   const headBytes = (multi ? 4 : 0) + (tiled ? 16 : 4) + 4;
   for (let i = 0; i < chunks && table + i * 8 + 8 <= buffer.byteLength; i++) {
     const at = Number(view.getBigUint64(table + i * 8, true));
-    if (at <= 0 || at + headBytes > buffer.byteLength) continue;
+    if (at < table + chunks * 8 || at + headBytes > buffer.byteLength) continue;
+    if (multi && view.getInt32(at, true) !== partIndex) continue;
     let o = at + (multi ? 4 : 0);
     let x0 = 0, y0: number;
     if (tiled) {
@@ -108,7 +109,8 @@ export async function decodeNative(
     if (size < 0 || o + size > buffer.byteLength) continue;
     const cols = Math.min(blockW, width - x0);
     const lines = Math.min(blockH, height - y0);
-    if (cols <= 0 || lines <= 0 || y0 < 0 || x0 < 0) continue;
+    if (cols <= 0 || lines <= 0 || y0 < 0 || x0 < 0 || y0 % blockH !== 0) continue;
+    if (size > cols * lines * pixelBytes) continue;
     jobs.push({ x0, y0, cols, lines, src: bytes.subarray(o, o + size), rawSize: cols * lines * pixelBytes });
   }
   if (!jobs.length) throw new Error('No readable pixel data (truncated file or broken offset table)');
@@ -144,7 +146,7 @@ export async function decodeNative(
     while (next < jobs.length) {
       const job = jobs[next++];
       try {
-        if (job.src.length >= job.rawSize) write(job, job.src);
+        if (job.src.length === job.rawSize) write(job, job.src);
         else if (native) write(job, unpredict(new Uint8Array(await inflateNative(job.src)), job.rawSize));
         else if (part.compression === 'PIZ') write(job, piz(job.src, job.cols, job.lines, channels));
         else if (part.compression === 'PXR24') write(job, unPxr24(job.src, job.cols, job.lines, channels));
@@ -156,15 +158,16 @@ export async function decodeNative(
     }
   };
   await Promise.all(Array.from({ length: native ? 8 : 1 }, worker));
-  const lost = [...done.keys()].filter((i) => !done[i]);
-  if (lost.length === chunks) {
+  if (!done.includes(1)) {
     const why = failure instanceof Error && failure.message;
     throw new Error(`No readable pixel data${why ? `: ${why}` : ''}`);
   }
 
-  let pixels = 0;
+  let pixels = 0, blocks = 0;
   const slots = wanted.flatMap((c) => c.slots);
-  for (const i of lost) {
+  for (let i = 0; i < chunks; i++) {
+    if (done[i]) continue;
+    blocks++;
     const x0 = (i % blocksX) * blockW, y0 = Math.floor(i / blocksX) * blockH;
     const x1 = Math.min(width, x0 + blockW), y1 = Math.min(height, y0 + blockH);
     pixels += (x1 - x0) * (y1 - y0);
@@ -172,7 +175,7 @@ export async function decodeNative(
       for (let x = x0; x < x1; x++) for (const s of slots) data[((height - 1 - y) * width + x) * 4 + s] = NaN;
     }
   }
-  return { width, height, data, missing: lost.length ? { blocks: lost.length, of: chunks, pixels } : null, rounded };
+  return { width, height, data, missing: blocks ? { blocks, of: chunks, pixels } : null, rounded };
 }
 
 type ChannelLayout = { bytes: number; type: number };
@@ -263,19 +266,19 @@ function unpredict(t: Uint8Array, rawSize: number): Uint8Array {
 function unRle(src: Uint8Array, rawSize: number): Uint8Array {
   const out = new Uint8Array(rawSize);
   let i = 0, o = 0;
-  while (i < src.length && o < rawSize) {
+  while (i < src.length) {
     const n = (src[i++] << 24) >> 24; // signed byte
+    const len = n < 0 ? -n : n + 1;
+    if (o + len > rawSize || i + (n < 0 ? len : 1) > src.length) throw new Error('Invalid EXR RLE run');
     if (n < 0) {
-      const len = Math.min(-n, rawSize - o);
       out.set(src.subarray(i, i + len), o);
-      i += -n;
-      o += len;
+      i += len;
     } else {
-      out.fill(src[i++], o, Math.min(o + n + 1, rawSize));
-      o += n + 1;
+      out.fill(src[i++], o, o + len);
     }
+    o += len;
   }
-  return out.subarray(0, Math.min(o, rawSize));
+  return out.subarray(0, o);
 }
 
 let HALF: Float32Array | undefined;

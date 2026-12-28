@@ -310,8 +310,10 @@ function decodeInWorker(req: WorkerRequest, transfer: Transferable[] = []): Prom
 
 /** Counts loads, so a slower earlier one can't replace what was asked for last. */
 let loads = 0;
-async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 0, layer?: string, keepView = false) {
+async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 0, layer?: string, originalId?: number) {
   const id = ++loads;
+  const keepView = originalId !== undefined;
+  const fileId = originalId ?? id;
   showError(null);
   if (!keepView) rawOptions = {};
   if (!keepView && image?.raw && image.byteSize > 80 * 2 ** 20) {
@@ -325,10 +327,12 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
     const buffer = await getBuffer();
     if (id !== loads) return;
     setBusy(`Decoding ${name} (${fmtBytes(buffer.byteLength)})…`);
-    const img = await decodeInWorker({ type: 'decode', id, buffer, name, part, layer, rawOptions }, [buffer]);
+    const img = await decodeInWorker({
+      type: 'decode', id, fileId, maxTextureSize: renderer.maxTextureSize, buffer, name, part, layer, rawOptions,
+    }, [buffer]);
     if (id !== loads) return;
-    reload = (p, l) => load(name, getBuffer, p, l, true);
     setImage(img, keepView);
+    reload = (p, l) => load(name, getBuffer, p, l, fileId);
   } catch (e) {
     if (id !== loads) return;
     showError(`Couldn't open ${name}: ${e instanceof Error ? e.message : String(e)}`);
@@ -358,21 +362,22 @@ function loadUrl(url: string) {
   } catch {
     // A bare "%" in the name: keep it as it is.
   }
+  // Keep one snapshot, just like a local File. A reload must refer to the same
+  // bytes even if the remote file changes between layer or RAW mode selections.
+  let source: Blob | undefined;
   load(name, async () => {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.arrayBuffer();
+    if (!source) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      source = await res.blob();
+    }
+    return source.arrayBuffer();
   }, 0, rawMode);
 }
 
 function setImage(img: DecodedImage, keepView: boolean) {
-  try {
-    renderer.setImage(img.width, img.height, img.data);
-    renderer.setMosaic(img.raw?.kind === 'cfa' ? mosaicTable(img.width, img.height, img.raw) : null);
-  } catch (e) {
-    showError(e instanceof Error ? e.message : String(e));
-    return;
-  }
+  renderer.setImage(img.width, img.height, img.data);
+  renderer.setMosaic(img.raw?.kind === 'cfa' ? mosaicTable(img.width, img.height, img.raw) : null);
   const first = image === null;
   image = img;
   $('empty').hidden = true;
@@ -386,7 +391,8 @@ function setImage(img: DecodedImage, keepView: boolean) {
   sensorPick.hidden = img.raw?.kind !== 'cfa';
   if (img.raw) {
     rawOptions = { ...img.raw.options };
-    rawMode = img.layer as RawModeId;
+    if (keepView && rawMode !== img.raw.mode) rawModeChosen = img.raw.mode;
+    rawMode = img.raw.mode;
   }
   showRawLevels(img.raw);
   const layers = img.raw
@@ -1270,10 +1276,7 @@ sensorPick.setItems(
   sensorView,
 );
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
-const layerPick = new Picker($('layer'), (v) => {
-  if (image?.raw) rawModeChosen = v as RawModeId;
-  reload?.(image?.part ?? 0, v);
-});
+const layerPick = new Picker($('layer'), (v) => reload?.(image?.part ?? 0, v));
 const syncChannel = bindSeg('channel', () => params.channel, (v) => (params.channel = v as ViewChannel));
 const channelButtons = $('channel').querySelectorAll<HTMLButtonElement>('button');
 const TOGGLES = ['bands', 'clip', 'isolate', 'blackPoint'] as const;

@@ -4,7 +4,7 @@ import { displayMatrix, lumaWeights, parseExrLayout, pixelTypeName, remapLayer }
 import { canDecodeNatively, decodeNative } from './exr-decode';
 import { HistogramAccumulator } from './histogram';
 import { decodeRaw, isExr } from './raw-decode';
-import type { ChannelHistogram, ChannelKey, DecodedImage, ExrPart, RawModeId, RawOptions, WorkerRequest, WorkerResponse } from './types';
+import type { ChannelHistogram, ChannelKey, DecodedImage, ExrPart, RawModeId, WorkerRequest, WorkerResponse } from './types';
 
 // Typed view of the worker global, without pulling the WebWorker lib into the DOM build.
 const ctx = self as unknown as {
@@ -14,8 +14,7 @@ const ctx = self as unknown as {
 
 ctx.onmessage = async (e) => {
   try {
-    const req = e.data;
-    const image = await decode(req.buffer, req.name, req.part, req.layer, req.rawOptions);
+    const image = await decode(e.data);
     const transfer: Transferable[] = [image.data.buffer];
     if (image.raw) transfer.push(image.raw.dn.buffer);
     for (const h of Object.values(image.histograms)) {
@@ -28,12 +27,19 @@ ctx.onmessage = async (e) => {
   }
 };
 
-async function decode(buffer: ArrayBuffer, name: string, part: number, layerId?: string, rawOptions?: Partial<RawOptions>): Promise<DecodedImage> {
-  if (!isExr(buffer)) return decodeRawImage(buffer, name, (layerId as RawModeId | undefined) ?? 'wb', rawOptions);
+async function decode(req: WorkerRequest): Promise<DecodedImage> {
+  const { buffer, name, part, layer: layerId, maxTextureSize } = req;
+  if (!isExr(buffer)) return decodeRawImage(req);
   const layout = parseExrLayout(buffer);
   const parts = layout.parts;
   const header: ExrPart | undefined = parts[part];
   if (!header) throw new Error(`File has no part ${part}`);
+  // Reject an undisplayable data window before allocating the RGBA32F buffer.
+  const [x0, y0, x1, y1] = header.dataWindow;
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  if (w > maxTextureSize || h > maxTextureSize) {
+    throw new Error(`Image is ${w}×${h}, but this GPU's texture limit is ${maxTextureSize}px`);
+  }
   if (header.compression.startsWith('HTJ2K')) {
     throw new Error(`${header.compression} compression isn't supported by the decoder yet`);
   }
@@ -102,9 +108,10 @@ async function decode(buffer: ArrayBuffer, name: string, part: number, layerId?:
   };
 }
 
-async function decodeRawImage(buffer: ArrayBuffer, name: string, mode: RawModeId, rawOptions?: Partial<RawOptions>): Promise<DecodedImage> {
+async function decodeRawImage({ buffer, name, fileId, layer, rawOptions }: WorkerRequest): Promise<DecodedImage> {
+  const mode = (layer as RawModeId | undefined) ?? 'wb';
   const t0 = performance.now();
-  const r = await decodeRaw(buffer, name, mode, rawOptions);
+  const r = await decodeRaw(buffer, fileId, mode, rawOptions);
   const t1 = performance.now();
   const histograms = buildHistograms(r.data, r.width * r.height, r.lumaWeights, r.photositeHistograms);
   const t2 = performance.now();

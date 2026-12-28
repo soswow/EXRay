@@ -22,12 +22,10 @@ class Reader {
   u32() { const v = this.view.getUint32(this.offset, true); this.offset += 4; return v; }
   f32() { const v = this.view.getFloat32(this.offset, true); this.offset += 4; return v; }
   f64() { const v = this.view.getFloat64(this.offset, true); this.offset += 8; return v; }
-  cstr(): string {
+  cstr(end = this.bytes.length): string {
     const start = this.offset;
-    while (this.bytes[this.offset] !== 0) {
-      this.offset++;
-      if (this.offset >= this.bytes.length) throw new Error('Unexpected end of file in header');
-    }
+    while (this.offset < end && this.bytes[this.offset] !== 0) this.offset++;
+    if (this.offset >= end) throw new Error('Unterminated string in EXR header');
     const s = new TextDecoder().decode(this.bytes.subarray(start, this.offset));
     this.offset++;
     return s;
@@ -49,6 +47,7 @@ interface RawPart {
 
 function readAttributeValue(r: Reader, type: string, size: number): { value: unknown; display: string } {
   const end = r.offset + size;
+  if (size < 0 || end > r.bytes.length) throw new Error('Invalid EXR attribute size');
   let value: unknown;
   let display: string;
   switch (type) {
@@ -67,13 +66,15 @@ function readAttributeValue(r: Reader, type: string, size: number): { value: unk
     case 'chlist': {
       const chans: ExrChannel[] = [];
       while (r.offset < end - 1) {
-        const name = r.cstr();
+        const name = r.cstr(end);
+        if (!name || r.offset + 16 >= end) throw new Error('Invalid EXR channel entry');
         const pixelType = r.i32();
         r.offset += 4; // pLinear + 3 reserved bytes
         const xSampling = r.i32();
         const ySampling = r.i32();
         chans.push({ name, pixelType, xSampling, ySampling });
       }
+      if (r.offset !== end - 1 || r.u8() !== 0) throw new Error('Unterminated EXR channel list');
       value = chans;
       display = chans.map((c) => `${c.name} (${pixelTypeName(c.pixelType)})`).join(', ');
       break;
@@ -102,7 +103,11 @@ function readAttributeValue(r: Reader, type: string, size: number): { value: unk
     case 'string': value = r.str(size); display = String(value); break;
     case 'stringvector': {
       const list: string[] = [];
-      while (r.offset < end) list.push(r.str(r.i32()));
+      while (r.offset < end) {
+        const len = r.i32();
+        if (len < 0 || len > end - r.offset) throw new Error('Invalid EXR string length');
+        list.push(r.str(len));
+      }
       value = list;
       display = list.join(', ');
       break;
@@ -119,6 +124,7 @@ function readAttributeValue(r: Reader, type: string, size: number): { value: unk
     }
     case 'tiledesc': {
       const x = r.u32(), y = r.u32(), mode = r.u8();
+      if (!x || !y) throw new Error('Invalid EXR tile size');
       value = { x, y, mode };
       display = `${x}×${y}, ${LEVEL_MODE[mode & 0x0f] ?? mode}${mode >> 4 ? ', round up' : ''}`;
       break;
@@ -156,6 +162,7 @@ function readAttributeValue(r: Reader, type: string, size: number): { value: unk
       value = null;
       display = `<${type}, ${size} bytes>`;
   }
+  if (r.offset > end) throw new Error('Truncated EXR attribute');
   r.offset = end;
   return { value, display };
 }
@@ -239,7 +246,7 @@ function parseLayout(buffer: ArrayBuffer): ExrFileLayout {
       channels: (v.get('channels') as ExrChannel[]) ?? [],
       dataWindow: (v.get('dataWindow') as [number, number, number, number]) ?? [0, 0, 0, 0],
       displayWindow: (v.get('displayWindow') as [number, number, number, number]) ?? [0, 0, 0, 0],
-      tiled: type ? type.startsWith('tiled') : tiled && !deep,
+      tiled: type ? type === 'tiledimage' || type === 'deeptile' : tiled && !deep,
       tiles: v.get('tiles') as ExrPart['tiles'],
       deep: type ? type.startsWith('deep') : deep,
       chromaticities: v.get('chromaticities') as number[] | undefined,

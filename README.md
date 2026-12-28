@@ -44,6 +44,7 @@ Explore the full dynamic range of HDR OpenEXR images — entirely in the browser
 ```bash
 npm install
 npm run dev      # http://localhost:5173
+npm test         # regression tests for decoding, RAW processing and histograms
 npm run build    # static site in dist/ (host anywhere)
 ```
 

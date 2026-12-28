@@ -42,7 +42,10 @@ export function unPiz(src: Uint8Array, channels: PizChannel[]): Uint16Array {
     for (let j = 0; j < c.size; j++) unWavelet(out, at + j, c.nx, c.size, c.ny, c.nx * c.size, n - 1);
     at += c.nx * c.ny * c.size;
   }
-  for (let i = 0; i < total; i++) out[i] = lut[out[i]];
+  for (let i = 0; i < total; i++) {
+    if (out[i] >= n) throw new Error('Damaged PIZ data (unknown value)');
+    out[i] = lut[out[i]];
+  }
   return out;
 }
 

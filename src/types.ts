@@ -250,7 +250,18 @@ export interface RawImage {
   timings: { unpackMs: number; developMs: number };
 }
 
-export type WorkerRequest = { type: 'decode'; id: number; buffer: ArrayBuffer; name: string; part: number; layer?: string; rawOptions?: Partial<RawOptions> };
+export type WorkerRequest = {
+  type: 'decode';
+  id: number;
+  /** First request for this file. Only re-developing the same file reuses its ID. */
+  fileId: number;
+  maxTextureSize: number;
+  buffer: ArrayBuffer;
+  name: string;
+  part: number;
+  layer?: string;
+  rawOptions?: Partial<RawOptions>;
+};
 
 export type WorkerResponse =
   | { type: 'result'; id: number; image: DecodedImage }

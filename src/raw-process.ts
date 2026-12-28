@@ -71,7 +71,8 @@ export function orientPixels<T extends Uint16Array<ArrayBuffer>>(src: T, W: numb
 export function orientCell<T>(cell: T[], cw: number, ch: number, W: number, H: number, flip: number) {
   const o = orientation(flip, W, H);
   if (!o) return { cell, cw, ch };
-  const [nw, nh] = o.w === W ? [cw, ch] : [ch, cw];
+  // A quarter turn swaps the cell axes even when the cropped image is square.
+  const [nw, nh] = flip === 5 || flip === 6 ? [ch, cw] : [cw, ch];
   const out: T[] = [];
   for (let y = 0; y < nh; y++) {
     for (let x = 0; x < nw; x++) {
@@ -352,13 +353,16 @@ export function demosaic(
     }
   }
 
+  // Sparse patterns may have no match within 5×5 even in the interior. Use the
+  // wider edge search there too, instead of dividing by an empty neighbor count.
+  const dense = offsets.every(({ idx }) => idx.length > 0);
   // Only the R, G and B lanes are written, so input stored in the alpha lane stays intact.
   for (let y = 0; y < H; y++) {
     const outRow = (topDown ? y : H - 1 - y) * W * 4, cy = (y % ch) * cw;
     const yInner = y >= 2 && y < H - 2;
     for (let x = 0; x < W; x++) {
       const p = (y * W + x) * inStride + inOffset, o = outRow + x * 4, cell = (cy + (x % cw)) * 3;
-      if (yInner && x >= 2 && x < W - 2) {
+      if (dense && yInner && x >= 2 && x < W - 2) {
         for (let k = 0; k < 3; k++) {
           const idx = offsets[cell + k].idx, n = idx.length;
           if (n === 1) {

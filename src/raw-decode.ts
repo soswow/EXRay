@@ -34,15 +34,24 @@ let libModule: LibRawModule | null = null;
 /** Loads LibRaw on first use, so opening EXR files never downloads it. */
 function loadLibRaw(): Promise<LibRawModule> {
   return (libPromise ??= import('@colorhythm/libraw-wasm').then(async (m) => {
-    await m.LibRaw.initialize(fetch(wasmUrl));
+    // The binding doesn't propagate errors from its async instantiation callback.
+    // Check the download here so a failed request can be reported and retried.
+    const res = await fetch(wasmUrl);
+    if (!res.ok) throw new Error(`Couldn't load LibRaw (HTTP ${res.status})`);
+    const wasm = await res.arrayBuffer();
+    if (!WebAssembly.validate(wasm)) throw new Error('Invalid LibRaw WebAssembly module');
+    await m.LibRaw.initialize(wasm);
     libModule = m;
     return m;
+  }).catch((err) => {
+    libPromise = null;
+    throw err;
   }));
 }
 
 /** Everything read from the file, kept so switching modes, levels or crops doesn't unpack again. */
 interface Unpacked {
-  key: string;
+  fileId: number;
   kind: 'cfa' | 'linear';
   channels: 1 | 3;
   /** 'cfa': the full sensor readout. 'linear': the visible image, 3 values per pixel. */
@@ -99,13 +108,12 @@ export function isExr(buffer: ArrayBuffer): boolean {
   return new DataView(buffer).getUint32(0, true) === 20000630;
 }
 
-export async function decodeRaw(buffer: ArrayBuffer, name: string, mode: RawModeId, options: Partial<RawOptions> = {}): Promise<RawDecoded> {
-  const key = `${name}:${buffer.byteLength}`;
+export async function decodeRaw(buffer: ArrayBuffer, fileId: number, mode: RawModeId, options: Partial<RawOptions> = {}): Promise<RawDecoded> {
   let unpackMs = 0;
-  if (cache?.key !== key) {
+  if (cache?.fileId !== fileId) {
     cache = null; // free the previous file before unpacking the next
     const t0 = performance.now();
-    cache = await unpack(buffer, key);
+    cache = await unpack(buffer, fileId);
     unpackMs = performance.now() - t0;
   }
   const t1 = performance.now();
@@ -116,14 +124,14 @@ export async function decodeRaw(buffer: ArrayBuffer, name: string, mode: RawMode
 
 // ---------- unpacking ----------
 
-async function unpack(buffer: ArrayBuffer, key: string): Promise<Unpacked> {
+async function unpack(buffer: ArrayBuffer, fileId: number): Promise<Unpacked> {
   const { LibRaw } = await loadLibRaw();
   const lr = new LibRaw();
   await lr.waitUntilReady();
   try {
     lr.open(buffer);
     lr.unpack();
-    return read(lr, key);
+    return read(lr, fileId);
   } finally {
     lr.dispose();
   }
@@ -170,7 +178,7 @@ function readCanon(lr: LibRawClass, rawW: number, rawH: number) {
   return { levels, areas };
 }
 
-function read(lr: LibRawClass, key: string): Unpacked {
+function read(lr: LibRawClass, fileId: number): Unpacked {
   const ip = lr.getIParams();
   const other = lr.getImgOther();
   const rawW = lr.getRawWidth(), rawH = lr.getRawHeight();
@@ -240,7 +248,7 @@ function read(lr: LibRawClass, key: string): Unpacked {
     whiteByColor.normal = four(canon.levels.normal);
   }
 
-  const common = { key, wb, wbSource, rgbCam, make, model, attributes, notes, whites, whiteByColor };
+  const common = { fileId, wb, wbSource, rgbCam, make, model, attributes, notes, whites, whiteByColor };
 
   const raw = filters && !ip.is_foveon ? lr.getRawImage() : null;
   const oddLayout = width > rawW - left || height > rawH - top || left < 0 || top < 0;
@@ -250,7 +258,8 @@ function read(lr: LibRawClass, key: string): Unpacked {
     // The repeating cell must cover both the color pattern and any black-level pattern.
     // lr.color() and the black pattern are in visible-area coordinates.
     const [pw, ph] = filters === 9 ? [6, 6] : filters < 1000 ? [16, 16] : [2, 8];
-    const cw = lcm(pw, cblack[4] || 1), ch = lcm(ph, cblack[5] || 1);
+    // LibRaw stores the black pattern as rows, then columns.
+    const cw = lcm(pw, cblack[5] || 1), ch = lcm(ph, cblack[4] || 1);
     const blackAt = (x: number, y: number) => {
       const c = lr.color(y, x);
       const pat = cblack[4] && cblack[5] ? lr.getCblack(6 + (y % cblack[4]) * cblack[5] + (x % cblack[5])) : 0;

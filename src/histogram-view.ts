@@ -115,6 +115,8 @@ export class HistogramView {
   private split: SplitLog | null = null;
   /** Magnitude of the negative value nearest 0 in any channel; Infinity when there are none. */
   private nearNeg = Infinity;
+  /** The histogram still needs the lowest value when no positive display window exists. */
+  private floor = Infinity;
 
   /** Visible range of the main histogram, in axis units. */
   v0 = -10;
@@ -184,7 +186,8 @@ export class HistogramView {
       if (st.pos) [minPos, max] = [Math.min(minPos, st.minPos), Math.max(max, st.maxPos)];
       floor = Math.min(floor, st.neg ? st.minNeg : st.zero ? 0 : Infinity, h.exact?.values[0] ?? Infinity);
     }
-    this.bounds = Number.isFinite(minPos) ? { floor: Math.min(floor, minPos), minPos, max } : null;
+    this.floor = Math.min(floor, minPos);
+    this.bounds = Number.isFinite(minPos) ? { floor: this.floor, minPos, max } : null;
     this.computeExtent();
     [this.v0, this.v1] = this.focus;
     this.fitView();
@@ -249,9 +252,9 @@ export class HistogramView {
       this.extent = [Math.max(EV_ORIGIN, lo), Math.min(EV_END, hi)];
       // Zeros or negatives: the zero column and the mirrored negative side go left of the positive
       // side, which keeps its place.
-      const s = (this.split = b && b.floor <= 0 ? splitLayout(this.extent[0], this.nearNeg) : null);
+      const s = (this.split = this.floor <= 0 ? splitLayout(this.extent[0], this.nearNeg) : null);
       const pStart = this.extent[0];
-      if (s) this.extent[0] = (s.nStart === null ? s.z0 : this.toU(b!.floor)) - 1;
+      if (s) this.extent[0] = (s.nStart === null ? s.z0 : this.toU(this.floor)) - 1;
       // The default view focuses on where the data is (ignoring a few far outliers such as
       // denormals); the overview strip always shows the full extent.
       if (statsL.pos) {
@@ -270,7 +273,7 @@ export class HistogramView {
       this.split = null;
       // From the lowest value in any channel (RAW: below black; Rec.709: channels outside its
       // gamut) or 0, to the largest.
-      const lo = Math.min(0, b?.floor ?? 0);
+      const lo = Math.min(0, this.floor);
       let hi = b?.max ?? 0;
       for (const m of this.markers) hi = Math.max(hi, m.value);
       if (!(hi > lo)) hi = lo + 1;
@@ -281,7 +284,7 @@ export class HistogramView {
       // squeeze the view (the overview and Fit still show them).
       let f1 = statsL.pos ? percentile(cumL, 0.9995, statsL) * 1.25 : hi;
       for (const m of this.markers) f1 = Math.max(f1, m.value * 1.03);
-      const f0 = this.toU(Math.max(lo, -f1)) - pad;
+      const f0 = this.toU(statsL.pos ? Math.max(lo, -f1) : lo) - pad;
       this.focus = [Math.max(this.extent[0], f0), Math.min(this.extent[1], this.toU(f1))];
     }
   }
@@ -290,10 +293,10 @@ export class HistogramView {
 
   /** Where the negatives start: how far left the default view reaches on the split log axis. */
   private negFocus(s: SplitLog) {
-    const st = this.stats.L!, L = this.dist.L!, b = this.bounds!;
+    const st = this.stats.L!, L = this.dist.L!;
     if (s.nStart === null || !st.neg) return s.z0 - ZERO_W / 2;
     let m = s.nStart;
-    while (m < Math.log2(-b.floor) && L.below(-(2 ** m)) > 0.005 * st.neg) m++;
+    while (m < Math.log2(-this.floor) && L.below(-(2 ** m)) > 0.005 * st.neg) m++;
     return this.toU(-(2 ** m)) - 1;
   }
 
@@ -370,8 +373,11 @@ export class HistogramView {
 
   /** Zoom to the bulk of the data. Calling it again while already there shows everything. */
   fitView() {
-    const atFocus = Math.abs(this.v0 - this.focus[0]) < 1e-6 && Math.abs(this.v1 - this.focus[1]) < 1e-6;
+    const tolerance = (this.focus[1] - this.focus[0]) * 1e-6;
+    const atFocus = Math.abs(this.v0 - this.focus[0]) < tolerance && Math.abs(this.v1 - this.focus[1]) < tolerance;
     [this.v0, this.v1] = atFocus ? this.extent : this.focus;
+    this.tooltip.hidden = true;
+    this.emitHover();
     this.redraw();
   }
 
@@ -421,6 +427,7 @@ export class HistogramView {
   }
 
   private setWindow(lo: number, hi: number) {
+    if (!this.bounds && (Math.max(lo, hi) <= 0 || lo === hi)) return;
     this.cb.onWindow(Math.min(lo, hi), Math.max(lo, hi));
   }
 
