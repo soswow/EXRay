@@ -293,6 +293,8 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 
 /* Probe: labels, and the photosite under the cursor. */
 .probe .ev { color: var(--muted); }
+.probe .out { color: rgb(255 140 0); }
+.probe .chip { display: inline-block; width: 22px; height: 11px; vertical-align: -1px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 2px; }
 .probe .here { background: rgba(255, 255, 255, 0.16); border-radius: 2px; }
 
 /* Info panel: tables of candidates with their sources; the one in use is highlighted. */

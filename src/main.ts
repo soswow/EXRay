@@ -1,8 +1,8 @@
 import './style.css';
 import { COLORMAPS, colormapCss, colormapLut, type ColormapId } from './colormaps';
-import { CLIP_COLORS, clampWindow, LOG_OF, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
+import { CLIP_COLORS, clampWindow, LOG_OF, rgbToScreen, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
-import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, setRawReadout, valueToInput, SHOW_STOPS } from './format';
+import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, rawReadout, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { Picker } from './picker';
@@ -244,6 +244,9 @@ function requestRender() {
   });
 }
 
+/** The display settings as drawn: three-channel data has no luminance to take the log of. */
+const drawParams = (img: DecodedImage): DisplayParams => (dataRgb(img) ? { ...params, logOf: 'channel' } : params);
+
 function render() {
   const dpr = window.devicePixelRatio || 1;
   const w = Math.round(viewport.clientWidth * dpr), h = Math.round(viewport.clientHeight * dpr);
@@ -255,8 +258,7 @@ function render() {
   if (pointer) updateProbe(pointer);
   renderer.render(
     { scale: view.scale * dpr, offsetX: view.x * dpr, offsetY: view.y * dpr },
-    // Three-channel data has no luminance to take the log of.
-    dataRgb(image) ? { ...params, logOf: 'channel' } : params,
+    drawParams(image),
     hover,
     image.lumaWeights,
     mosaicShown(),
@@ -598,8 +600,19 @@ function updateProbe(e: { clientX: number; clientY: number }) {
   const computed = (v: number) => (Number.isFinite(v) ? fmtDigits(Number(v.toPrecision(5))) : fmtValue(v));
   const stored = (v: number, to: string) => (typeOf(to) === undefined ? computed(v) : fmtStored(v, typeOf(to)!));
   const width = Math.max(...(part?.channels ?? []).filter((c) => map[c.name]).map((c) => STORED_WIDTH[c.pixelType] ?? 15), 11);
-  const row = (k: string, v: number, label = k, text = stored(v, k === 'L' ? 'Y' : k)) => `<span class="k${k}">${label}</span> ${text.padStart(width)}`;
+  // What the RGB view makes of the pixel: linear Rec.709 (where the file's RGB is something else),
+  // then the code values on screen.
+  const m = image.displayMatrix;
+  const onScreen = params.channel === 'rgb' && params.mode !== 'false';
+  const disp = m ? [0, 1, 2].map((r) => m[r * 3] * R + m[r * 3 + 1] * G + m[r * 3 + 2] * B) : [R, G, B];
+  const row = (k: string, v: number, label = k, text = stored(v, k === 'L' ? 'Y' : k)) => {
+    const c = 'RGB'.indexOf(k);
+    const line = `<span class="k${k}">${label}</span> ${text.padStart(width)}`;
+    if (!onScreen || !m || c < 0) return line;
+    return `${line}   <span class="k${k}">${k}</span> <span class="${disp[c] < 0 ? 'out' : ''}">${computed(disp[c]).padStart(11)}</span>`;
+  };
   const lines = [coordLine(x, y)];
+  if (onScreen && m) lines.push(`<span class="ev">  ${'file'.padStart(width)}     ${'Rec.709'.padStart(11)}</span>`);
   const chroma = part?.chromaticities;
   if (image.luminanceOnly) lines.push(row('L', R, escapeHtml(grayName(image))));
   else if (dataRgb(image)) lines.push(row('R', R), row('G', G), row('B', B));
@@ -607,9 +620,41 @@ function updateProbe(e: { clientX: number; clientY: number }) {
   else if (chroma && isXyz(chroma)) lines.push(row('R', R, 'X'), row('G', G, 'Y'), row('B', B, 'Z'));
   else lines.push(row('R', R), row('G', G), row('B', B), row('L', L, 'Y', computed(L)));
   if (image.hasAlpha) lines.push(row('A', A));
+  if (onScreen) lines.push(...screenLines(image, disp, L, image.dataKind || image.luminanceOnly ? null : 'rec709'));
   probe.innerHTML = lines.join('\n');
   probe.hidden = false;
   hist.setProbe(image.luminanceOnly ? { L: R } : dataRgb(image) ? { R, G, B } : { R, G, B, L });
+}
+
+/**
+ * The probe's last lines in the RGB view: whether the color fits Rec.709, and the color drawn, as
+ * it is without marks. `disp` is what the screen gets, taken as linear Rec.709, and `Y` the pixel's
+ * luminance. `gamut` is 'rec709' to test it, a reason why there is none to test, or null to say nothing.
+ */
+function screenLines(img: DecodedImage, disp: number[], Y: number, gamut: string | null): string[] {
+  const lines: string[] = [];
+  if (gamut !== null) {
+    const below = ['R', 'G', 'B'].filter((_, c) => disp[c] < 0).join(', ');
+    const finite = disp.every(Number.isFinite);
+    // Near black, sensor noise alone takes a channel below 0.
+    const outside = `outside Rec.709${img.raw ? ' (or noise)' : ''}: `;
+    const [text, out] =
+      gamut !== 'rec709' ? [`none: ${gamut}`, false]
+      : !finite ? ['–', false]
+      : Y < 0 ? ['Y below 0', false]
+      : below ? [`${outside}${below} < 0`, true]
+      : ['inside Rec.709', false];
+    lines.push(`<span class="ev">gamut </span> <span class="${out ? 'out' : ''}">${escapeHtml(text.padEnd(outside.length + 8))}</span>`);
+  }
+  const code = rgbToScreen(disp, Y, drawParams(img));
+  const how = params.mode === 'log' ? 'log₂ window' : params.blackPoint ? 'window, ' : `÷ ${fmtValue(params.hi)}${rawReadout() ? ` (${img.raw!.ref.name} ${fmtLinear(params.hi)} DN)` : ''}, `;
+  const encoding = params.mode === 'log' ? '' : TRANSFERS.find((t) => t.id === params.transfer)!.label.replace('None', 'no encoding');
+  lines.push(
+    code
+      ? `<span class="ev">screen</span> <i class="chip" style="background: rgb(${code.join(' ')})"></i> ${code.map((c) => String(c).padStart(3)).join(' ')}  <span class="ev">8-bit, ${how}${encoding}</span>`
+      : '<span class="ev">screen</span> NaN / Inf mark',
+  );
+  return lines;
 }
 
 /**
@@ -629,6 +674,9 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
   const { width: w, height: h } = image!;
   const lines = [coordLine(x, y)];
   const val = (v: number) => (Number.isFinite(v) ? v.toFixed(5) : fmtValue(v)).padStart(9);
+  const onScreen = params.channel === 'rgb' && params.mode !== 'false';
+  // Only Rec.709 mode has a gamut. Camera RGB goes to the screen as it is, with no conversion.
+  const gamut = raw.mode === '709' ? 'rec709' : 'camera RGB, drawn unconverted';
 
   if (raw.kind === 'linear') {
     // Three raw integers per pixel, nothing interpolated.
@@ -636,6 +684,7 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
     lines.push(`<span class="ev">${head}     value${raw.mode === '709' ? ' (Rec.709)' : ''}</span>`);
     [R, G, B].forEach((v, c) => lines.push(`<span class="k${names[c]}">${names[c]}</span> ${String(raw.dn[(y * w + x) * 3 + c]).padStart(7)} ${val(v)}`));
     lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">est. luminance</span>`);
+    if (onScreen) lines.push(...screenLines(image!, [R, G, B], L, gamut));
     probe.innerHTML = lines.join('\n');
     probe.hidden = false;
     hist.setProbe({ R, G, B, L });
@@ -668,6 +717,8 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
   lines.push(`<span class="k${names[chOf(site)]}">${names[site].padEnd(2)}</span> ${String(dn).padStart(6)} → ${v.toFixed(5)}`);
 
   if (mosaicShown()) {
+    // Drawn in its own color only: one channel, whatever the others would be here.
+    if (onScreen) lines.push(...screenLines(image!, [0, 1, 2].map((c) => (c === chOf(site) ? v : 0)), v, 'one photosite, one channel'));
     probe.innerHTML = lines.join('\n');
     probe.hidden = false;
     // In Rec.709 mode the histogram's R/G/B are Rec.709 channels: a camera photosite has no place there.
@@ -682,6 +733,7 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
     lines.push(`<span class="k${names[c]}">${names[c]} </span>${val(value)} <span class="ev">${tag}</span>`);
   });
   lines.push(`<span class="kL">Y </span>${val(L)} <span class="ev">est. luminance</span>`);
+  if (onScreen) lines.push(...screenLines(image!, [R, G, B], L, gamut));
   probe.innerHTML = lines.join('\n');
   probe.hidden = false;
   hist.setProbe({ R, G, B, L });
@@ -919,8 +971,8 @@ function renderInfo() {
     if (!img.dataKind) {
       rows.push(
         `<p class="note">${m ? 'Only the RGB view is converted, and its over / under marks test the converted values. ' : ''}` +
-          "Values, histograms, single channels and the probe stay in the file's own RGB. " +
-          'The screen is treated as sRGB; colors outside Rec.709 are clipped per channel.</p>',
+          `Values, histograms and single channels stay in the file's own RGB; the probe shows ${m ? 'both that and Rec.709' : 'that and the color on screen'}. ` +
+          'The screen is treated as sRGB. A color outside Rec.709 has a channel below 0 there: it is marked out of gamut, and drawn with that channel at 0, so less saturated than it was.</p>',
       );
     }
     if (img.hasAlpha && !img.dataKind) {

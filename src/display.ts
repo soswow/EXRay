@@ -176,3 +176,24 @@ export function valueToDisplay(v: number, p: DisplayParams): { mark: 'negative' 
   const e = p.mode === 'false' && p.bands ? gridFloor(Math.log2(v)) + 0.5 : Math.log2(v);
   return { mark, level: clamp01((e - a) / (b - a)) };
 }
+
+const srgbDecode = (x: number) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
+
+/**
+ * The sRGB code values (0..255) the RGB view draws for a pixel, without any marks. Null for false
+ * color, and for NaN / Inf, which are always drawn as a mark. `rgb` is the pixel in linear Rec.709
+ * (the shader's `disp`), `y` its luminance from the stored values. The shader in renderer.ts does
+ * the same per pixel; out-of-range channels clip on their own, so a negative one becomes 0.
+ */
+export function rgbToScreen(rgb: number[], y: number, p: DisplayParams): number[] | null {
+  if (p.mode === 'false' || !rgb.every(Number.isFinite)) return null;
+  let code: number[];
+  if (p.mode === 'log' && p.logOf === 'luminance') {
+    const yd = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    const gain = y > 0 && yd > 0 ? srgbDecode(valueToDisplay(y, p).level) / yd : 0;
+    code = rgb.map((v) => srgbEncode(Math.min(1, Math.max(0, v * gain))));
+  } else {
+    code = rgb.map((v) => valueToDisplay(v, p).level);
+  }
+  return code.map((c) => Math.round(c * 255));
+}
