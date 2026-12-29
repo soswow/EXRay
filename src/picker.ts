@@ -22,28 +22,27 @@ const visual = (it: PickItem, fallback?: string) =>
   : it.icon ?? fallback ? iconSvg((it.icon ?? fallback)!)
   : '';
 
-const MENU_W = 340;
 const GAP = 4;
 
+const CARET = '<svg class="caret" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.5l3 3 3-3"/></svg>';
+
+const itemHtml = (it: PickItem, attrs = '') =>
+  `<button type="button" role="menuitemradio" tabindex="-1" data-id="${escapeHtml(it.id)}"${attrs} title="${escapeHtml(it.title ?? '')}">` +
+  `${visual(it)}<span><b>${escapeHtml(it.label)}</b>${it.note ? `<small>${escapeHtml(it.note)}</small>` : ''}</span></button>`;
+
 /**
- * A toolbar dropdown: a button with the current item's icon and short name, and a menu that spells
- * every item out. Works like a native select: arrows, Home / End and typing move, Enter picks,
- * Escape closes.
+ * A toolbar button that opens a menu of `[data-id]` options. Works like a native select: arrows,
+ * Home / End and typing move, Enter picks, Escape closes.
  */
-export class Picker {
-  private items: PickItem[] = [];
-  private current = '';
-  private readonly button = document.createElement('button');
-  private readonly menu = document.createElement('div');
+abstract class ToolbarMenu {
+  protected readonly button = document.createElement('button');
+  protected readonly menu = document.createElement('div');
+  protected menuWidth = 340;
   private typed = '';
   private typedAt = 0;
 
-  /**
-   * @param root an element with `data-name` (what is picked), and optionally `data-icon`, the
-   *   button's icon for items without one of their own, and `data-show-name`, to put the name on
-   *   the button before the value
-   */
-  constructor(private readonly root: HTMLElement, private readonly onPick: (id: string) => void) {
+  /** @param root an element with `data-name`, what is picked */
+  constructor(protected readonly root: HTMLElement) {
     const { button, menu } = this;
     button.type = 'button';
     button.className = 'picker-button';
@@ -64,12 +63,8 @@ export class Picker {
       if (open) (menu.querySelector<HTMLElement>('[aria-checked="true"]') ?? this.options()[0])?.focus();
     });
     menu.addEventListener('click', (e) => {
-      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id;
-      if (id === undefined) return;
-      menu.hidePopover();
-      if (id === this.current) return;
-      this.value = id;
-      this.onPick(id);
+      const el = (e.target as HTMLElement).closest<HTMLElement>('[data-id]');
+      if (el) this.pick(el);
     });
     menu.addEventListener('keydown', (e) => this.onKey(e));
     button.addEventListener('keydown', (e) => {
@@ -81,53 +76,23 @@ export class Picker {
     window.addEventListener('resize', () => menu.hidePopover());
   }
 
+  /** An option was clicked, or Enter was pressed on it. */
+  protected abstract pick(el: HTMLElement): void;
+
   set hidden(v: boolean) {
     this.root.hidden = v;
     if (v) this.menu.hidePopover();
   }
 
-  get value() {
-    return this.current;
-  }
-  set value(id: string) {
-    if (id === this.current) return;
-    this.current = id;
-    this.sync();
-  }
-
-  setItems(items: PickItem[], value: string) {
-    this.items = items;
-    this.current = value;
-    this.menu.innerHTML = items
-      .map(
-        (it) =>
-          `<button type="button" role="menuitemradio" tabindex="-1" data-id="${escapeHtml(it.id)}" title="${escapeHtml(it.title ?? '')}">` +
-          `${visual(it)}<span><b>${escapeHtml(it.label)}</b>${it.note ? `<small>${escapeHtml(it.note)}</small>` : ''}</span></button>`,
-      )
-      .join('');
-    this.sync();
-  }
-
-  private options() {
+  protected options() {
     return [...this.menu.querySelectorAll<HTMLElement>('[data-id]')];
   }
 
-  private sync() {
-    for (const el of this.options()) el.setAttribute('aria-checked', String(el.dataset.id === this.current));
-    const it = this.items.find((i) => i.id === this.current);
-    if (!it) return;
-    const { name, icon, showName } = this.root.dataset;
-    this.menu.setAttribute('aria-label', name ?? '');
-    this.button.innerHTML = `${visual(it, icon)}${showName === undefined ? '' : `<span class="picker-name">${escapeHtml(name ?? '')}:</span>`}<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span><svg class="caret" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.5l3 3 3-3"/></svg>`;
-    this.button.title = `${name}: ${it.label}${it.title ? `\n\n${it.title}` : ''}`;
-    this.button.setAttribute('aria-label', `${name}: ${it.label}`);
-  }
-
-  private place() {
+  protected place() {
     const r = this.button.getBoundingClientRect();
     const s = this.menu.style;
-    s.width = `${Math.min(MENU_W, window.innerWidth - 16)}px`;
-    s.left = `${Math.max(8, Math.min(r.left, window.innerWidth - MENU_W - 8))}px`;
+    s.width = `${Math.min(this.menuWidth, window.innerWidth - 16)}px`;
+    s.left = `${Math.max(8, Math.min(r.left, window.innerWidth - this.menuWidth - 8))}px`;
     s.top = `${r.bottom + GAP}px`;
     s.maxHeight = `${window.innerHeight - r.bottom - GAP - 8}px`;
   }
@@ -150,8 +115,109 @@ export class Picker {
     else if (e.key.length === 1 && e.key !== ' ') {
       this.typed = e.timeStamp - this.typedAt > 800 ? e.key : this.typed + e.key;
       this.typedAt = e.timeStamp;
-      const i = this.items.findIndex((it) => it.label.toLowerCase().startsWith(this.typed.toLowerCase()));
+      const i = els.findIndex((el) => el.querySelector('b')?.textContent?.toLowerCase().startsWith(this.typed.toLowerCase()));
       if (i >= 0) go(i);
     }
+  }
+}
+
+/** A dropdown for one choice: the button shows the current item's icon and short name. */
+export class Picker extends ToolbarMenu {
+  private items: PickItem[] = [];
+  private current = '';
+
+  /**
+   * @param root may also have `data-icon`, the button's icon for items without one of their own, and
+   *   `data-show-name`, to put the name on the button before the value
+   */
+  constructor(root: HTMLElement, private readonly onPick: (id: string) => void) {
+    super(root);
+  }
+
+  get value() {
+    return this.current;
+  }
+  set value(id: string) {
+    if (id === this.current) return;
+    this.current = id;
+    this.sync();
+  }
+
+  setItems(items: PickItem[], value: string) {
+    this.items = items;
+    this.current = value;
+    this.menu.innerHTML = items.map((it) => itemHtml(it)).join('');
+    this.sync();
+  }
+
+  protected pick(el: HTMLElement) {
+    const id = el.dataset.id!;
+    this.menu.hidePopover();
+    if (id === this.current) return;
+    this.value = id;
+    this.onPick(id);
+  }
+
+  private sync() {
+    for (const el of this.options()) el.setAttribute('aria-checked', String(el.dataset.id === this.current));
+    const it = this.items.find((i) => i.id === this.current);
+    if (!it) return;
+    const { name, icon, showName } = this.root.dataset;
+    this.menu.setAttribute('aria-label', name ?? '');
+    this.button.innerHTML = `${visual(it, icon)}${showName === undefined ? '' : `<span class="picker-name">${escapeHtml(name ?? '')}:</span>`}<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span>${CARET}`;
+    this.button.title = `${name}: ${it.label}${it.title ? `\n\n${it.title}` : ''}`;
+    this.button.setAttribute('aria-label', `${name}: ${it.label}`);
+  }
+}
+
+export interface PickGroup<K extends string = string> {
+  key: K;
+  label: string;
+  items: PickItem[];
+  value: string;
+}
+
+/**
+ * One button for several choices, each a group in its menu. The menu stays open after a pick, so
+ * options can be compared and more than one changed. Each option is one line, its note at the right,
+ * to leave the image and histogram in view.
+ */
+export class GroupPicker<K extends string> extends ToolbarMenu {
+  constructor(root: HTMLElement, private readonly onPick: (key: K, id: string) => void) {
+    super(root);
+    this.menuWidth = 510;
+    this.menu.classList.add('compact');
+    this.menu.setAttribute('aria-label', root.dataset.name ?? '');
+  }
+
+  setGroups(groups: PickGroup<K>[]) {
+    // Replacing the options drops the focus, and with it the arrow keys, so put it back.
+    const at = this.options().indexOf(document.activeElement as HTMLElement);
+    const { group, id } = at < 0 ? {} as DOMStringMap : this.options()[at].dataset;
+    const top = this.menu.scrollTop;
+    this.menu.innerHTML = groups
+      .map((g) =>
+        `<div role="group" aria-label="${escapeHtml(g.label)}"><div class="picker-group" aria-hidden="true">${escapeHtml(g.label)}</div>` +
+        `${g.items.map((it) => itemHtml(it, ` data-group="${escapeHtml(g.key)}" aria-checked="${it.id === g.value}"`)).join('')}</div>`)
+      .join('');
+    this.menu.scrollTop = top;
+    if (at >= 0) this.options().find((el) => el.dataset.group === group && el.dataset.id === id)?.focus({ preventScroll: true });
+  }
+
+  /** @param html the button's text, already escaped */
+  setButton(html: string, title: string, ariaLabel: string) {
+    const { icon } = this.root.dataset;
+    this.button.innerHTML = `${icon ? iconSvg(icon) : ''}<span class="picker-value">${html}</span>${CARET}`;
+    this.button.title = title;
+    this.button.setAttribute('aria-label', ariaLabel);
+    // The new text can wrap the toolbar and move the button away from its open menu.
+    if (this.menu.matches(':popover-open')) this.place();
+  }
+
+  protected pick(el: HTMLElement) {
+    if (el.getAttribute('aria-checked') === 'true') return;
+    const { group, id } = el.dataset;
+    for (const o of this.options()) if (o.dataset.group === group) o.setAttribute('aria-checked', String(o === el));
+    this.onPick(group as K, id!);
   }
 }
