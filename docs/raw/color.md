@@ -1,9 +1,9 @@
 # Turning sensor values into RGB
 
-A camera has red, green and blue filters, but its "red" isn't the red of your screen. The first menu in the toolbar offers three ways to deal with this. They differ in what the numbers mean, so choose the one that fits your question.
+A camera has red, green and blue filters, but its "red" isn't the red of your screen. The **Values** menu, the first one in the toolbar, offers three ways to deal with this. They differ in what the numbers mean, so choose the one that fits your question. How the picture is drawn on your screen is up to [two other menus](../app/display.md#values-gamut-and-curve).
 
 ```{image} ../img/raw-mode-menu.webp
-:alt: The menu with Camera RGB, Camera RGB × as-shot WB, and Linear Rec.709 primaries
+:alt: The Values menu with Camera RGB, Camera RGB × as-shot WB, and Linear Rec.709 primaries
 :class: panel
 ```
 

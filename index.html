@@ -21,14 +21,14 @@
 
       <div class="seg icons" id="mode" role="group" aria-label="Display mode">
         <button data-v="log" aria-label="Log₂" title="Log₂: log2 of the value, spread linearly across the window: every stop gets the same width. Not a camera log curve or a view transform. (1)"><svg class="icon" aria-hidden="true"><use href="#i-log"/></svg></button>
-        <button data-v="linear" aria-label="Linear" title="Linear: Exposure: the window high becomes white, then the selected display encoding. No tone curve or view transform: each channel clips on its own above the window (2)"><svg class="icon" aria-hidden="true"><use href="#i-linear"/></svg></button>
+        <button data-v="linear" aria-label="Linear" title="Linear: Exposure: the window high becomes white, then the encoding picked in the Curve menu. No tone curve or view transform: each channel clips on its own above the window (2)"><svg class="icon" aria-hidden="true"><use href="#i-linear"/></svg></button>
         <button data-v="false" aria-label="False color" title="False color: log2 of the value through a colormap (3)"><svg class="icon" aria-hidden="true"><use href="#i-false"/></svg></button>
       </div>
       <div class="picker" id="log-of" data-name="Log₂ of"></div>
-      <div class="picker" id="transfer" data-name="Display encoding" data-icon="transfer"></div>
-      <button id="blackPoint" class="tool" aria-label="Black point" title="Black point: make the window low black by subtracting it from every channel. Stretches contrast, and makes dark colors more saturated. Off: exposure only, the window low just marks values as under"><svg class="icon" aria-hidden="true"><use href="#i-black"/></svg></button>
       <div class="picker" id="colormap" data-name="Colormap"></div>
-      <div class="picker" id="screen" data-name="Screen gamut"></div>
+      <div class="picker" id="screen" data-name="Gamut" data-show-name></div>
+      <div class="picker" id="transfer" data-name="Curve" data-show-name data-icon="transfer"></div>
+      <button id="blackPoint" class="tool" aria-label="Black point" title="Black point: make the window low black by subtracting it from every channel. Stretches contrast, and makes dark colors more saturated. Off: exposure only, the window low just marks values as under"><svg class="icon" aria-hidden="true"><use href="#i-black"/></svg></button>
       <button id="bands" class="tool" aria-label="Stop bands" title="Stop bands: one color band per stop (B)"><svg class="icon" aria-hidden="true"><use href="#i-bands"/></svg></button>
 
       <div class="seg icons" id="channel" role="group" aria-label="Channel">

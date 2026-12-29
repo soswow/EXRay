@@ -38,7 +38,7 @@
 : The file may have been written with other primaries than its header says. See [Files with other primaries](../guides/gamut.md#files-with-other-primaries).
 
 **A RAW photo is dull**
-: Camera colors aren't converted by default. Choose [Linear Rec.709 primaries](../raw/color.md) in the first menu.
+: Camera colors aren't converted by default. Choose [Linear Rec.709 primaries](../raw/color.md) in the **Values** menu.
 
 **A RAW photo is dark green when zoomed in**
 : This is the [mosaic](../raw/mosaic.md). Press `M` until the label in the corner of the image says `demosaiced`.

@@ -40,7 +40,8 @@ export class Picker {
 
   /**
    * @param root an element with `data-name` (what is picked), and optionally `data-icon`, the
-   *   button's icon for items without one of their own
+   *   button's icon for items without one of their own, and `data-show-name`, to put the name on
+   *   the button before the value
    */
   constructor(private readonly root: HTMLElement, private readonly onPick: (id: string) => void) {
     const { button, menu } = this;
@@ -49,7 +50,6 @@ export class Picker {
     button.setAttribute('aria-haspopup', 'menu');
     menu.className = 'picker-menu';
     menu.setAttribute('role', 'menu');
-    menu.setAttribute('aria-label', root.dataset.name ?? '');
     // An auto popover closes on Escape, on a click elsewhere, and when another one opens.
     menu.popover = 'auto';
     button.popoverTargetElement = menu;
@@ -116,8 +116,9 @@ export class Picker {
     for (const el of this.options()) el.setAttribute('aria-checked', String(el.dataset.id === this.current));
     const it = this.items.find((i) => i.id === this.current);
     if (!it) return;
-    const { name, icon } = this.root.dataset;
-    this.button.innerHTML = `${visual(it, icon)}<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span><svg class="caret" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.5l3 3 3-3"/></svg>`;
+    const { name, icon, showName } = this.root.dataset;
+    this.menu.setAttribute('aria-label', name ?? '');
+    this.button.innerHTML = `${visual(it, icon)}${showName === undefined ? '' : `<span class="picker-name">${escapeHtml(name ?? '')}:</span>`}<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span><svg class="caret" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.5l3 3 3-3"/></svg>`;
     this.button.title = `${name}: ${it.label}${it.title ? `\n\n${it.title}` : ''}`;
     this.button.setAttribute('aria-label', `${name}: ${it.label}`);
   }

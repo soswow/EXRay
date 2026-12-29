@@ -10,11 +10,11 @@ EXRay with a RAW file open. Some controls appear only for files that need them.
 **Toolbar**
 
 1. **Open file** (`O`). See [Opening files](opening.md).
-2. For RAW files, the menu that sets how sensor values become [RGB](../raw/color.md). For EXR files, the [Layer](viewing.md#parts-and-layers) menu is here, and the Part menu to its left.
+2. For RAW files, the **Values** menu, which sets how sensor values become [RGB](../raw/color.md). For EXR files, the [Layer](viewing.md#parts-and-layers) menu is here, and the Part menu to its left.
 3. RAW only: show the [mosaic](../raw/mosaic.md) or the demosaiced image.
 4. RAW only: the [black level, white level and sensor area](../raw/levels.md) in use. It says **Default**, or names what you changed. Press it to go to these settings in the info panel.
 5. The three [display modes](display.md): **Log₂**, **Linear** and **False color**.
-6. The options of the display mode. They change with the mode.
+6. The options of the display mode, which change with it, and the [Gamut](display.md#screen-gamut) menu.
 7. The [channel](viewing.md#channels) shown: all colors, luminance or one channel.
 8. **Clipping** and **Isolate**, which [mark or dim](marks.md) pixels outside the window.
 9. **Color picker** and **Info** open the sidebar with the [color picker](picker.md) or the [file information](info.md). The last button shows or hides it.

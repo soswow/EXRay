@@ -441,7 +441,8 @@ function setImage(img: DecodedImage, keepView: boolean) {
   const layers = img.raw
     ? RAW_MODES.map((m) => ({ ...m, icon: m.id }))
     : (img.parts[img.part]?.layers ?? []).map((l) => ({ id: l.id, label: l.label }));
-  $('layer').dataset.name = img.raw ? 'Input RGB' : 'Layer';
+  $('layer').dataset.name = img.raw ? 'Values' : 'Layer';
+  $('layer').toggleAttribute('data-show-name', !!img.raw);
   layerPick.hidden = layers.length < 2;
   layerPick.setItems(layers, img.layer);
   // Offer only the channels the image has. RAW never has alpha (its alpha lane holds photosites).
@@ -1115,7 +1116,7 @@ function colorLines(img: DecodedImage, rgb: number[], Y: number): string[] {
 /** What a diagram shows for a pixel or an area (`r`, in image coordinates), or for nothing. */
 function gamutContent(img: DecodedImage, r: Rect | null, dragging = false): GamutContent {
   const none =
-    img.raw && img.raw.mode !== '709' ? `Camera RGB has no place on this diagram until it is converted: pick Linear Rec.709 in the toolbar, where it now says ${RAW_MODES.find((m) => m.id === img.raw!.mode)!.short}.`
+    img.raw && img.raw.mode !== '709' ? `Camera RGB has no place on this diagram until it is converted: pick Linear Rec.709 in the Values menu, which now says ${RAW_MODES.find((m) => m.id === img.raw!.mode)!.short}.`
     : img.dataKind ? `This layer holds ${escapeHtml(img.dataKind)}, not color.`
     : img.luminanceOnly ? 'One channel: no color to place.'
     : '';
@@ -1405,7 +1406,7 @@ const screenTarget = (img: DecodedImage) => (spaceOf(img) === 'p3' ? 'linear P3-
 /** Why the canvas has the space it has. */
 const screenWhy = () =>
   !renderer.canP3 ? "this browser can't draw P3"
-  : screenChoice !== 'auto' ? 'picked in the toolbar'
+  : screenChoice !== 'auto' ? 'picked in the Gamut menu'
   : p3Screen.matches ? 'this screen reports P3' : 'this screen does not report P3';
 
 function renderInfo() {
@@ -1826,12 +1827,12 @@ function syncScreen() {
   $('screen').classList.toggle('idle', idle);
   const title =
     'The color space the RGB view is drawn in, and the gamut that the out-of-gamut marks, probe and picker test. Values and histograms never change with it.' +
-    (idle ? `\n\nNo effect now: ${image!.raw ? 'camera RGB has no primaries to convert from, so it is drawn as sRGB. Pick Linear Rec.709 primaries' : 'this layer has no color to convert'}.` : '');
+    (idle ? `\n\nNo effect now: ${image!.raw ? 'camera RGB has no primaries to convert from, so it is drawn as sRGB. Pick Linear Rec.709 primaries in the Values menu' : 'this layer has no color to convert'}.` : '');
   screenPick.setItems(
     [
-      { id: 'auto', icon: 'screen', label: 'Auto', short: `Auto: ${p3 ? 'P3' : 'sRGB'}`, note: `Follows the screen the window is on, now ${p3 ? 'P3' : 'sRGB'}`, title },
-      { id: 'srgb', icon: 'screen', label: 'sRGB', short: 'sRGB gamut', note: 'Rec.709 primaries, the same on every screen', title },
-      { id: 'p3', icon: 'screen', label: 'Display P3', short: 'P3 gamut', note: p3 ? 'P3 primaries, with the sRGB curve' : "P3 primaries. This screen doesn't report P3, so the browser reduces the colors to what it has", title },
+      { id: 'auto', icon: 'screen', label: 'Auto', short: `${p3 ? 'P3' : 'sRGB'} (auto)`, note: `Follows the screen the window is on, now ${p3 ? 'P3' : 'sRGB'}`, title },
+      { id: 'srgb', icon: 'screen', label: 'sRGB', note: 'Rec.709 primaries, the same on every screen', title },
+      { id: 'p3', icon: 'screen', label: 'Display P3', short: 'P3', note: p3 ? 'P3 primaries, with the sRGB curve' : "P3 primaries. This screen doesn't report P3, so the browser reduces the colors to what it has", title },
     ],
     screenChoice,
   );
