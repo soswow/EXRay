@@ -118,5 +118,6 @@ help/troubleshooting
 help/glossary
 background/formulas
 background/formats
+background/internals
 help/credits
 ```

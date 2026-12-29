@@ -70,7 +70,7 @@ In the camera modes, the histogram axis and the window are labeled in green DN, 
 
 After white balance, a red photosite at the same place on the axis has a different raw number, because its value was multiplied. The tooltip of the histogram names the actual DN of each curve.
 
-In the Rec.709 mode, every value is a mixture of three colors, so there is no DN to show. The axis then has only the multiples of green white.
+In the Rec.709 mode, every value is a mixture of three colors, so there is no DN to show. The axis then has only the multiples of green white. The same goes for files whose integers were calculated by LibRaw, such as Canon sRAW.
 
 ## What EXRay leaves out
 

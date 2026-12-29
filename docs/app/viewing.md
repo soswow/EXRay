@@ -25,7 +25,7 @@ The buttons **RGB**, **Y**, **R**, **G**, **B** and **A** select what is shown. 
 RGB, R, G and B. The blue channel of the carrots is dark because they reflect little blue light.
 ```
 
-Buttons appear only for channels that exist. A layer with a single channel has one button with the name of that channel, such as **Z**, and layers of [data](../guides/layers.md#data-is-treated-differently-from-light) have no **Y**.
+Buttons appear only for channels that exist. A layer with a single channel has one button with the name of that channel, such as **Z**. A single channel named `Y` is taken as luminance. Layers of [data](../guides/layers.md#data-is-treated-differently-from-light) have no **Y**.
 
 In the RGB view, colors are converted from the file's primaries to those of the screen. Single channels are shown as they are in the file.
 

@@ -91,4 +91,4 @@ EXRay calculates with 32-bit floats. These hold every half and float value exact
 
 Pixels are read one by one and never averaged for the image, except at the borders between photosites in the mosaic at small sizes.
 
-The histogram for EXR files has 1,024 bins per stop, one for each half-float value. Percentiles are therefore given as one of these values. The curves R, G and B for RAW files count integers and have no bins.
+The histogram for EXR files has 1,024 bins per stop, one for each half-float value. They are equally wide in value, so a bin is 1/710 of a stop wide at the bottom of the stop and 1/1419 at the top. Percentiles are given as one of these values, and never as a position between two. The curves R, G and B for RAW files count integers and have no bins.

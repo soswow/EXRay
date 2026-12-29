@@ -60,8 +60,10 @@ EXRay recognizes these kinds by name, also with the prefixes and suffixes that s
 
 ## Tips for data layers
 
+- **Look at one channel at a time in false color.** The RGB view of a layer with three channels shows their weighted sum there, as if they were colors.
+- **Signed data needs the Linear mode.** Log₂ and false color can show only the positive values, and mark the negative ones. The histogram has both.
 - **For depth**, use false color. Press **Full** if parts of the scene are marked as outside the window.
-- **For normals and motion**, use the **Linear** mode and look at one channel at a time. Negative values are normal here, since they are directions. In **Linear** with the [black point](../app/display.md#black-point) on, you can type a window from −1 to 1 and see both signs.
+- **For normals and motion**, negative values are normal, since they are directions. In **Linear** with the [black point](../app/display.md#black-point) on, you can type a window from −1 to 1 and see both signs.
 - **For IDs**, read the probe. It shows whole numbers in full. Values above 16,777,216 can't be held exactly by the 32-bit float that EXRay works with, and the info panel warns you when a layer has any.
 
 ## A layer that says where pixels came from

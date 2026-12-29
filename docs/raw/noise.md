@@ -1,6 +1,6 @@
 # Noise and dynamic range
 
-Even without light, a sensor doesn't read the same number everywhere. This noise decides how dark a detail can be before it is lost. EXRay measures it in the [masked border](areas.md) of the photo.
+Even without light, a sensor doesn't read the same number everywhere. This noise decides how dark a detail can be before it is lost. EXRay measures it in the [masked border](areas.md) of the photo. It uses the regions that the camera names as optical black, or else the margins that LibRaw cuts off.
 
 The results are in the **Processing** section of the info panel.
 

@@ -17,7 +17,7 @@ The black level is what a photosite reads without light.
 : The level that the camera wrote to the file, `ChannelBlackLevel` in Canon's private metadata. It is listed for Canon files only.
 
 **LibRaw**
-: The level that [LibRaw](https://www.libraw.org/docs/API-datastruct-eng.html) uses. It comes from the file, from a table of cameras or from the masked border, depending on the camera. For Canon, LibRaw averages the border and drops the fraction, so its level can be up to 1 DN too low.
+: The level that [LibRaw](https://www.libraw.org/docs/API-datastruct-eng.html) uses. It comes from the file, from a table of cameras or from the masked border, depending on the camera. For Canon, LibRaw averages the border and drops the fraction, so its level can be up to 1 DN too low. In an EOS R6 file, the means of the left border are between 2047.97 and 2048.01 DN. LibRaw makes 2047 of this for R and G2 and 2048 for G and B, while Canon's metadata has 2048 for all four.
 
 **Masked mean**
 : Measured by EXRay in the [masked border](areas.md) of the sensor, whose photosites are covered. It is the mean after leaving out photosites that are more than five standard deviations off.

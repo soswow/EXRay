@@ -48,7 +48,7 @@ When you hold the cursor over the image instead, lines in the histogram mark the
 ## The value axis
 
 **Log₂**
-: Every stop has the same width. This is the best choice for HDR images. There is no place for zero on a logarithmic scale, so zeros get a column of their own, and negative values are mirrored to its left according to their size.
+: Every stop has the same width. This is the best choice for HDR images. There is no place for zero on a logarithmic scale, so zeros get a column of their own, and negative values are mirrored to its left according to their size. The labels follow 1, 2 and 5 of each power of ten, with finer steps as you zoom in. The small ticks between two labels are evenly spaced in value, so they crowd toward the upper one.
 
 **Lin**
 : Every value has the same width. Differences in the highlights are clear, while the shadows are squeezed against the left edge.
@@ -76,9 +76,9 @@ The axis changes only the histogram. The image keeps its display mode.
 The same curve with the count axis on **Lin**, **Sqrt** and **Log**. Only the last shows that some values are around −0.01.
 ```
 
-The labels are percentages of the tallest column in view.
+The labels are percentages of the tallest column in view. **Log** draws log₁₀(1 + n), where n is the number of values in a column of pixels, or in a single half-float value or DN when that is wider.
 
-On the axes Log₂ and Lin, the area under a linear curve corresponds to the number of pixels. On the Sqrt axis you can choose between two ways of counting:
+On the axes Log₂ and Lin, the area under a linear curve corresponds to the number of pixels, since Log₂ counts per stop and Lin per unit of value. On the Sqrt axis you can choose between two ways of counting:
 
 **per value**
 : The count per unit of value. The curve has the same heights as on Lin and is only stretched sideways.
@@ -97,7 +97,7 @@ The green photosites of the moon photo, **per value** above and **per x** below.
 
 **Y** is the luminance, calculated for every pixel. **R**, **G** and **B** are the channels in the file's own primaries. Each curve is drawn as a share of its own values. An image with one channel has only one curve.
 
-RAW files are special. Here R, G and B count the [photosites](../raw/index.md) themselves, one integer at a time, without interpolation. When you zoom in, every DN has its own step.
+RAW files are special. Here R, G and B count the [photosites](../raw/index.md) themselves, one integer at a time, without interpolation. When you zoom in, every DN has its own step. The pixels highlighted are exactly those counted as long as the [mosaic](../raw/mosaic.md) is shown. The demosaiced image highlights by its interpolated values instead.
 
 ```{figure} ../img/hist-dn.webp
 :alt: A RAW histogram near black, with the axis in DN above black

@@ -17,13 +17,13 @@ Desk.exr with a window of 0.01 … 20. The bright glass is above it, and the dar
 | **negative** | Teal | Luminance, or the channel shown, is below 0. RAW files say **below black** |
 | **out of gamut** | Orange | A color that [Rec.709 can't show](../guides/gamut.md) |
 
-Values are compared with the window itself. One that is exactly at an edge is inside.
+Values are compared with the window itself. One that is exactly at an edge is inside. This also holds with **Stop bands** on, where a mark follows the value and not its band.
 
 To see how far outside the gamut a color is, use the [gamut diagram](gamut.md).
 
 The mark for out of gamut exists in the color view of the Log₂ and Linear modes. False color shows luminance only, and the camera modes of RAW files have no gamut to compare with. In those camera modes, one channel below black is enough for the teal mark.
 
-In false color, the marks are striped, so that they can't be confused with a color of the map.
+In false color, the marks are striped, so that they can't be confused with a color of the map. When the image is zoomed out, a single marked pixel can fall on a dark stripe and be hard to see.
 
 ```{figure} ../img/marks-false.webp
 :alt: The same photo in false color with striped marks

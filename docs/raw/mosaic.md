@@ -20,7 +20,7 @@ Zooming in on the eye of a jumping spider. From a zoom of 400%, EXRay shows phot
 : The default. The mosaic appears when a photosite is at least 4 pixels wide on the screen.
 
 **Mosaic**
-: Photosites at every zoom. When they are too small to draw, each pixel of the screen shows the nearest photosite of its color. The fine pattern can look like a dark green picture from a distance.
+: Photosites at every zoom. When they are smaller than 2 pixels, each pixel of the screen shows the nearest photosite of its color. Between 2 and 16 pixels, a pixel on the border between photosites mixes them by area. The fine pattern can look like a dark green picture from a distance.
 
 **Demosaiced**
 : The interpolated image at every zoom.
