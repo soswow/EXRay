@@ -95,7 +95,7 @@ export interface AreaStats {
   rec709?: Summary[];
   /** The same in the canvas's own linear RGB, when areaStats was given a matrix to it. */
   screen?: Summary[];
-  /** Pixels where a color channel is NaN or infinite; those values are left out. */
+  /** Pixels where a channel is NaN or infinite; those values are left out. */
   bad: number;
   /** RAW: the integers behind the pixels, per color R, G, B, G2 (G2 always empty for 'linear'). */
   dn?: Summary[];
@@ -145,8 +145,8 @@ export function areaStats(img: DecodedImage, r: Rect, toScreen: number[] | null 
       const i = (row + x) * 4;
       const R = data[i], G = data[i + 1], B = data[i + 2];
       const okR = t.add(0, R), okG = t.add(1, G), okB = t.add(2, B);
-      if (!okR || !okG || !okB) bad++;
-      t.add(3, data[i + 3]);
+      const okA = t.add(3, data[i + 3]);
+      if (!okR || !okG || !okB || (img.hasAlpha && !okA)) bad++;
       t.add(4, wr * R + wg * G + wb * B);
       if (conv) for (let c = 0; c < 3; c++) conv.add(c, m[c * 3] * R + m[c * 3 + 1] * G + m[c * 3 + 2] * B);
       if (scr) for (let c = 0; c < 3; c++) scr.add(c, s[c * 3] * R + s[c * 3 + 1] * G + s[c * 3 + 2] * B);

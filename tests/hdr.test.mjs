@@ -97,3 +97,37 @@ test('the same highlight is the same light in sRGB and P3', () => {
 test('HDR never applies to log and false color', () => {
   for (const mode of ['log', 'false']) for (const v of [0.1, 2, 100]) assert.ok(valueToDisplay(v, params({ mode, hdr: false })).level <= 1);
 });
+
+test('HDR releases unusable devices and reports a failed frame only once', async (t) => {
+  const { HdrOutput } = (await runnerImport('./src/hdr-output.ts')).module;
+  let destroyed = 0;
+  const device = {
+    lost: new Promise(() => {}),
+    destroy() { destroyed++; },
+    queue: { copyExternalImageToTexture() { throw new Error('copy failed'); } },
+  };
+  const adapter = { limits: { maxTextureDimension2D: 8192 }, requestDevice: async () => device };
+  const gpu = { requestAdapter: async () => adapter };
+  const original = Object.getOwnPropertyDescriptor(navigator, 'gpu');
+  Object.defineProperty(navigator, 'gpu', { configurable: true, value: gpu });
+  globalThis.GPUTextureUsage = { RENDER_ATTACHMENT: 16, COPY_DST: 2, COPY_SRC: 1 };
+  t.after(() => {
+    if (original) Object.defineProperty(navigator, 'gpu', original);
+    else delete navigator.gpu;
+    delete globalThis.GPUTextureUsage;
+  });
+  const failures = [], report = (why) => failures.push(why);
+  await assert.rejects(HdrOutput.open({ getContext: () => null }, report), /WebGPU canvas/);
+  const context = { configure() {}, getCurrentTexture: () => ({}) };
+  const canvas = { getContext: () => context };
+  await assert.rejects(HdrOutput.open(canvas, report), /SDR white/);
+  assert.equal(destroyed, 2);
+  assert.deepEqual(failures, []);
+
+  context.getConfiguration = () => ({ toneMapping: { mode: 'extended' } });
+  const output = await HdrOutput.open(canvas, report);
+  output.present({ canvas: { width: 8, height: 8 }, floatCanvas: true }, 'p3');
+  device.onuncapturederror({ error: new Error('later device error') });
+  assert.equal(destroyed, 3);
+  assert.deepEqual(failures, ['copy failed']);
+});

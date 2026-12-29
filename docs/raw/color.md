@@ -24,6 +24,8 @@ Use it to study the sensor. All three colors clip near 1 here.
 
 The default. Red and blue are multiplied by the [white balance](https://en.wikipedia.org/wiki/Color_balance) that the camera saved. Gray objects look gray, while other colors remain those of the camera and look rather dull on a screen.
 
+EXRay reads the saved gains from LibRaw’s `cam_mul` and divides each by the green gain. If the file has no usable as-shot balance, the menu says **Camera RGB × WB**. EXRay uses LibRaw’s daylight gains (`pre_mul`) instead. If those are missing too, all three gains are 1. The info panel shows which source was used.
+
 Use it to judge exposure and clipping. Every value still belongs to one photosite, and the histogram counts them exactly.
 
 ## Linear Rec.709 primaries
@@ -75,7 +77,7 @@ The guess can be wrong:
 - LED and fluorescent lights have other spectra. Auto can't recognize them, and none of the matrices is made for them.
 - Neighboring kinds of daylight are close to each other. In a comparison with the daylight white balances in LibRaw's table for 48 of the cameras, the predictions differed by up to 0.17 stops. That is about one step in the menu, and it matters little, because the matrices of neighboring steps are similar.
 
-If you know the light, choose it yourself. The menu returns to **Auto** for every file you open, and the switch turns off. If a file has no white balance of its own, Auto uses D65.
+If you know the light, choose it yourself. The menu returns to **Auto** for every file you open, and the switch turns off. If a file has no white balance of its own, Auto selects the D65 matrix and uses the same fallback gains as **Camera RGB × WB**.
 
 ### How far to trust it
 

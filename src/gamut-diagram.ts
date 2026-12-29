@@ -62,16 +62,16 @@ function cloudImage(c: Cloud, screen: Gamut): HTMLCanvasElement {
   canvas.width = c.cols;
   canvas.height = c.rows;
   const ctx = canvas.getContext('2d')!, px = ctx.createImageData(c.cols, c.rows);
-  const [left, right, bottom] = FRAMES[c.diagram], size = (right - left) / c.cols;
+  const outside = c.outsideCells[screen.id === 'p3' ? 'p3' : 'srgb'];
   const out = CLIP_COLORS.gamut.map((v) => v * 255);
   for (let j = 0; j < c.rows; j++) {
     for (let i = 0; i < c.cols; i++) {
-      const n = c.cells[j * c.cols + i];
+      const cell = j * c.cols + i, n = c.cells[cell];
       if (!n) continue;
-      const p = [left + (i + 0.5) * size, bottom + (j + 0.5) * size];
-      const inside = holds(screen, rgbOfXy(c.diagram === 'uv' ? uvToXy(p) : p));
+      const fraction = (outside?.[cell] ?? 0) / n;
+      const color = out.map((v) => 255 + (v - 255) * fraction);
       const alpha = Math.min(1, n) * (0.35 + 0.65 * (Math.log1p(n) / Math.log1p(c.max)));
-      px.data.set([...(inside ? [255, 255, 255] : out), 255 * alpha], ((c.rows - 1 - j) * c.cols + i) * 4);
+      px.data.set([...color, 255 * alpha], ((c.rows - 1 - j) * c.cols + i) * 4);
     }
   }
   ctx.putImageData(px, 0, 0);

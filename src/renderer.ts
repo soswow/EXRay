@@ -466,9 +466,7 @@ export class Renderer {
     gl.uniform2i(this.u('u_period'), Math.max(1, this.period[0]), Math.max(1, this.period[1]));
 
     gl.uniform2f(this.u('u_size'), this.size[0], this.size[1]);
-    // The mosaic starts on a whole device pixel, so at a whole zoom no pixel straddles photosites.
-    const at = (v: number) => (useMosaic ? Math.round(v) : v);
-    gl.uniform2f(this.u('u_offset'), at(view.offsetX), at(view.offsetY));
+    gl.uniform2f(this.u('u_offset'), view.offsetX, view.offsetY);
     gl.uniform1f(this.u('u_scale'), view.scale);
     gl.uniform1f(this.u('u_canvasH'), height);
     gl.uniform1i(this.u('u_hdr'), p.hdr ? 1 : 0);

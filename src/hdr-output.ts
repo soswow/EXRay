@@ -15,8 +15,14 @@ export class HdrOutput {
   private readonly context: GPUCanvasContext;
   private space: ScreenSpace | null = null;
 
-  private constructor(private readonly canvas: HTMLCanvasElement, private readonly device: GPUDevice) {
-    this.context = canvas.getContext('webgpu')!;
+  private constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly device: GPUDevice,
+    private readonly fail: (why: string) => void,
+  ) {
+    const context = canvas.getContext('webgpu');
+    if (!context) throw new Error("this browser couldn't open a WebGPU canvas");
+    this.context = context;
     this.configure('srgb');
   }
 
@@ -38,14 +44,18 @@ export class HdrOutput {
     };
     device.lost.then(({ reason, message }) => reason !== 'destroyed' && fail(message || 'the GPU was reset'));
     device.onuncapturederror = (e) => fail(e.error.message);
-    const out = new HdrOutput(canvas, device);
-    // How the WebGPU specification says to detect it: browsers without it leave the member out.
-    if (out.context.getConfiguration?.()?.toneMapping?.mode !== 'extended') {
+    try {
+      const out = new HdrOutput(canvas, device, fail);
+      // Browsers without extended tone mapping leave the member out.
+      if (out.context.getConfiguration?.()?.toneMapping?.mode !== 'extended') {
+        throw new Error("this browser's WebGPU can't draw brighter than SDR white");
+      }
+      return out;
+    } catch (error) {
       failed = true;
       device.destroy();
-      throw new Error("this browser's WebGPU can't draw brighter than SDR white");
+      throw error;
     }
-    return out;
   }
 
   private configure(space: ScreenSpace) {
@@ -64,6 +74,15 @@ export class HdrOutput {
 
   /** Shows the frame the renderer has just drawn. Has to run in the same task, before WebGL's canvas is presented. */
   present(renderer: Renderer, space: ScreenSpace) {
+    try {
+      this.copyFrame(renderer, space);
+    } catch (error) {
+      // Canvas and copy operations can throw before WebGPU reports a device error.
+      this.fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private copyFrame(renderer: Renderer, space: ScreenSpace) {
     const { width, height } = renderer.canvas;
     if (!width || !height) return;
     if (this.canvas.width !== width || this.canvas.height !== height) {

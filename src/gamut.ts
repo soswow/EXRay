@@ -167,6 +167,8 @@ export interface Cloud {
   diagram: Diagram;
   /** Pixels per cell of the frame, rows from the bottom up; dark pixels count for less (see DARK). */
   cells: Float32Array;
+  /** Weight outside each screen gamut, allocated only if a plotted pixel falls outside it. */
+  outsideCells: Partial<Record<ScreenSpace, Float32Array>>;
   cols: number;
   rows: number;
   max: number;
@@ -192,6 +194,7 @@ export function areaCloud(img: DecodedImage, r: Rect, diagram: Diagram, meanY: n
   const [left, right, bottom, top] = FRAMES[diagram];
   const cols = COLS, scale = cols / (right - left), rows = Math.ceil((top - bottom) * scale);
   const cells = new Float32Array(cols * rows);
+  const outsideCells: Cloud['outsideCells'] = {};
   // The two coordinates and their divisor, straight from linear Rec.709.
   const [X, Y, Z] = TO_XYZ, uv = diagram === 'uv';
   const n1 = X.map((v) => (uv ? 4 * v : v)), n2 = Y.map((v) => (uv ? 9 * v : v));
@@ -208,20 +211,28 @@ export function areaCloud(img: DecodedImage, r: Rect, diagram: Diagram, meanY: n
       if (!(L > 0) || L === Infinity) continue;
       const R = m[0] * a + m[1] * b + m[2] * c, G = m[3] * a + m[4] * b + m[5] * c, B = m[6] * a + m[7] * b + m[8] * c;
       colored++;
-      if (R < 0 || G < 0 || B < 0) {
+      const out709 = R < 0 || G < 0 || B < 0;
+      let outP3 = false;
+      if (out709) {
         outside[0]++;
         rgb[0] = R, rgb[1] = G, rgb[2] = B;
-        if (!holds(GAMUTS[1], rgb)) outside[1]++;
+        outP3 = !holds(GAMUTS[1], rgb);
+        if (outP3) outside[1]++;
         if (!holds(GAMUTS[2], rgb)) outside[2]++;
       }
       const d = den[0] * R + den[1] * G + den[2] * B;
       const cx = Math.floor(((n1[0] * R + n1[1] * G + n1[2] * B) / d - left) * scale);
       const cy = Math.floor(((n2[0] * R + n2[1] * G + n2[2] * B) / d - bottom) * scale);
-      if (d > 0 && cx >= 0 && cx < cols && cy >= 0 && cy < rows) cells[cy * cols + cx] += L < full ? L / full : 1;
-      else off++;
+      if (d > 0 && cx >= 0 && cx < cols && cy >= 0 && cy < rows) {
+        const cell = cy * cols + cx, weight = L < full ? L / full : 1;
+        cells[cell] += weight;
+        // A cell can straddle a triangle edge. Its center cannot tell us which pixels were outside.
+        if (out709) (outsideCells.srgb ??= new Float32Array(cells.length))[cell] += weight;
+        if (outP3) (outsideCells.p3 ??= new Float32Array(cells.length))[cell] += weight;
+      } else off++;
     }
   }
   let max = 0;
   for (const v of cells) if (v > max) max = v;
-  return { diagram, cells, cols, rows, max, colored, outside, off, total: pixelCount(r) };
+  return { diagram, cells, outsideCells, cols, rows, max, colored, outside, off, total: pixelCount(r) };
 }

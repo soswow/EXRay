@@ -305,6 +305,14 @@ const drawParams = (img: DecodedImage): DisplayParams => ({
   hdr: hdrShown(),
 });
 
+// Start the mosaic on a whole device pixel so a whole zoom never splits a photosite.
+// The shader, probe and sample overlay must all use the same origin.
+function displayedView() {
+  if (!mosaicShown()) return view;
+  const dpr = window.devicePixelRatio || 1;
+  return { scale: view.scale, x: Math.round(view.x * dpr) / dpr, y: Math.round(view.y * dpr) / dpr };
+}
+
 function render() {
   const dpr = window.devicePixelRatio || 1;
   const w = Math.round(viewport.clientWidth * dpr), h = Math.round(viewport.clientHeight * dpr);
@@ -314,9 +322,9 @@ function render() {
   }
   if (!image) return;
   updateProbe();
-  const drawn = drawParams(image);
+  const drawn = drawParams(image), origin = displayedView();
   renderer.render(
-    { scale: view.scale * dpr, offsetX: view.x * dpr, offsetY: view.y * dpr },
+    { scale: view.scale * dpr, offsetX: origin.x * dpr, offsetY: origin.y * dpr },
     drawn,
     hover,
     image.lumaWeights,
@@ -327,7 +335,7 @@ function render() {
   );
   if (drawn.hdr) hdrOutput!.present(renderer, drawn.space);
   // Swapped in the task that draws, so the browser never shows one canvas with the other's frame.
-  hdrCanvas.hidden = !drawn.hdr;
+  hdrCanvas.hidden = !drawn.hdr || !hdrOutput;
   // Mosaic and demosaiced views mark different things; zooming can switch between them.
   syncLegend();
   const raw =
@@ -465,8 +473,12 @@ function setImage(img: DecodedImage, keepView: boolean) {
     if (keepView && before !== img.raw.mode) rawModeChosen = rawMode = img.raw.mode;
   }
   showRawLevels(img.raw);
+  const fallback = img.raw?.wbFallback;
   const layers = img.raw
-    ? RAW_MODES.filter((m) => m.id !== 'fit' || img.raw!.fit).map((m) => ({ ...m, icon: m.id }))
+    ? RAW_MODES.filter((m) => m.id !== 'fit' || img.raw!.fit).map((m) =>
+        m.id === 'wb' && fallback
+          ? { ...m, icon: m.id, label: 'Camera RGB × WB', note: `No as-shot balance. Using ${fallback}` }
+          : { ...m, icon: m.id })
     : (img.parts[img.part]?.layers ?? []).map((l) => ({ id: l.id, label: l.label }));
   $('layer').dataset.name = img.raw ? 'Values' : 'Layer';
   $('layer').toggleAttribute('data-show-name', !!img.raw);
@@ -624,8 +636,8 @@ const DRAG_START = 4;
 
 /** Where a pointer event is on the image, in image px. */
 function imagePoint(e: { clientX: number; clientY: number }): [number, number] {
-  const r = viewport.getBoundingClientRect();
-  return [(e.clientX - r.left - view.x) / view.scale, (e.clientY - r.top - view.y) / view.scale];
+  const r = viewport.getBoundingClientRect(), origin = displayedView();
+  return [(e.clientX - r.left - origin.x) / view.scale, (e.clientY - r.top - origin.y) / view.scale];
 }
 
 viewport.addEventListener('pointerdown', (e) => {
@@ -1042,7 +1054,7 @@ function areaTable(img: DecodedImage, s: AreaStats): string {
     onScreenRows('Rec.709', fmtRaw);
     rows.push(group(`Estimated luminance${cfa ? ', demosaiced' : ''}`), row('L', 'Y', s.L, fmtRaw, fmtRaw));
   }
-  const bad = s.bad ? `<p class="note">${s.bad.toLocaleString()} pixels have NaN or Inf values, which are left out.</p>` : '';
+  const bad = s.bad ? `<p class="note">${s.bad.toLocaleString()} ${s.bad === 1 ? 'pixel has' : 'pixels have'} NaN or Inf values, which are left out.</p>` : '';
   return `<table><tr><th></th><th>mean</th><th>min</th><th>max</th>${raw ? '<th>count</th>' : ''}</tr>${rows.join('')}</table>${bad}`;
 }
 
@@ -1121,8 +1133,12 @@ function fileGamutOf(img: DecodedImage): Gamut | null {
 /** How the image's values became the colors on the diagram. */
 function gamutSource(img: DecodedImage): string {
   const c = img.parts[img.part]?.chromaticities;
+  const raw = img.raw;
+  const matrix = raw?.mode === 'fit'
+    ? `a camera matrix calculated from sensor sensitivities for ${lightName(raw.fit!.light)}`
+    : "LibRaw's camera matrix (rgb_cam)";
   const how =
-    img.raw ? `${img.raw.mode === 'fit' && img.raw.fit!.balance === 'light' ? `Demosaiced values: white balance for ${lightName(img.raw.fit!.light)}` : `${img.raw.kind === 'cfa' ? 'Demosaiced values: as-shot' : 'As-shot'} white balance`} and ${img.raw.mode === 'fit' ? `a camera matrix calculated from sensor sensitivities for ${lightName(img.raw.fit!.light)}` : "LibRaw's camera matrix (rgb_cam)"}, to linear Rec.709. The matrix is approximate, so colors can land outside the locus.`
+    raw ? `${raw.kind === 'cfa' ? 'Demosaiced values. ' : ''}White balance is ${escapeHtml(raw.wbSource)}. Converted to linear Rec.709 with ${matrix}. The matrix is approximate, so colors can land outside the locus.`
     : !c ? 'The file has no chromaticities: Rec.709 assumed.'
     : !usableChromaticities(c) ? "The file's chromaticities are unusable: Rec.709 assumed."
     : isXyz(c) ? 'CIE XYZ from the file, not adapted.'
@@ -1205,15 +1221,13 @@ function setHtml(el: HTMLElement, html: string) {
 /** Redraws the picker panel and the samples on the image. `pixel` is the one under the pointer, with the probe's text. */
 function updatePicker(pixel: { lines: string[]; rect: Rect } | null) {
   const img = image!;
-  const r = viewport.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-  // The mosaic is drawn from a whole device pixel (see the renderer).
-  const at = (v: number) => (mosaicShown() ? Math.round(v * dpr) / dpr : v);
+  const r = viewport.getBoundingClientRect();
   const area = draft && placed(img, draft.rect);
   const dragging = !!press?.dragging;
   overlay.draw({
     samples: samples.map((sample) => ({ sample, rect: placed(img, sample.rect) })).filter((s): s is PlacedSample => !!s.rect),
     draft: area && { rect: area, corner: draft!.corner },
-    view: { scale: view.scale, x: at(view.x), y: at(view.y) },
+    view: displayedView(),
     pointer: pointer && { x: pointer.clientX - r.left, y: pointer.clientY - r.top },
     busy: !!pan || dragging,
     listed,
@@ -1774,7 +1788,7 @@ function rawInfo(raw: RawImage): string[] {
   const proc: [string, string][] = [];
   const steps = [`value = (DN − black) ÷ ${fmtDnLevel(raw.ref.range)} (${raw.ref.name} white − ${raw.ref.name} black, shared by all photosites)`];
   if (raw.mode !== 'cam') steps.push('× WB');
-  if (isRec709(raw.mode)) steps.push(`demosaic, then × ${matrixName(raw)}`);
+  if (isRec709(raw.mode)) steps.push(`${raw.kind === 'cfa' ? 'demosaic, then ' : ''}× ${matrixName(raw)}`);
   // Said here too, since the values themselves stay Rec.709.
   const drawnAs = isRec709(raw.mode) ? `linear Rec.709${spaceOf(image!) === 'p3' ? ' → linear P3-D65, for the RGB view only: the values stay Rec.709' : ', drawn as sRGB'} (${screenWhy()})` : 'camera RGB, drawn as sRGB without conversion: it has no primaries';
   proc.push(['Readout', steps.join(', ')]);
@@ -1982,31 +1996,38 @@ function syncHdr() {
     params.transfer,
   );
 }
+// The Values menu updates immediately. A second edit before decoding finishes must keep that
+// selection. Otherwise preserve the preferred mode even if this camera had to fall back to 709.
+function reloadRaw() {
+  if (image?.raw) reload?.(image.part, layerPick.value !== image.layer ? layerPick.value : rawMode);
+}
+
 // The sensor area and levels re-develop the RAW file.
 const levelsPick = new GroupPicker<'crop' | 'black' | 'white'>($('raw-levels'), (key, id) => {
   if (!image?.raw) return;
   rawOptions = { ...rawOptions, [key]: id };
-  // The mode chosen, not image.layer: where the file can't have it, the note on that stays.
-  reload?.(image.part, rawMode);
+  reloadRaw();
 });
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
 const layerPick = new Picker($('layer'), (v) => reload?.(image?.part ?? 0, v));
 const lightPick = new Picker($('light'), (v) => {
   if (!image?.raw) return;
   rawOptions = { ...rawOptions, light: v as LightChoice };
-  reload?.(image.part, image.layer);
+  reloadRaw();
 }, (keepWb) => {
   if (!image?.raw) return;
   rawOptions = { ...rawOptions, keepWb };
-  reload?.(image.part, image.layer);
+  reloadRaw();
 });
 /** The Light menu: only there while the values depend on it. */
 function setLights(raw: RawImage | undefined) {
   const fit = raw?.mode === 'fit' ? raw.fit : null;
   lightPick.hidden = !fit;
-  if (!fit) return;
-  const title =
-    'The light the photo was taken under. It changes the values, not only how they are drawn: the camera matrix is calculated for it, ' +
+  if (!raw || !fit) return;
+  const title = raw.wbFallback
+    ? `The file has no as-shot white balance. Auto uses the D65 matrix and ${raw.wbFallback}.` +
+      (fit.wb ? ' A light you pick sets both the matrix and the white balance.' : ' A light you pick changes only the matrix.')
+    : 'The light the photo was taken under. It changes the values, not only how they are drawn: the camera matrix is calculated for it, ' +
     'and a light you pick sets the white balance too, unless the switch in the menu keeps the as-shot one.\n\n' +
     'Auto keeps the as-shot white balance and picks the light whose predicted balance is nearest. That is a guess: ' +
     "the balance may have been set by hand, and it can't identify LED or fluorescent light. Pick the light yourself if you know it.";
@@ -2017,14 +2038,14 @@ function setLights(raw: RawImage | undefined) {
         note: fit.auto.why ? `Can't guess the light of this file, so ${guessed}` : `A guess from the as-shot white balance, now ${guessed}` },
       ...LIGHTS.map((l) => ({ ...l, title })),
     ],
-    raw!.options.light,
+    raw.options.light,
     {
       label: 'Keep as-shot white balance',
       title: "On: the picked light only selects the camera matrix. Off: it also sets the white balance, to the one the sensor sensitivities predict for it.\n\nTurn it on if you trust the file's balance, for example one set from a gray card.",
       ...(!fit.asShot ? { on: false, fixed: true, note: 'The file has none' }
         : !fit.wb ? { on: true, fixed: true, note: "This camera's data can't predict another one" }
-        : raw!.options.light === 'auto' ? { on: true, fixed: true, note: 'Auto always keeps it' }
-        : { on: raw!.options.keepWb, note: 'The light then selects only the matrix' }),
+        : raw.options.light === 'auto' ? { on: true, fixed: true, note: 'Auto always keeps it' }
+        : { on: raw.options.keepWb, note: 'The light then selects only the matrix' }),
     },
   );
 }

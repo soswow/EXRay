@@ -156,5 +156,15 @@ test('a file is developed with the fitted matrix, or with LibRaw\'s when its cam
   assert.deepEqual([other.layer, other.raw.mode, other.raw.fit], ['709', '709', null]);
   assert.ok(other.raw.notes.some((n) => n.includes('rawtoaces-data has no sensitivities for this camera')));
   assert.equal((await decode({}, 'wb')).raw.fit, null);
-  assert.equal((await decode({ ...r6, neutral: undefined }, 'fit')).raw.fit.auto.why, 'no as-shot balance');
+  const missing = { ...r6, neutral: undefined };
+  const auto = (await decode(missing, 'fit')).raw;
+  assert.equal(auto.fit.auto.why, 'no as-shot balance');
+  assert.equal(auto.fit.light, 'D65');
+  assert.equal(auto.wbSource, 'daylight (LibRaw pre_mul)');
+  assert.equal(auto.wbFallback, auto.wbSource);
+  assert.deepEqual(auto.wb, (await decode(missing, 'wb')).raw.wb);
+  const picked = (await decode(missing, 'fit', { light: 'A' })).raw;
+  assert.match(picked.wbSource, /^predicted .*illuminant A/);
+  assert.equal(picked.wbFallback, auto.wbSource);
+  assert.equal(libraw.raw.wbFallback, null);
 });

@@ -720,6 +720,7 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
       },
       wb: balance,
       wbSource,
+      wbFallback: u.wbAsShot ? null : u.wbSource,
       rgbCam: u.rgbCam,
       fit,
       timings: { unpackMs: 0, developMs: 0 },

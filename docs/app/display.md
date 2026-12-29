@@ -146,6 +146,8 @@ The numbers are calculated from the [formulas](../background/formulas.md#linear-
 
 HDR needs two things. The browser has to report a screen with a [high dynamic range](https://drafts.csswg.org/mediaqueries-5/#dynamic-range), and it has to support extended brightness in [WebGPU](https://www.w3.org/TR/webgpu/#gpucanvastonemappingmode). If one is missing, the tooltip of the button says which. Your choice is kept, and HDR starts by itself when the window moves to a screen that can show it.
 
+If the graphics processor stops accepting HDR frames, EXRay switches back to SDR. Reload the page to try HDR again.
+
 It was tested in Chrome 159 and Safari 27 on a Mac. Firefox doesn't support this part of WebGPU yet.
 
 ## False color

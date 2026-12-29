@@ -293,9 +293,12 @@ export interface RawImage {
    * and column offset noise (null when the border is too small to tell).
    */
   noise: { sigma: number; used: number; pixels: number; region: string; rowSigma: number | null; colSigma: number | null } | null;
-  /** White balance multipliers R, G, B (normalized to G) and the camera → Rec.709 matrix, from LibRaw. */
+  /** White balance multipliers R, G, B (normalized to G) and their source. */
   wb: [number, number, number];
   wbSource: string;
+  /** Source used in place of missing as-shot gains, even when a picked light overrides it. */
+  wbFallback: string | null;
+  /** Camera → Rec.709 matrix from LibRaw. */
   rgbCam: number[];
   /** For mode 'fit'; null when the camera isn't covered or the file has no mosaic, so the mode isn't offered. */
   fit: RawFit | null;

@@ -112,9 +112,22 @@ test('an area is counted per gamut and per cell', () => {
   for (const d of ['uv', 'xy']) {
     const c = areaCloud(img, { x0: 0, y0: 0, x1: 5, y1: 0 }, d, 1);
     assert.deepEqual([c.total, c.colored, c.off, c.outside], [6, 4, 0, [1, 1, 0]]);
+    for (const space of ['srgb', 'p3']) assert.equal(c.outsideCells[space].reduce((sum, v) => sum + v), 1);
     const [l, r, b] = FRAMES[d], scale = c.cols / (r - l);
     // With the cells next to it: D65 is right on an edge in xy, where rounding picks the side.
     const at = ([x, y]) => [-1, 0, 1].flatMap((j) => [-1, 0, 1].map((i) => c.cells[(Math.floor((y - b) * scale) + j) * c.cols + Math.floor((x - l) * scale) + i])).reduce((a, v) => a + v);
     near([at(chromaticity([1, 1, 1], d)), at(chromaticity(GAMUTS[2].primaries[1], d))], [2.1, 1], 1e-4);
+  }
+});
+
+test('a cell on a primary uses the gamut of each pixel, even when its center lies outside', () => {
+  const img = { data: Float32Array.of(1, 0, 0, 1, 1, -0.00001, 0, 1), width: 2, height: 1, lumaWeights: [0.2126, 0.7152, 0.0722] };
+  for (const d of ['uv', 'xy']) {
+    const c = areaCloud(img, { x0: 0, y0: 0, x1: 1, y1: 0 }, d, 1);
+    const cell = c.cells.indexOf(2);
+    assert.ok(cell >= 0, 'both reds fall in the same cell');
+    assert.deepEqual(c.outside, [1, 0, 0]);
+    assert.equal(c.outsideCells.srgb[cell], 1);
+    assert.equal(c.outsideCells.p3, undefined);
   }
 });

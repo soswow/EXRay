@@ -22,7 +22,7 @@ Open [RAW_CANON_EOS_7D.CR2](try-raw:RAW_CANON_EOS_7D.CR2) (22 MB). The collectio
 
 **3. Divide by the range of green.** All photosites are divided by the same number, the white level minus the black level of green. The value 1 is therefore where green clips. Using one number for all colors keeps the ratios between them as the sensor recorded them.
 
-**4. Apply white balance.** The camera saved a factor for each color that makes gray come out as gray in the light of the scene. Green has the factor 1. You can [turn this step off](color.md), or for some cameras set the balance for a [kind of light](color.md#light).
+**4. Apply white balance.** EXRay uses the gains the camera saved to make gray come out as gray in the light of the scene. If they are missing, it [falls back to daylight gains or unity](color.md#camera-rgb-as-shot-wb). Green has the factor 1. You can [turn this step off](color.md), or for some cameras set the balance for a [kind of light](color.md#light).
 
 **5. Demosaic.** The two missing colors of every pixel are estimated from its neighbors. When you zoom in far enough, EXRay skips this step and shows the [photosites themselves](mosaic.md).
 

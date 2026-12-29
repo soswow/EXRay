@@ -43,7 +43,7 @@ The text says the same in words:
 
 ## An area
 
-The pixels of an area form a cloud, white inside the screen gamut and orange outside. It is denser where there are more pixels. Pixels more than 4 stops darker than the mean are drawn fainter, because their color is mostly noise.
+The pixels of an area form a cloud, white inside the screen gamut and orange outside. Where pixels on both sides of the boundary share a spot, white and orange blend together. The cloud is denser where there are more pixels. Pixels more than 4 stops darker than the mean are drawn fainter, because their color is mostly noise.
 
 The dot is the mean of the linear values. A mean can be inside a gamut when many of the pixels are not, so the text also has the share of pixels outside each gamut. For the carrot, the mean is inside Rec.709, but 44.1% of the pixels are outside. All of them are inside P3.
 
@@ -71,7 +71,7 @@ If the white of the file isn't D65, its colors are adapted to D65, and so is its
 
 ### RAW files
 
-Camera RGB has no place on the diagram, because it isn't defined by primaries. Choose [Linear Rec.709 primaries](../raw/color.md#linear-rec-709-primaries) in the **Values** menu, or [Rec.709 from sensor sensitivities](../raw/color.md#sensor-sensitivities) if it is there, and the diagram appears. It uses demosaiced values, the white balance and the camera matrix of that mode. Either matrix is an approximation, and it can put saturated colors outside the horseshoe. Take the diagram of a RAW file as an estimate.
+Camera RGB has no place on the diagram, because it isn't defined by primaries. Choose [Linear Rec.709 primaries](../raw/color.md#linear-rec-709-primaries) in the **Values** menu, or [Rec.709 from sensor sensitivities](../raw/color.md#sensor-sensitivities) if it is there, and the diagram appears. It uses the white balance and camera matrix of that mode. For a mosaic sensor it uses the demosaiced values. The note below the diagram names the source of the white balance. Either matrix is an approximation, and it can put saturated colors outside the horseshoe. Take the diagram of a RAW file as an estimate.
 
 ### Values without a place
 
