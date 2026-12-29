@@ -41,7 +41,16 @@
 : The file may have been written with other primaries than its header says. See [Files with other primaries](../guides/gamut.md#files-with-other-primaries).
 
 **A RAW photo is dull**
-: Camera colors aren't converted by default. Choose [Linear Rec.709 primaries](../raw/color.md) in the **Values** menu.
+: Camera colors aren't converted by default. Choose [Linear Rec.709 primaries](../raw/color.md#linear-rec-709-primaries) in the **Values** menu, or [Rec.709 from sensor sensitivities](../raw/color.md#sensor-sensitivities) if it is there.
+
+**Rec.709 from sensor sensitivities is missing from the Values menu**
+: EXRay's data has no sensitivities for the camera, or the file has no mosaic. See [Which files have it](../raw/color.md#which-files-have-it).
+
+**The colors of a RAW photo are slightly off in Rec.709 (fitted)**
+: The [**Light**](../raw/color.md#light) menu may have guessed wrong. Choose the light that the photo was taken in.
+
+**The whole picture has a color cast in Rec.709 (fitted)**
+: A light you pick in the [**Light**](../raw/color.md#light) menu sets the white balance too. Choose another light or **Auto**, or turn on **Keep as-shot white balance**.
 
 **A RAW photo is dark green when zoomed in**
 : This is the [mosaic](../raw/mosaic.md). Press `M` until the label in the corner of the image says `demosaiced`.

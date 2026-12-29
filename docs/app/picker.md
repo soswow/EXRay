@@ -53,7 +53,7 @@ For a RAW file, the table has three parts:
 - **Values** has the same photosites after the black level, scale and white balance were applied.
 - **Estimated luminance** has Y. It is calculated from the demosaiced image, because it needs all three colors.
 
-In the Rec.709 mode, the values also come from the demosaiced image, and their heading says so.
+In the Rec.709 modes, the values also come from the demosaiced image, and their heading says so.
 
 The mean of the DN of a flat area minus the black level is proportional to the light on it. You can use this to compare exposures or lights without any color processing in between.
 

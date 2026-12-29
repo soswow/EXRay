@@ -64,7 +64,7 @@ The button names every setting that isn't the default, so that you don't overloo
 
 Dotted lines in the histogram show the levels as values:
 
-- **R white**, **G white** and **B white** are the clip points of the three colors. In the Rec.709 mode there is one line, **white (neutral)**, since the camera's clip points don't correspond to single channels there.
+- **R white**, **G white** and **B white** are the clip points of the three colors. In the Rec.709 modes there is one line, **white (neutral)**, since the camera's clip points don't correspond to single channels there.
 - The white levels that aren't in use, such as **Canon normal**.
 - **1 DN** is one step above black. From 1 DN to 2 DN is a whole stop, so the curve is coarse in this region.
 - **noise floor σ** is the [noise without light](noise.md).

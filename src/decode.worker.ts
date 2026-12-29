@@ -128,7 +128,7 @@ async function decodeRawImage({ buffer, name, fileId, layer, rawOptions }: Worke
     single: null,
     dataKind: null,
     part: 0,
-    layer: mode,
+    layer: r.raw.mode, // not always the one asked for
     parts: [],
     lumaWeights: r.lumaWeights,
     displayMatrix: null,

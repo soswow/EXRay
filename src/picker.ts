@@ -16,6 +16,16 @@ export interface PickItem {
   swatch?: string;
 }
 
+/** A switch below the items, for something that goes with the choice. */
+export interface PickToggle {
+  label: string;
+  note?: string;
+  title?: string;
+  on: boolean;
+  /** Shown as it is, but it can't be changed now. */
+  fixed?: boolean;
+}
+
 export const iconSvg = (id: string) => `<svg class="icon" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 const visual = (it: PickItem, fallback?: string) =>
   it.swatch ? `<span class="swatch" style="background:${it.swatch}"></span>`
@@ -47,9 +57,12 @@ export function moveInMenu(e: KeyboardEvent, els: HTMLElement[]) {
 
 const CARET = '<svg class="caret" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.5l3 3 3-3"/></svg>';
 
+const textHtml = (it: { label: string; note?: string }) =>
+  `<span><b>${escapeHtml(it.label)}</b>${it.note ? `<small>${escapeHtml(it.note)}</small>` : ''}</span>`;
+
 const itemHtml = (it: PickItem, attrs = '') =>
   `<button type="button" role="menuitemradio" tabindex="-1" data-id="${escapeHtml(it.id)}"${attrs} title="${escapeHtml(it.title ?? '')}">` +
-  `${visual(it)}<span><b>${escapeHtml(it.label)}</b>${it.note ? `<small>${escapeHtml(it.note)}</small>` : ''}</span></button>`;
+  `${visual(it)}${textHtml(it)}</button>`;
 
 /**
  * A toolbar button that opens a menu of `[data-id]` options. Works like a native select: arrows,
@@ -117,7 +130,7 @@ abstract class ToolbarMenu {
     // The page's one-key shortcuts must not fire while a menu is open.
     e.stopPropagation();
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const els = this.options();
+    const els = [...this.menu.querySelectorAll<HTMLElement>('button')];
     if (moveInMenu(e, els)) return;
     if (e.key === 'Tab') this.menu.hidePopover();
     else if (e.key.length === 1 && e.key !== ' ') {
@@ -131,7 +144,10 @@ abstract class ToolbarMenu {
   }
 }
 
-/** A dropdown for one choice: the button shows the current item's icon and short name. */
+/**
+ * A dropdown for one choice: the button shows the current item's icon and short name. A switch can
+ * follow the items.
+ */
 export class Picker extends ToolbarMenu {
   private items: PickItem[] = [];
   private current = '';
@@ -140,8 +156,14 @@ export class Picker extends ToolbarMenu {
    * @param root may also have `data-icon`, the button's icon for items without one of their own, and
    *   `data-show-name`, to put the name on the button before the value
    */
-  constructor(root: HTMLElement, private readonly onPick: (id: string) => void) {
+  constructor(root: HTMLElement, private readonly onPick: (id: string) => void, onToggle?: (on: boolean) => void) {
     super(root);
+    this.menu.addEventListener('click', (e) => {
+      const toggle = (e.target as HTMLElement).closest('[role="menuitemcheckbox"]');
+      if (!toggle || toggle.ariaDisabled === 'true') return;
+      this.menu.hidePopover();
+      onToggle?.(toggle.ariaChecked !== 'true');
+    });
   }
 
   get value() {
@@ -153,10 +175,12 @@ export class Picker extends ToolbarMenu {
     this.sync();
   }
 
-  setItems(items: PickItem[], value: string) {
+  setItems(items: PickItem[], value: string, toggle?: PickToggle) {
     this.items = items;
     this.current = value;
-    this.menu.innerHTML = items.map((it) => itemHtml(it)).join('');
+    this.menu.innerHTML = items.map((it) => itemHtml(it)).join('') + (toggle
+      ? `<hr><button type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="${toggle.on}" aria-disabled="${!!toggle.fixed}" title="${escapeHtml(toggle.title ?? '')}">${textHtml(toggle)}<span class="switch"></span></button>`
+      : '');
     this.sync();
   }
 

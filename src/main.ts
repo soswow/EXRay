@@ -13,7 +13,7 @@ import { GroupPicker, iconSvg, moveInMenu, Picker, placeMenu, type PickItem } fr
 import { Renderer, type HoverRanges } from './renderer';
 import { SampleOverlay, type PlacedSample } from './sample-overlay';
 import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
-import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse } from './types';
+import { isRec709, LIGHTS, RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type LightChoice, type LightId, type RawFit, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -77,7 +77,7 @@ const hdrShown = () => hdrOn && hdrReady() && params.mode === 'linear';
 let image: DecodedImage | null = null;
 /** Re-reads the current file so another part or layer can be decoded. */
 let reload: ((part: number, layer?: string) => Promise<void>) | null = null;
-/** RAW: which black/white levels and sensor area to use; empty means the defaults. */
+/** RAW: which black/white levels, sensor area and light to use; empty means the defaults. */
 let rawOptions: Partial<RawOptions> = {};
 /** CSS px per image px, and CSS px offset of the image's top-left corner. */
 const view = { scale: 1, x: 0, y: 0 };
@@ -88,7 +88,7 @@ type SensorView = 'auto' | 'demosaic' | 'mosaic';
 let sensorView: SensorView = pick('sensor', oneOf<SensorView>(['auto', 'mosaic', 'demosaic']), 'auto');
 /** CSS px per photosite at which 'auto' switches to the mosaic. */
 const MOSAIC_ZOOM = 4;
-/** RAW: the mode a newly opened RAW file is decoded in (the last one picked). */
+/** RAW: the mode a newly opened RAW file is decoded in (the last one picked). A file that can't have it is shown in another. */
 // Only a mode the user picked is saved (as rawModeChosen). The older `rawMode` key was written
 // on every visit, so it can't tell a choice from the old default and is ignored.
 let rawModeChosen: RawModeId | null = pick('rawModeChosen', oneOf(RAW_MODES.map((m) => m.id)), null);
@@ -105,7 +105,7 @@ const mosaicWanted = () => !!image?.raw && image.raw.kind === 'cfa' && (sensorVi
 const mosaicBlocked = () =>
   params.channel === 'l' ? 'Y needs all three channels'
   : params.channel === 'rgb' && params.mode === 'log' && params.logOf === 'luminance' ? 'log₂ of Y needs all three channels'
-  : image?.raw?.mode === '709' && 'rgb'.includes(params.channel) && params.channel.length === 1 ? 'Rec.709 channels mix all three camera channels'
+  : isRec709(image?.raw?.mode) && 'rgb'.includes(params.channel) && params.channel.length === 1 ? 'Rec.709 channels mix all three camera channels'
   : null;
 const mosaicShown = () => mosaicWanted() && !mosaicBlocked();
 
@@ -287,8 +287,11 @@ function requestRender() {
   });
 }
 
-/** Whether the image's RGB has primaries. Camera RGB has none until rgb_cam, nor do data and single channels. */
-const hasPrimaries = (img: DecodedImage) => !img.luminanceOnly && !img.dataKind && (!img.raw || img.raw.mode === '709');
+/** Whether the image's RGB has primaries. Camera RGB has none until a camera matrix, nor do data and single channels. */
+const hasPrimaries = (img: DecodedImage) => !img.luminanceOnly && !img.dataKind && (!img.raw || isRec709(img.raw.mode));
+/** RAW: the camera matrix behind the Rec.709 values, or behind the luminance of camera RGB. */
+const matrixName = (raw: RawImage) => (raw.mode === 'fit' ? 'fitted matrix' : 'rgb_cam');
+const lightName = (id: LightId) => LIGHTS.find((l) => l.id === id)!.short;
 /** The space the image's colors are converted to. Without primaries there is nothing to convert: sRGB code values, as they are. */
 const spaceOf = (img: DecodedImage): ScreenSpace => (hasPrimaries(img) ? screenSpace() : 'srgb');
 /**
@@ -320,7 +323,7 @@ function render() {
     mosaicShown(),
     screenMatrix(image.displayMatrix, drawn.space),
     gamutMarks(),
-    image.raw?.mode !== '709',
+    !isRec709(image.raw?.mode),
   );
   if (drawn.hdr) hdrOutput!.present(renderer, drawn.space);
   // Swapped in the task that draws, so the browser never shows one canvas with the other's frame.
@@ -329,7 +332,7 @@ function render() {
   syncLegend();
   const raw =
     image.raw?.kind === 'cfa'
-      ? `  ·  ${mosaicShown() ? `mosaic (${image.raw.pattern}${image.raw.mode === '709' ? ', camera × WB' : ''})` : mosaicWanted() ? `demosaiced: ${mosaicBlocked()}` : 'demosaiced'}`
+      ? `  ·  ${mosaicShown() ? `mosaic (${image.raw.pattern}${isRec709(image.raw.mode) ? ', camera × WB' : ''})` : mosaicWanted() ? `demosaiced: ${mosaicBlocked()}` : 'demosaiced'}`
       : '';
   $('zoom-label').textContent = `${view.scale >= 1 ? Math.round(view.scale * 100) : (view.scale * 100).toFixed(1)}%  ·  ${image.width}×${image.height}${raw}`;
 }
@@ -402,8 +405,8 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
       partPick.value = String(image.part);
       layerPick.value = image.layer;
       rawOptions = { ...image.raw?.options };
+      setLights(image.raw);
       if (image.raw) {
-        rawMode = image.layer as RawModeId;
         showRawLevels(image.raw);
         renderInfo();
       }
@@ -440,7 +443,7 @@ function loadUrl(url: string) {
 function setImage(img: DecodedImage, keepView: boolean) {
   renderer.setImage(img.width, img.height, img.data);
   renderer.setMosaic(img.raw?.kind === 'cfa' ? mosaicTable(img.width, img.height, img.raw) : null);
-  const first = image === null;
+  const first = image === null, before = image?.raw?.mode;
   image = img;
   if (!keepView || first) {
     samples = loadSamples(img.name);
@@ -458,24 +461,25 @@ function setImage(img: DecodedImage, keepView: boolean) {
   sensorPick.hidden = img.raw?.kind !== 'cfa';
   if (img.raw) {
     rawOptions = { ...img.raw.options };
-    if (keepView && rawMode !== img.raw.mode) rawModeChosen = img.raw.mode;
-    rawMode = img.raw.mode;
+    // Only a change made here is a choice: a new file may not have the chosen mode.
+    if (keepView && before !== img.raw.mode) rawModeChosen = rawMode = img.raw.mode;
   }
   showRawLevels(img.raw);
   const layers = img.raw
-    ? RAW_MODES.map((m) => ({ ...m, icon: m.id }))
+    ? RAW_MODES.filter((m) => m.id !== 'fit' || img.raw!.fit).map((m) => ({ ...m, icon: m.id }))
     : (img.parts[img.part]?.layers ?? []).map((l) => ({ id: l.id, label: l.label }));
   $('layer').dataset.name = img.raw ? 'Values' : 'Layer';
   $('layer').toggleAttribute('data-show-name', !!img.raw);
   layerPick.hidden = layers.length < 2;
   layerPick.setItems(layers, img.layer);
+  setLights(img.raw);
   // Offer only the channels the image has. RAW never has alpha (its alpha lane holds photosites).
   const offered = (c: ViewChannel) =>
     c === 'a' ? img.hasAlpha : c === 'l' ? !dataRgb(img) : !img.luminanceOnly || c === 'rgb';
   for (const b of channelButtons) b.hidden = !offered(b.dataset.v as ViewChannel);
   if (!offered(params.channel)) params.channel = 'rgb';
   // Say which R, G, B these are: a camera's own channels, or Rec.709 primaries.
-  const rgbName = img.raw ? (img.raw.mode === '709' ? 'Rec.709 ' : 'Camera ') : '';
+  const rgbName = img.raw ? (isRec709(img.raw.mode) ? 'Rec.709 ' : 'Camera ') : '';
   // A single channel is named for itself unless it is luminance; data says what it holds.
   const grayN = grayName(img);
   const kindNote = img.dataKind ? ` (${img.dataKind})` : '';
@@ -493,10 +497,10 @@ function setImage(img: DecodedImage, keepView: boolean) {
       b.title = yName;
     } else if (v !== 'rgb' && v !== 'a') b.title = chName(v.toUpperCase());
   }
-  const photosites = img.raw?.kind === 'cfa' && img.raw.mode !== '709' ? ' photosites (exact)' : '';
+  const photosites = img.raw?.kind === 'cfa' && !isRec709(img.raw.mode) ? ' photosites (exact)' : '';
   histChannels.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
     b.title = b.dataset.v === 'L'
-      ? img.raw ? 'Estimated relative luminance Y (camera RGB through rgb_cam)' : grayN === 'Y' && !img.dataKind ? 'Relative luminance Y' : `${grayN}${kindNote}`
+      ? img.raw ? `Estimated relative luminance Y (camera RGB through ${img.raw.mode === 'fit' ? 'the ' : ''}${matrixName(img.raw)})` : grayN === 'Y' && !img.dataKind ? 'Relative luminance Y' : `${grayN}${kindNote}`
       : `${chName(b.dataset.v ?? '')}${photosites}`;
   });
   const lBtn = histChannels.querySelector<HTMLButtonElement>('[data-v="L"]')!;
@@ -509,9 +513,9 @@ function setImage(img: DecodedImage, keepView: boolean) {
   histChannels.hidden = img.luminanceOnly;
 
   // RAW axis and window positions read out as green DN, on the green channel's black and white
-  // level, while the values are camera channels; not in Rec.709 mode, where they are mixes, nor
+  // level, while the values are camera channels; not in the Rec.709 modes, where they are mixes, nor
   // for files LibRaw had to demosaic, whose integers are LibRaw's output, not the file's.
-  const dnReadout = !!img.raw && img.raw.mode !== '709' && img.raw.fileIntegers;
+  const dnReadout = !!img.raw && !isRec709(img.raw.mode) && img.raw.fileIntegers;
   setRawReadout(img.raw ? greenLevels(img.raw) : null, dnReadout);
   if (!SHOW_STOPS) {
     const gn = img.raw?.ref.name ?? 'G';
@@ -838,7 +842,7 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
   if (raw.kind === 'linear') {
     // Three raw integers per pixel, nothing interpolated.
     const head = raw.fileIntegers ? '   raw DN' : '   LibRaw';
-    lines.push(`<span class="ev">${head}     value${raw.mode === '709' ? ' (Rec.709)' : ''}</span>`);
+    lines.push(`<span class="ev">${head}     value${isRec709(raw.mode) ? ' (Rec.709)' : ''}</span>`);
     [R, G, B].forEach((v, c) => lines.push(`<span class="k${names[c]}">${names[c]}</span> ${String(raw.dn[(y * w + x) * 3 + c]).padStart(7)} ${val(v)}`));
     lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">est. luminance</span>`);
     if (onScreen) lines.push(...rawScreenLine(img, [R, G, B]), ...screenLines(img, toScreenRgb(img, [R, G, B]), L, gamut));
@@ -878,12 +882,12 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
   if (mosaicShown()) {
     // Drawn in its own color only: one channel, whatever the others would be here.
     if (onScreen) lines.push(...screenLines(img, [0, 1, 2].map((c) => (c === chOf(site) ? v : 0)), v, 'one photosite, one channel', 'srgb'));
-    // In Rec.709 mode the histogram's R/G/B are Rec.709 channels: a camera photosite has no place there.
-    return { lines, marks: raw.mode === '709' ? null : { [names[chOf(site)]]: v } };
+    // In the Rec.709 modes the histogram's R/G/B are Rec.709 channels: a camera photosite has no place there.
+    return { lines, marks: isRec709(raw.mode) ? null : { [names[chOf(site)]]: v } };
   }
   // Demosaiced values: only the photosite's own channel is measured; the others are bilinear means.
-  const mixed = raw.mode === '709';
-  lines.push(`<span class="ev">demosaiced (bilinear), ${mixed ? 'Rec.709: WB + rgb_cam' : 'camera RGB'}</span>`);
+  const mixed = isRec709(raw.mode);
+  lines.push(`<span class="ev">demosaiced (bilinear), ${mixed ? `Rec.709: WB + ${matrixName(raw)}` : 'camera RGB'}</span>`);
   [R, G, B].forEach((value, c) => {
     const tag = mixed ? 'mixed' : c === chOf(site) ? 'photosite' : 'interpolated';
     lines.push(`<span class="k${names[c]}">${names[c]} </span>${val(value)} <span class="ev">${tag}</span>`);
@@ -985,7 +989,7 @@ const converted = (img: DecodedImage, s: AreaStats) => (spaceOf(img) === 'srgb' 
  * For RAW camera RGB, from the photosites.
  */
 function meanColor(img: DecodedImage, s: AreaStats): { rgb: number[]; rec709: number[]; L: number } {
-  const own = img.raw && img.raw.mode !== '709' && s.sites ? s.sites : [s.R, s.G, s.B];
+  const own = img.raw && !isRec709(img.raw.mode) && s.sites ? s.sites : [s.R, s.G, s.B];
   const means = (c: Summary[]) => c.map((v) => v.mean);
   return { rgb: means(converted(img, s) ?? own), rec709: means(s.rec709 ?? own), L: s.L.mean };
 }
@@ -1031,9 +1035,9 @@ function areaTable(img: DecodedImage, s: AreaStats): string {
     rows.push(group(!raw.fileIntegers ? 'LibRaw integers' : cfa ? 'Photosites, raw DN' : 'Raw DN'));
     for (const c of raw.cellColor.includes(3) ? [0, 1, 3, 2] : [0, 1, 2]) rows.push(row(['R', 'G', 'B', 'G'][c], ['R', 'G', 'B', 'G2'][c], s.dn![c], (v) => v.toFixed(2), String));
     const formula = `Value = (DN − black)${raw.mode === 'cam' ? '' : ' × WB'} ÷ ${raw.ref.name} range ${fmtDnLevel(raw.ref.range)} DN`;
-    const mixed = raw.mode === '709';
-    const space = mixed ? 'Rec.709 (WB + rgb_cam)' : raw.mode === 'wb' ? 'camera RGB × WB' : 'camera RGB';
-    rows.push(group(`Values, ${space}${!cfa ? '' : mixed ? ', demosaiced' : ', from the photosites'}`, mixed ? `${formula}, then the camera matrix` : formula));
+    const mixed = isRec709(raw.mode);
+    const space = mixed ? `Rec.709 (WB + ${matrixName(raw)})` : raw.mode === 'wb' ? 'camera RGB × WB' : 'camera RGB';
+    rows.push(group(`Values, ${space}${!cfa ? '' : mixed ? ', demosaiced' : ', from the photosites'}`, mixed ? `${formula}, then ${raw.mode === 'fit' ? `a matrix calculated from sensor sensitivities for ${lightName(raw.fit!.light)}` : "LibRaw's camera matrix"}` : formula));
     [s.R, s.G, s.B].forEach((v, c) => rows.push(row(rgb[c], rgb[c], !mixed && s.sites ? s.sites[c] : v, fmtRaw, fmtRaw)));
     onScreenRows('Rec.709', fmtRaw);
     rows.push(group(`Estimated luminance${cfa ? ', demosaiced' : ''}`), row('L', 'Y', s.L, fmtRaw, fmtRaw));
@@ -1118,7 +1122,7 @@ function fileGamutOf(img: DecodedImage): Gamut | null {
 function gamutSource(img: DecodedImage): string {
   const c = img.parts[img.part]?.chromaticities;
   const how =
-    img.raw ? `${img.raw.kind === 'cfa' ? 'Demosaiced values: as-shot' : 'As-shot'} white balance and LibRaw's camera matrix (rgb_cam), to linear Rec.709. The matrix is approximate, so colors can land outside the locus.`
+    img.raw ? `${img.raw.mode === 'fit' && img.raw.fit!.balance === 'light' ? `Demosaiced values: white balance for ${lightName(img.raw.fit!.light)}` : `${img.raw.kind === 'cfa' ? 'Demosaiced values: as-shot' : 'As-shot'} white balance`} and ${img.raw.mode === 'fit' ? `a camera matrix calculated from sensor sensitivities for ${lightName(img.raw.fit!.light)}` : "LibRaw's camera matrix (rgb_cam)"}, to linear Rec.709. The matrix is approximate, so colors can land outside the locus.`
     : !c ? 'The file has no chromaticities: Rec.709 assumed.'
     : !usableChromaticities(c) ? "The file's chromaticities are unusable: Rec.709 assumed."
     : isXyz(c) ? 'CIE XYZ from the file, not adapted.'
@@ -1147,10 +1151,13 @@ function colorLines(img: DecodedImage, rgb: number[], Y: number): string[] {
   return lines;
 }
 
+/** What to pick in the Values menu for values that have primaries. */
+const rec709Choices = (raw: RawImage) => (raw.fit ? 'Linear Rec.709, or Rec.709 from sensor sensitivities,' : 'Linear Rec.709');
+
 /** What a diagram shows for a pixel or an area (`r`, in image coordinates), or for nothing. */
 function gamutContent(img: DecodedImage, r: Rect | null, dragging = false): GamutContent {
   const none =
-    img.raw && img.raw.mode !== '709' ? `Camera RGB has no place on this diagram until it is converted: pick Linear Rec.709 in the Values menu, which now says ${RAW_MODES.find((m) => m.id === img.raw!.mode)!.short}.`
+    img.raw && !isRec709(img.raw.mode) ? `Camera RGB has no place on this diagram until it is converted: pick ${rec709Choices(img.raw)} in the Values menu, which now says ${RAW_MODES.find((m) => m.id === img.raw!.mode)!.short}.`
     : img.dataKind ? `This layer holds ${escapeHtml(img.dataKind)}, not color.`
     : img.luminanceOnly ? 'One channel: no color to place.'
     : '';
@@ -1378,13 +1385,13 @@ function rawMarkers(raw: RawImage): HistMarker[] {
   const whiteLabel = usedLabel(raw.whites, raw.options.white);
   const wbApplied = raw.mode !== 'cam';
   // Markers below are on the green scale; after WB, R and B photosites sit elsewhere, and in
-  // Rec.709 mode the plotted G is a mix of all three camera channels.
-  const g = raw.mode === '709' ? ' (camera G)' : wbApplied ? ' (G)' : '';
+  // the Rec.709 modes the plotted G is a mix of all three camera channels.
+  const g = isRec709(raw.mode) ? ' (camera G)' : wbApplied ? ' (G)' : '';
   // With Data max as the white level, the per-channel levels are the highest DN present, not
   // where the sensor clips.
   const isMax = raw.options.white === 'data';
   const m: HistMarker[] = [];
-  if (raw.mode === '709') {
+  if (isRec709(raw.mode)) {
     m.push({
       value: 1,
       label: 'white (neutral)',
@@ -1687,13 +1694,42 @@ function lumaSource(img: DecodedImage) {
     // A camera's RGB is not an exact linear transform of the CIE color matching functions (the
     // Luther condition), so any 3×3 route to Y is an estimate.
     const est = 'An estimate: cameras don\'t meet the Luther condition, so no 3×3 matrix gives true luminance';
-    if (raw.mode === '709') return `Rec.709 Y of the rgb_cam result. ${est}`;
+    if (isRec709(raw.mode)) return `Rec.709 Y of the ${matrixName(raw)} result. ${est}`;
     const on = raw.mode === 'cam' ? 'camera RGB without white balance' : 'white-balanced camera RGB';
     return `Rec.709 Y after WB and LibRaw rgb_cam, folded into weights for ${on} (negative weights and a sum ≠ 1 are expected there). ${est}`;
   }
   const c = img.parts[img.part]?.chromaticities;
   if (!c) return 'Rec.709 Y (the file has no chromaticities)';
   return usableChromaticities(c) ? 'Y row of RGB → XYZ from the file\'s chromaticities' : 'Rec.709 Y (the file\'s chromaticities are unusable)';
+}
+
+const matrixRows = (m: number[]) => [0, 1, 2].map((i) => m.slice(i * 3, i * 3 + 3).map((v) => v.toFixed(4)).join(' ')).join('  |  ');
+
+/** The info panel's rows on the matrix calculated from sensitivities: what it is, for which light, from what, and how good. */
+function fitInfo(raw: RawImage, fit: RawFit): [string, string][] {
+  const light = LIGHTS.find((l) => l.id === fit.light)!.label, { auto } = fit;
+  const stops = (v: number) => `${Math.abs(v).toFixed(2)} stop`;
+  const gains = ([r, b]: number[]) => `R ${r.toFixed(4)} · G 1 · B ${b.toFixed(4)}`;
+  const wb = fit.wb ? ` The sensitivities predict a white balance of ${gains(fit.wb)} for it.` : '';
+  const noWb = 'its sensitivity file has each channel scaled to a peak of 1, so it predicts no white balance';
+  const how =
+    raw.options.light !== 'auto' ? 'picked in the Light menu. ' +
+      (fit.balance === 'light' ? `It sets the white balance too. ${fit.asShot ? `As shot, that was ${gains(fit.asShot)}` : 'The file has none of its own'}`
+        : !fit.wb ? `It can't set the white balance of this camera: ${noWb}`
+        : `The as-shot white balance is kept.${wb}`)
+    : auto.why === 'no as-shot balance' ? `the default, because the file has no as-shot white balance to guess from.${wb}`
+    : auto.why === 'lost ratios' ? "the default. The light can't be guessed for this camera: " + noWb
+    : `a guess: of the lights in the menu, its predicted white balance is nearest the as-shot one.${wb} That is ${stops(auto.stops![0])} off in R and ${stops(auto.stops![1])} in B. ` +
+      "The as-shot balance may have been set by hand, and it can't identify LED or fluorescent light";
+  return [
+    ['Fitted matrix', `${matrixRows(fit.matrix)} — white-balanced camera RGB → linear Rec.709 (D65 white), calculated for this light from published sensor sensitivities. LibRaw's rgb_cam isn't used`],
+    ['Light', `${light}, ${how.replace(/\.$/, '')}`],
+    ['Sensitivities', `${fit.camera}, from rawtoaces-data. Creator: ${fit.creator}; laboratory: ${fit.laboratory ?? 'not stated'}; dated ${fit.date}. ` +
+      `${fit.alias ? `This file's camera is listed there as an alias of it: ${fit.alias}. ` : ''}` +
+      "They weren't measured on the camera that took this photo, and the file doesn't say whether a lens was included"],
+    ['Fit', `The matrix with the least squared L*a*b* differences from the CIE 1931 observer over ${fit.patches} reflectances, Bradford-adapted from the light's white to D65. Each row adds up to 1, so a balanced gray stays gray`],
+    ['Expected error', `CIEDE2000 mean ${fit.mean.toFixed(2)}, 95th percentile ${fit.p95.toFixed(2)}, on reflectances left out of the fit (10-fold). Predicted from published data for exactly this light and a white balance that suits it, not measured on a chart`],
+  ];
 }
 
 /** The RAW sections of the info panel: sensor areas, levels with their sources, and processing. */
@@ -1738,9 +1774,9 @@ function rawInfo(raw: RawImage): string[] {
   const proc: [string, string][] = [];
   const steps = [`value = (DN − black) ÷ ${fmtDnLevel(raw.ref.range)} (${raw.ref.name} white − ${raw.ref.name} black, shared by all photosites)`];
   if (raw.mode !== 'cam') steps.push('× WB');
-  if (raw.mode === '709') steps.push('demosaic, then × rgb_cam');
+  if (isRec709(raw.mode)) steps.push(`demosaic, then × ${matrixName(raw)}`);
   // Said here too, since the values themselves stay Rec.709.
-  const drawnAs = raw.mode === '709' ? `linear Rec.709${spaceOf(image!) === 'p3' ? ' → linear P3-D65, for the RGB view only: the values stay Rec.709' : ', drawn as sRGB'} (${screenWhy()})` : 'camera RGB, drawn as sRGB without conversion: it has no primaries';
+  const drawnAs = isRec709(raw.mode) ? `linear Rec.709${spaceOf(image!) === 'p3' ? ' → linear P3-D65, for the RGB view only: the values stay Rec.709' : ', drawn as sRGB'} (${screenWhy()})` : 'camera RGB, drawn as sRGB without conversion: it has no primaries';
   proc.push(['Readout', steps.join(', ')]);
   const clipText = raw.clip
     .map((c, k) => (c ? `${'RGB'[k]} ${fmtValue(c.value)}` : ''))
@@ -1749,7 +1785,7 @@ function rawInfo(raw: RawImage): string[] {
   const isMax = raw.options.white === 'data';
   proc.push([
     isMax ? 'Data max' : 'Clip points',
-    `${clipText}: each channel's ${isMax ? 'highest DN in the area' : 'white'} − black${raw.mode !== 'cam' ? ', × WB' : ''}, on the shared scale${raw.mode === '709' ? ' (camera channels, before rgb_cam)' : ''}${isMax ? '. Not where the sensor clips' : ''}`,
+    `${clipText}: each channel's ${isMax ? 'highest DN in the area' : 'white'} − black${raw.mode !== 'cam' ? ', × WB' : ''}, on the shared scale${isRec709(raw.mode) ? ` (camera channels, before ${raw.mode === 'fit' ? 'the ' : ''}${matrixName(raw)})` : ''}${isMax ? '. Not where the sensor clips' : ''}`,
   ]);
   const { range } = greenLevels(raw);
   if (raw.fileIntegers) proc.push(['Quantization', `${Math.log2(range).toFixed(2)} stops from 1 DN to white (G)`]);
@@ -1767,9 +1803,10 @@ function rawInfo(raw: RawImage): string[] {
     proc.push(['Masked noise', 'no usable masked border in this file']);
   }
   proc.push(['White balance', `R ${raw.wb[0].toFixed(4)} · G 1 · B ${raw.wb[2].toFixed(4)} — ${raw.wbSource}, normalized to G`]);
-  proc.push([
+  if (raw.mode === 'fit') proc.push(...fitInfo(raw, raw.fit!));
+  else proc.push([
     'rgb_cam',
-    [0, 1, 2].map((i) => raw.rgbCam.slice(i * 3, i * 3 + 3).map((v) => v.toFixed(4)).join(' ')).join('  |  ') +
+    matrixRows(raw.rgbCam) +
       " — LibRaw's white-balanced camera RGB → linear Rec.709 (D65 white) matrix. One matrix for every illuminant: for most cameras " +
       "Adobe's D65 ColorMatrix from LibRaw's table, for DNG a ColorMatrix from the file; no interpolation between calibration " +
       'illuminants. White balance stands in for chromatic adaptation, as gains on camera RGB rather than in a cone space such as ' +
@@ -1779,7 +1816,7 @@ function rawInfo(raw: RawImage): string[] {
   proc.push(['Demosaic', raw.kind === 'cfa' ? 'bilinear (mean of same-color neighbors)' : 'none']);
   out.push('<h2>Processing</h2>', dl2(proc), hdrInfo());
   for (const note of raw.notes) out.push(`<p class="note">${esc(note)}</p>`);
-  if (raw.kind === 'cfa' && raw.mode !== '709') out.push('<p class="note">Histogram R/G/B: exact photosite counts, one value per raw integer. Y: luminance of the demosaiced image, in bins one half-float code wide (1024 per stop).</p>');
+  if (raw.kind === 'cfa' && !isRec709(raw.mode)) out.push('<p class="note">Histogram R/G/B: exact photosite counts, one value per raw integer. Y: luminance of the demosaiced image, in bins one half-float code wide (1024 per stop).</p>');
   return out;
 }
 
@@ -1868,13 +1905,13 @@ function syncScreen() {
   // Without P3 canvases there is nothing to pick.
   screenPick.hidden = !renderer.canP3;
   const idle = !!image && !hasPrimaries(image), p3 = p3Screen.matches;
-  const key = [screenChoice, idle, p3, !!image?.raw].join();
+  const key = [screenChoice, idle, p3, !!image?.raw, !!image?.raw?.fit].join();
   if (key === screenKey) return;
   screenKey = key;
   $('screen').classList.toggle('idle', idle);
   const title =
     'The color space the RGB view is drawn in, and the gamut that the out-of-gamut marks, probe and picker test. Values and histograms never change with it.' +
-    (idle ? `\n\nNo effect now: ${image!.raw ? 'camera RGB has no primaries to convert from, so it is drawn as sRGB. Pick Linear Rec.709 primaries in the Values menu' : 'this layer has no color to convert'}.` : '');
+    (idle ? `\n\nNo effect now: ${image!.raw ? `camera RGB has no primaries to convert from, so it is drawn as sRGB. Pick ${rec709Choices(image!.raw)} in the Values menu` : 'this layer has no color to convert'}.` : '');
   screenPick.setItems(
     [
       { id: 'auto', icon: 'screen', label: 'Auto', short: `${p3 ? 'P3' : 'sRGB'} (auto)`, note: `Follows the screen the window is on, now ${p3 ? 'P3' : 'sRGB'}`, title },
@@ -1946,13 +1983,51 @@ function syncHdr() {
   );
 }
 // The sensor area and levels re-develop the RAW file.
-const levelsPick = new GroupPicker<keyof RawOptions>($('raw-levels'), (key, id) => {
+const levelsPick = new GroupPicker<'crop' | 'black' | 'white'>($('raw-levels'), (key, id) => {
   if (!image?.raw) return;
   rawOptions = { ...rawOptions, [key]: id };
-  reload?.(image.part, image.layer);
+  // The mode chosen, not image.layer: where the file can't have it, the note on that stays.
+  reload?.(image.part, rawMode);
 });
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
 const layerPick = new Picker($('layer'), (v) => reload?.(image?.part ?? 0, v));
+const lightPick = new Picker($('light'), (v) => {
+  if (!image?.raw) return;
+  rawOptions = { ...rawOptions, light: v as LightChoice };
+  reload?.(image.part, image.layer);
+}, (keepWb) => {
+  if (!image?.raw) return;
+  rawOptions = { ...rawOptions, keepWb };
+  reload?.(image.part, image.layer);
+});
+/** The Light menu: only there while the values depend on it. */
+function setLights(raw: RawImage | undefined) {
+  const fit = raw?.mode === 'fit' ? raw.fit : null;
+  lightPick.hidden = !fit;
+  if (!fit) return;
+  const title =
+    'The light the photo was taken under. It changes the values, not only how they are drawn: the camera matrix is calculated for it, ' +
+    'and a light you pick sets the white balance too, unless the switch in the menu keeps the as-shot one.\n\n' +
+    'Auto keeps the as-shot white balance and picks the light whose predicted balance is nearest. That is a guess: ' +
+    "the balance may have been set by hand, and it can't identify LED or fluorescent light. Pick the light yourself if you know it.";
+  const guessed = lightName(fit.auto.light);
+  lightPick.setItems(
+    [
+      { id: 'auto', label: 'Auto', short: `${guessed} (auto)`, title,
+        note: fit.auto.why ? `Can't guess the light of this file, so ${guessed}` : `A guess from the as-shot white balance, now ${guessed}` },
+      ...LIGHTS.map((l) => ({ ...l, title })),
+    ],
+    raw!.options.light,
+    {
+      label: 'Keep as-shot white balance',
+      title: "On: the picked light only selects the camera matrix. Off: it also sets the white balance, to the one the sensor sensitivities predict for it.\n\nTurn it on if you trust the file's balance, for example one set from a gray card.",
+      ...(!fit.asShot ? { on: false, fixed: true, note: 'The file has none' }
+        : !fit.wb ? { on: true, fixed: true, note: "This camera's data can't predict another one" }
+        : raw!.options.light === 'auto' ? { on: true, fixed: true, note: 'Auto always keeps it' }
+        : { on: raw!.options.keepWb, note: 'The light then selects only the matrix' }),
+    },
+  );
+}
 // Either one opens the sidebar. With the sidebar closed neither is lit, since neither is shown.
 const syncPanel = bindSeg('panel', () => ($('sidebar').hidden ? '' : panel), (v) => {
   panel = v as Panel;
@@ -2029,8 +2104,8 @@ function negativeMeaning(): [string, string] {
     return ['negative', 'Luminance Y below 0'];
   }
   if (mosaicShown()) return ['below black', 'A photosite below the black level: noise around black'];
-  const y = ch === 'l' || (ch === 'rgb' && raw.mode === '709');
-  if (raw.mode === '709') {
+  const y = ch === 'l' || (ch === 'rgb' && isRec709(raw.mode));
+  if (isRec709(raw.mode)) {
     return y
       ? ['negative', 'Estimated Y below 0: darker than the black level, from noise']
       : ['negative', 'A Rec.709 channel below 0: a color outside Rec.709, or noise near black'];

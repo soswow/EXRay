@@ -93,6 +93,9 @@ Rec.709
 Shot noise
 : The random variation in the arrival of light. It grows with the square root of the amount of light.
 
+Spectral sensitivities
+: How strongly the red, green and blue of a sensor respond to each wavelength of light. EXRay has [camera matrices](../raw/color.md#sensor-sensitivities) calculated from them.
+
 Spectral locus
 : The colors of light with a single wavelength. It is the curved edge of a [chromaticity diagram](../app/gamut.md).
 

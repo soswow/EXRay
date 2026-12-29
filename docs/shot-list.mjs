@@ -29,7 +29,7 @@ const picture = {
 };
 const PANEL = { info: true, infoWidth: 400 };
 const TALL = [1280, 1800];
-/** For RAW files, so that their toolbar stays on one line with the longest labels. */
+/** For RAW files, so that their toolbar stays on one line with the longest labels, without the Light menu. */
 const WIDE = [1520, 900];
 /** Part of the info panel, from one heading to another. */
 const info = (from, to) => ({ settings: PANEL, size: TALL, clip: (p) => p.section(from, to) });
@@ -205,7 +205,9 @@ export const shots = [
 
   // ---------- RAW ----------
   { name: 'raw-open', file: SPIDER, size: WIDE, settings: { mode: 'linear', rawModeChosen: '709', clip: false } },
-  { name: 'raw-mode-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('layer', 620, 230) },
+  { name: 'raw-mode-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('layer', 620, 276) },
+  { name: 'raw-light-menu', file: SPIDER, size: [1720, 900], settings: { mode: 'linear', rawModeChosen: 'fit' }, ...menu('light', 620, 480) },
+  { name: 'raw-fit-info', file: SPIDER, size: TALL, settings: { ...PANEL, rawModeChosen: 'fit' }, clip: (p) => p.rows('Fitted matrix', 'Expected error') },
   { name: 'raw-sensor-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('sensor', 620, 230) },
   {
     name: 'raw-modes', file: SPIDER, size: [760, 1100], settings: { mode: 'linear', histHeight: 140, clip: false },

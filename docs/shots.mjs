@@ -156,6 +156,14 @@ class Page {
     const b = j > 0 && hs[j] ? hs[j].getBoundingClientRect().y : el.getBoundingClientRect().bottom;
     return { x: p.x, y: a.y - 8, width: p.width, height: Math.min(b, p.bottom) - a.y + 4 };
   })()`.replaceAll('@F', from).replaceAll('@T', to ?? ''));
+  /** From one row of the info panel to another, given by their names. */
+  rows = (from, to) => this.eval(`(() => {
+    const names = [...document.querySelectorAll('#info dt')], row = (t) => names.find((e) => e.textContent === t);
+    const first = row(${JSON.stringify('@F')}), last = row(${JSON.stringify('@T')}).nextElementSibling;
+    first.scrollIntoView({ block: 'start' });
+    const p = document.querySelector('#sidebar').getBoundingClientRect(), y = first.getBoundingClientRect().y - 1;
+    return { x: p.x, y, width: p.width, height: last.getBoundingClientRect().bottom + 1 - y };
+  })()`.replaceAll('@F', from).replaceAll('@T', to));
   /** A place in the histogram, as fractions of its size. */
   async hist(fx, fy) {
     const r = await this.rect('#hist');

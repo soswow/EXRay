@@ -44,6 +44,16 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 The RAW photos and the HDRI of the veranda are by Aleksandr Motsjonov. The public RAW files that the pages link to are in [OpenImageIO-images](https://github.com/AcademySoftwareFoundation/OpenImageIO-images).
 
+## Camera sensitivities
+
+The matrices of the mode [Rec.709 from sensor sensitivities](../raw/color.md#sensor-sensitivities) are calculated from:
+
+- [rawtoaces-data](https://github.com/AcademySoftwareFoundation/rawtoaces-data): camera sensitivities, reflectances, a light and the list of camera aliases. Copyright Contributors to the rawtoaces Project, [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+- [rawtoaces](https://github.com/AcademySoftwareFoundation/rawtoaces): the CIE daylight components. Copyright Contributors to the rawtoaces Project, Apache License 2.0.
+- CIE 2019, *Colour-matching functions of CIE 1931 standard colorimetric observer*, International Commission on Illumination (CIE), Vienna, AT, [DOI 10.25039/CIE.DS.xvudnb9b](https://doi.org/10.25039/CIE.DS.xvudnb9b), used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+EXRay contains results calculated from this data and not the spectra themselves. The info panel names the creator of the sensitivities in use, and the laboratory if the file does. The [full notice](code:public/licenses/camera-fits.txt) is published with the app.
+
 ## Software
 
 EXRay is free software under the [GPL 3.0](code:LICENSE). It includes the `EXRLoader` of [three.js](https://threejs.org/) (MIT, with parts from OpenEXR under BSD-3-Clause) and [LibRaw](https://www.libraw.org/) (LGPL 2.1 or CDDL 1.0) through [libraw-wasm](https://github.com/colorhythm/libraw-wasm) (MIT).

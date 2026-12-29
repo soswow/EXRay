@@ -462,7 +462,7 @@ export const D65_XY: [number, number] = [0.3127, 0.329];
 export const isD65White = (c: number[]) => Math.abs(c[6] - D65_XY[0]) < 1e-4 && Math.abs(c[7] - D65_XY[1]) < 1e-4;
 
 /** Bradford chromatic adaptation (XYZ → XYZ) from one white to another, both as XYZ with Y = 1. */
-function bradford(from: number[], to: number[]): number[][] {
+export function bradford(from: number[], to: number[]): number[][] {
   const lms = (xyz: number[]) => BRADFORD.map((r) => r[0] * xyz[0] + r[1] * xyz[1] + r[2] * xyz[2]);
   const a = lms(from), b = lms(to);
   const scale = [0, 1, 2].map((i) => [0, 1, 2].map((j) => (i === j ? b[i] / a[i] : 0)));

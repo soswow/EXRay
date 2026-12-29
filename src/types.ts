@@ -138,11 +138,26 @@ export interface DecodedImage {
 }
 
 /** How a RAW file's sensor values are turned into RGB. */
-export type RawModeId = 'cam' | 'wb' | '709';
+export type RawModeId = 'cam' | 'wb' | '709' | 'fit';
 export const RAW_MODES: { id: RawModeId; label: string; short: string; note: string }[] = [
   { id: 'cam', label: 'Camera RGB (no WB)', short: 'Camera', note: 'As recorded: no white balance, no matrix' },
   { id: 'wb', label: 'Camera RGB × as-shot WB', short: 'Camera × WB', note: 'White balance as gains, no matrix' },
   { id: '709', label: 'Linear Rec.709 primaries (WB + rgb_cam)', short: 'Rec.709', note: "White balance, then LibRaw's camera matrix" },
+  { id: 'fit', label: 'Rec.709 from sensor sensitivities', short: 'Rec.709 (fitted)', note: 'White balance, then a matrix calculated for this camera and the light' },
+];
+/** Whether a mode's values are linear Rec.709, each a mix of all three camera channels. */
+export const isRec709 = (mode: RawModeId | undefined) => mode === '709' || mode === 'fit';
+
+/** The lights that mode 'fit' has matrices for (the keys in camera-fits.json). */
+export type LightId = 'D50' | 'D55' | 'D65' | 'D75' | 'A' | 'ISO7589';
+export type LightChoice = 'auto' | LightId;
+export const LIGHTS: { id: LightId; label: string; short: string; note: string }[] = [
+  { id: 'D50', label: 'D50', short: 'D50', note: 'CIE daylight, 5000 K: warm' },
+  { id: 'D55', label: 'D55', short: 'D55', note: 'CIE daylight, 5500 K: sun and sky' },
+  { id: 'D65', label: 'D65', short: 'D65', note: 'CIE daylight, 6500 K: average daylight' },
+  { id: 'D75', label: 'D75', short: 'D75', note: 'CIE daylight, 7500 K: bluish, as in the shade' },
+  { id: 'A', label: '2856 K (illuminant A)', short: '2856 K', note: 'CIE standard illuminant for household tungsten bulbs' },
+  { id: 'ISO7589', label: 'ISO 7589 studio tungsten', short: 'ISO 7589', note: 'Tungsten studio lamps, less orange than illuminant A' },
 ];
 
 /** Where the black level used for normalization comes from. */
@@ -156,6 +171,40 @@ export interface RawOptions {
   black: BlackSource;
   white: WhiteSource;
   crop: CropId;
+  /** The light that mode 'fit' takes its matrix for and, when it is picked, its white balance. */
+  light: LightChoice;
+  /** Mode 'fit': use the as-shot white balance with a picked light too, as Auto always does. */
+  keepWb: boolean;
+}
+
+/** What mode 'fit' uses: a matrix calculated from published sensitivities of the camera model. */
+export interface RawFit {
+  /** The light in use: the picked one, or the one Auto came to. */
+  light: LightId;
+  /**
+   * Auto's guess: the light whose predicted white balance is nearest the as-shot one, and how far
+   * off it is, in stops of R and B. Without a guess it is D65, and `why` says what is missing.
+   */
+  auto: { light: LightId; stops: [number, number] | null; why: null | 'no as-shot balance' | 'lost ratios' };
+  /** White-balanced camera RGB → linear Rec.709, row-major 3×3. */
+  matrix: number[];
+  /** R and B gains the sensitivities predict for the light, relative to G; null when they can't tell. */
+  wb: [number, number] | null;
+  /** The file's own R and B gains, relative to G, or null when it has none. */
+  asShot: [number, number] | null;
+  /** Which white balance the matrix is applied to: the light's (`wb`), or the one the other modes use. */
+  balance: 'light' | 'file';
+  /** Predicted CIEDE2000 on held-out patches, and how many patches there are. */
+  mean: number;
+  p95: number;
+  patches: number;
+  /** The camera whose sensitivities these are, and, if the file names another, how the two relate. */
+  camera: string;
+  alias: string | null;
+  /** From the header of the sensitivity file. */
+  creator: string;
+  laboratory: string | null;
+  date: string;
 }
 
 /** A rectangle on the full sensor readout, in unrotated raw coordinates. */
@@ -211,7 +260,7 @@ export interface RawImage {
    */
   ref: { black: number; white: number; range: number; name: string };
   /**
-   * Where each channel R, G, B clips, in displayed units (before rgb_cam): the lowest
+   * Where each channel R, G, B clips, in displayed units (before the camera matrix): the lowest
    * (white − black) × scale among its photosites, with that photosite's levels in DN.
    */
   clip: ({ value: number; white: number; black: number } | null)[];
@@ -248,6 +297,8 @@ export interface RawImage {
   wb: [number, number, number];
   wbSource: string;
   rgbCam: number[];
+  /** For mode 'fit'; null when the camera isn't covered or the file has no mosaic, so the mode isn't offered. */
+  fit: RawFit | null;
   /** LibRaw unpack (0 when reused from the previous decode) and our own processing. */
   timings: { unpackMs: number; developMs: number };
 }

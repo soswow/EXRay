@@ -49,7 +49,7 @@ The probe lists the raw numbers of the photosite under the cursor and its neighb
 
 ## When the mosaic isn't available
 
-Some views need all three colors, and are demosaiced at any zoom: the **Y** channel, the Log₂ mode with **Y, keep hue**, and the single channels of the Rec.709 mode.
+Some views need all three colors, and are demosaiced at any zoom: the **Y** channel, the Log₂ mode with **Y, keep hue**, and the single channels of the Rec.709 modes.
 
 Other patterns work as well, such as Fujifilm's [X-Trans](https://en.wikipedia.org/wiki/Fujifilm_X-Trans_sensor). These files have no mosaic to show:
 

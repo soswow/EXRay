@@ -1,6 +1,6 @@
 # Formulas
 
-This page has the exact arithmetic between a file and the screen. The source code is the final reference: [display.ts](code:src/display.ts), [renderer.ts](code:src/renderer.ts), [gamut.ts](code:src/gamut.ts) and [raw-process.ts](code:src/raw-process.ts).
+This page has the exact arithmetic between a file and the screen. The source code is the final reference: [display.ts](code:src/display.ts), [renderer.ts](code:src/renderer.ts), [gamut.ts](code:src/gamut.ts), [raw-process.ts](code:src/raw-process.ts) and [color-fit.mjs](code:scripts/color-fit.mjs).
 
 In the formulas, *v* is a value, and *lo* and *hi* are the ends of the [window](../app/window.md).
 
@@ -21,7 +21,7 @@ The RGB view of an EXR with other primaries than the [screen gamut](../app/displ
 3. From XYZ to linear Rec.709.
 4. If the picture is drawn in P3, from linear Rec.709 to linear P3. Both have a D65 white, so nothing is adapted. Values below 0 aren't clipped before this step.
 
-Files that store XYZ directly skip the first two steps. RAW files in the Rec.709 mode get only the fourth. The info panel prints the combined matrix.
+Files that store XYZ directly skip the first two steps. RAW files in the Rec.709 modes get only the fourth. The info panel prints the combined matrix.
 
 ## Chromaticity
 
@@ -88,11 +88,43 @@ $$
 \text{value} = \frac{\text{DN} - \text{black}_c}{\text{range}} \times \text{WB}_c
 $$
 
-*range* is the white level minus the black level of green. If G and G2 differ, it is the smaller of the two. WB is 1 in the mode Camera RGB. In the Rec.709 mode, the demosaiced values are multiplied by `rgb_cam`. Each row of this matrix adds up to 1, so a gray that is balanced stays gray.
+*range* is the white level minus the black level of green. If G and G2 differ, it is the smaller of the two. WB is 1 in the mode Camera RGB. In the Rec.709 modes, the demosaiced values are multiplied by a 3×3 matrix. This is `rgb_cam` from LibRaw or one of the [matrices below](#fitted-camera-matrices). Each row of these matrices adds up to 1, so a gray that is balanced stays gray.
 
 $$
 \text{Engineering DR} = \log_2 \frac{\text{white} - \text{black}}{\sigma}
 $$
+
+(fitted-camera-matrices)=
+## Fitted camera matrices
+
+The mode [Rec.709 from sensor sensitivities](../raw/color.md#sensor-sensitivities) takes its matrix from a table with one entry for each camera and light. The table is part of EXRay, and nothing is fitted in the browser. [color-fit.mjs](code:scripts/color-fit.mjs) has the calculation.
+
+**Data.** The sensitivities, the spectra of 190 surface colors, the ISO 7589 light and the CIE 1931 observer come from [rawtoaces-data](https://github.com/AcademySoftwareFoundation/rawtoaces-data), at commit `e9b8503`. Everything is calculated from 380 to 780 nm in steps of 5 nm.
+
+**Lights.** D50 to D75 follow the CIE's [method for daylight](https://en.wikipedia.org/wiki/Standard_illuminant#Computation), with the components S₀, S₁ and S₂ from [rawtoaces](https://github.com/AcademySoftwareFoundation/rawtoaces). The nominal temperature is multiplied by 1.4388 / 1.438, so D65 is at 6504 K, and the factors M₁ and M₂ are rounded to three decimals. Illuminant A follows its definition, a black body at 2848 K with c₂ = 1.435 × 10⁻² m·K. That is 2856 K with today's c₂.
+
+**Camera.** The response of channel c to a surface with the reflectance *R*, in light with the spectrum *S*, is divided by its response to a perfect white. This is the white balance:
+
+$$
+\text{rgb}_c = \frac{\sum_\lambda s_c(\lambda)\, S(\lambda)\, R(\lambda)}{\sum_\lambda s_c(\lambda)\, S(\lambda)}
+$$
+
+The ratios between the sums below the line for green, red and blue are the white balance that the sensitivities predict. A light you pick applies these factors, unless **Keep as-shot white balance** is on. The Light menu's **Auto** applies those in the file and compares the two. It takes the light with the smallest distance, which is the root of the summed squares of the differences in red and blue, in stops.
+
+**Reference.** The XYZ of the same surface in the same light, adapted from the white of the light to D65 with the [Bradford](http://www.brucelindbloom.com/index.html?Eqn_ChromAdapt.html) method.
+
+**Fit.** Both are converted to L\*a\*b\* with a D65 white, the camera's values through the matrix and the primaries of Rec.709. The matrix is the one with the smallest sum of squared differences in L\*, a\* and b\* over all 190 colors. Its rows have to add up to 1, which leaves six free numbers. They are found with the [Levenberg–Marquardt](https://en.wikipedia.org/wiki/Levenberg%E2%80%93Marquardt_algorithm) method.
+
+**Expected error.** The colors are split into ten groups. Each group is tested with a matrix that was fitted to the other nine. The error is the [CIEDE2000](https://hajim.rochester.edu/ece/sites/gsharma/ciede2000/) difference with all weights at 1. EXRay shows its mean and its 95th percentile over the 190 colors. These are predictions from the published data for exactly this light. No chart was photographed for them.
+
+To make the table again, or to test another matrix on the same colors, run:
+
+```bash
+node scripts/fit-cameras.mjs
+node scripts/fit-cameras.mjs --compare "Canon EOS R6" 1.7472 -0.8486 0.1014 -0.1794 1.6553 -0.4759 0.0018 -0.6074 1.6056
+```
+
+The nine numbers are a matrix from white-balanced camera RGB to linear Rec.709, row by row. Those above are LibRaw's `rgb_cam` for the R6, as the info panel shows it.
 
 ## Precision
 

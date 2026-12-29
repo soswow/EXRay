@@ -2,7 +2,7 @@
  * Camera RAW decoding via LibRaw (WebAssembly).
  *
  * LibRaw only unpacks the file. Black subtraction, normalization, white balance, demosaicing and
- * the camera → Rec.709 matrix are done here, so every step is known and the original integer
+ * applying the camera → Rec.709 matrix are done here, so every step is known and the original integer
  * sensor values stay available for the pixel probe and the mosaic view.
  *
  * Every level that could be used for normalization is collected with where it came from (the
@@ -11,8 +11,10 @@
  */
 import wasmUrl from '@colorhythm/libraw-wasm/libraw.wasm?url';
 import type { LibRaw as LibRawClass } from '@colorhythm/libraw-wasm';
+import { matchCamera, resolveFit, type CameraMatch } from './camera-fits';
 import { exactHistogram } from './histogram';
 import { demosaic, lcm, maskedNoise, maskedRegions, minimalPeriod, orientCell, orientPixels, patternName, shiftCell, uprightOrigin, type MaskedNoise } from './raw-process';
+import { isRec709, LIGHTS } from './types';
 import type {
   BlackSource,
   ChannelHistogram,
@@ -75,6 +77,10 @@ interface Unpacked {
   /** White balance multipliers for R, G, B, normalized to G = 1. */
   wb: [number, number, number];
   wbSource: string;
+  /** Whether that is the file's own white balance. */
+  wbAsShot: boolean;
+  /** The camera's entry in the table of fitted matrices, if it has one. */
+  camera: CameraMatch | null;
   /** Camera RGB (white balanced) → linear sRGB/Rec.709, row-major 3×3. */
   rgbCam: number[];
   pattern: string;
@@ -203,7 +209,8 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
   // White balance: as-shot multipliers, else daylight; normalized to green.
   let mul = [0, 1, 2].map((i) => lr.getCamMul(i));
   let wbSource = 'as shot (LibRaw cam_mul)';
-  if (!(mul[0] > 0 && mul[1] > 0 && mul[2] > 0)) {
+  const wbAsShot = mul[0] > 0 && mul[1] > 0 && mul[2] > 0;
+  if (!wbAsShot) {
     mul = [0, 1, 2].map((i) => lr.getPreMul(i));
     wbSource = 'daylight (LibRaw pre_mul)';
   }
@@ -257,7 +264,8 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     whiteByColor.normal = four(canon.levels.normal);
   }
 
-  const common = { fileId, wb, wbSource, rgbCam, make, model, attributes, notes, whites, whiteByColor };
+  const camera = matchCamera([[make, model], [ip.normalized_make, ip.normalized_model]]);
+  const common = { fileId, wb, wbSource, wbAsShot, camera, rgbCam, make, model, attributes, notes, whites, whiteByColor };
 
   const raw = filters && !ip.is_foveon ? lr.getRawImage() : null;
   const oddLayout = width > rawW - left || height > rawH - top || left < 0 || top < 0;
@@ -476,13 +484,18 @@ export function defaultBlack(u: Pick<Unpacked, 'cellBlacks'>): BlackSource {
   return m && l && m.every((v, i) => Math.abs(v - l[i]) < 1) ? 'masked' : 'libraw';
 }
 
-function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDecoded {
+function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawDecoded {
   // Options fall back to LibRaw's choices when a source isn't available for this file.
   const area = u.areas.find((a) => a.id === opts.crop) ?? u.areas.find((a) => a.id === defaultCrop(u.areas))!;
   const blackId: BlackSource = opts.black && u.cellBlacks[opts.black] ? opts.black : defaultBlack(u);
   const whiteId: WhiteSource = opts.white && (opts.white === 'data' || u.whiteByColor[opts.white]) ? opts.white : 'libraw';
   const n = u.channels;
   const cfa = u.kind === 'cfa';
+  // Sensitivities describe what the sensor recorded. Without a mosaic, another program or LibRaw
+  // has processed the values (linear DNG, sRAW), whatever camera the file names.
+  const light = opts.light ?? 'auto', keepWb = opts.keepWb ?? false;
+  const fit = cfa && u.camera ? resolveFit(u.camera, light, u.wbAsShot ? u.wb : null, keepWb) : null;
+  const mode = asked === 'fit' && !fit ? '709' : asked;
 
   // Crop (unrotated); the cell is re-anchored at the area's top-left.
   let W = area.w, H = area.h;
@@ -535,7 +548,11 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
   const whiteByColor = whiteId === 'data' ? dataMax.map((v) => v || 1) : u.whiteByColor[whiteId]!;
   const cellWhite = cellColor.map((c) => whiteByColor[c]);
 
-  const wb: [number, number, number] = mode === 'cam' ? [1, 1, 1] : u.wb;
+  // The file's white balance, unless the light picked for the fitted matrix sets its own.
+  const lightWb = mode === 'fit' && fit!.balance === 'light' ? fit!.wb! : null;
+  const balance: [number, number, number] = lightWb ? [lightWb[0], 1, lightWb[1]] : u.wb;
+  const wbSource = lightWb ? `predicted from the sensor sensitivities for ${LIGHTS.find((l) => l.id === fit!.light)!.label}` : u.wbSource;
+  const wb: [number, number, number] = mode === 'cam' ? [1, 1, 1] : balance;
   const chOf = (c: number) => (c === 3 ? 1 : c);
   // One scale for every photosite: 1.0 is the green white level. Each photosite keeps its own
   // black, but no channel is stretched to its own white, so channel ratios stay as recorded
@@ -583,9 +600,9 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
     return { max, atMax: atMaxK, min, atOrBelowBlack: low, count };
   });
 
-  // Exact photosite histograms of the values shown (not in Rec.709 mode, where R/G/B are mixed).
+  // Exact photosite histograms of the values shown (not in the Rec.709 modes, where R/G/B are mixed).
   let photositeHistograms: RawDecoded['photositeHistograms'];
-  if (mode !== '709') {
+  if (!isRec709(mode)) {
     const per = [0, 1, 2].map((k) => {
       const vals: number[] = [], cnt: number[] = [], steps: number[] = [], sources: DnSource[] = [];
       counts.forEach((h, i) => {
@@ -613,10 +630,11 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
   if (rotated) [W, H] = [H, W];
   const oColor = oc.map((c) => c[0]), oBlack = oc.map((c) => c[1]), oScale = oc.map((c) => c[2]), oWhite = oc.map((c) => c[3]);
 
-  // Luminance weights: Y of the Rec.709 result, expressed on whatever RGB `data` holds.
+  // Luminance weights: Y of the Rec.709 result, expressed on whatever RGB `data` holds. For camera
+  // RGB that takes LibRaw's matrix, which every camera has.
   const yCam = [0, 1, 2].map((j) => REC709[0] * u.rgbCam[j] + REC709[1] * u.rgbCam[3 + j] + REC709[2] * u.rgbCam[6 + j]);
   const lumaWeights: [number, number, number] =
-    mode === '709' ? REC709 : mode === 'wb' ? [yCam[0], yCam[1], yCam[2]] : [yCam[0] * u.wb[0], yCam[1] * u.wb[1], yCam[2] * u.wb[2]];
+    isRec709(mode) ? REC709 : mode === 'wb' ? [yCam[0], yCam[1], yCam[2]] : [yCam[0] * u.wb[0], yCam[1] * u.wb[1], yCam[2] * u.wb[2]];
 
   const data = new Float32Array(W * H * 4);
   if (cfa) {
@@ -641,8 +659,8 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
     }
   }
 
-  if (mode === '709') {
-    const m = u.rgbCam;
+  if (isRec709(mode)) {
+    const m = mode === 'fit' ? fit!.matrix : u.rgbCam;
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i], g = data[i + 1], b = data[i + 2];
       data[i] = m[0] * r + m[1] * g + m[2] * b;
@@ -652,7 +670,13 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
   }
 
   const notes = [...u.notes];
-  if (mode === '709' && cfa) notes.push('The mosaic view shows white-balanced photosites; the camera matrix needs all three channels, so it only applies to the demosaiced view.');
+  if (mode !== asked) {
+    notes.push(
+      `Rec.709 from sensor sensitivities isn't available for this file: ${u.camera ? 'its values are no longer those of the sensor, because it has no mosaic' : 'rawtoaces-data has no sensitivities for this camera'}. ` +
+        "LibRaw's Rec.709 is shown instead. Your choice is kept for other files.",
+    );
+  }
+  if (isRec709(mode) && cfa) notes.push('The mosaic view shows white-balanced photosites; the camera matrix needs all three channels, so it only applies to the demosaiced view.');
   return {
     width: W,
     height: H,
@@ -672,7 +696,7 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
       cellWhite: oWhite,
       ref,
       clip,
-      options: { black: blackId, white: whiteId, crop: area.id },
+      options: { black: blackId, white: whiteId, crop: area.id, light, keepWb },
       defaultBlack: defaultBlack(u),
       blacks: u.blacks,
       whites,
@@ -694,9 +718,10 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
         rowSigma: u.noise.rowSigma,
         colSigma: u.noise.colSigma,
       },
-      wb: u.wb,
-      wbSource: u.wbSource,
+      wb: balance,
+      wbSource,
       rgbCam: u.rgbCam,
+      fit,
       timings: { unpackMs: 0, developMs: 0 },
     },
   };

@@ -19,7 +19,7 @@ Hold the cursor over the image to read the pixel under it. When the [color picke
 : The luminance, calculated by EXRay and rounded to five digits.
 
 **Rec.709** or **P3-D65**
-: The second column shows the color after conversion to the primaries of the [screen gamut](display.md#screen-gamut). It appears when the file has other primaries. RAW files in the Rec.709 mode have a line for this when the picture is drawn in P3.
+: The second column shows the color after conversion to the primaries of the [screen gamut](display.md#screen-gamut). It appears when the file has other primaries. RAW files in the Rec.709 modes have a line for this when the picture is drawn in P3.
 
 **gamut**
 : Whether the color can be shown with those primaries. If it can't, the line names the channels that are below 0.

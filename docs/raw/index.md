@@ -22,11 +22,11 @@ Open [RAW_CANON_EOS_7D.CR2](try-raw:RAW_CANON_EOS_7D.CR2) (22 MB). The collectio
 
 **3. Divide by the range of green.** All photosites are divided by the same number, the white level minus the black level of green. The value 1 is therefore where green clips. Using one number for all colors keeps the ratios between them as the sensor recorded them.
 
-**4. Apply white balance.** The camera saved a factor for each color that makes gray come out as gray in the light of the scene. Green has the factor 1. You can [turn this step off](color.md).
+**4. Apply white balance.** The camera saved a factor for each color that makes gray come out as gray in the light of the scene. Green has the factor 1. You can [turn this step off](color.md), or for some cameras set the balance for a [kind of light](color.md#light).
 
 **5. Demosaic.** The two missing colors of every pixel are estimated from its neighbors. When you zoom in far enough, EXRay skips this step and shows the [photosites themselves](mosaic.md).
 
-**6. Convert to Rec.709.** This is optional. A matrix for the camera model turns [camera RGB into the screen's primaries](color.md).
+**6. Convert to Rec.709.** This is optional. A matrix for the camera model turns [camera RGB into the screen's primaries](color.md). It comes from LibRaw or, for some cameras, from [published sensitivities of the sensor](color.md#sensor-sensitivities).
 
 In one line, for a photosite of the color c:
 
@@ -56,10 +56,13 @@ The info panel prints this formula with the numbers for your file, and the probe
 : Explained under [Noise and dynamic range](noise.md).
 
 **White balance**
-: The factors used, which are those that the camera saved with the photo.
+: The factors used, and where they come from. They are those that the camera saved with the photo, unless you pick a [light](color.md#light).
 
 **rgb_cam**
-: The matrix of the last step, explained under [Turning sensor values into RGB](color.md).
+: LibRaw's matrix for the last step, explained under [Turning sensor values into RGB](color.md#linear-rec-709-primaries).
+
+**Fitted matrix**, **Light**, **Sensitivities**, **Fit** and **Expected error**
+: These replace **rgb_cam** in the mode [Rec.709 from sensor sensitivities](color.md#sensor-sensitivities).
 
 **Demosaic**
 : The method. EXRay takes the mean of the nearest photosites of the same color (bilinear). It is simple and predictable, and shows more color fringes at fine detail than the methods of a [RAW developer](https://rawpedia.pixls.us/demosaicing/).
@@ -70,7 +73,7 @@ In the camera modes, the histogram axis and the window are labeled in green DN, 
 
 After white balance, a red photosite at the same place on the axis has a different raw number, because its value was multiplied. The tooltip of the histogram names the actual DN of each curve.
 
-In the Rec.709 mode, every value is a mixture of three colors, so there is no DN to show. The axis then has only the multiples of green white. The same goes for files whose integers were calculated by LibRaw, such as Canon sRAW.
+In the Rec.709 modes, every value is a mixture of three colors, so there is no DN to show. The axis then has only the multiples of green white. The same goes for files whose integers were calculated by LibRaw, such as Canon sRAW.
 
 ## What EXRay leaves out
 
