@@ -225,6 +225,8 @@ export interface RawImage {
   /** Sensor areas that can be shown, and the full readout size. */
   areas: RawArea[];
   rawSize: [number, number];
+  /** Top-left of the shown area on the full readout, both upright: the same photosite in every area. */
+  origin: [number, number];
   /** Raw integer statistics of the shown area per CFA color R, G (both), B. */
   dnStats: { max: number; atMax: number; min: number; atOrBelowBlack: number; count: number }[];
   /** False when `dn` holds LibRaw's output integers (sRAW, LibRaw-demosaiced layouts), not the file's. */

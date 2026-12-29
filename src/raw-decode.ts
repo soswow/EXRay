@@ -12,7 +12,7 @@
 import wasmUrl from '@colorhythm/libraw-wasm/libraw.wasm?url';
 import type { LibRaw as LibRawClass } from '@colorhythm/libraw-wasm';
 import { exactHistogram } from './histogram';
-import { demosaic, lcm, maskedNoise, maskedRegions, minimalPeriod, orientCell, orientPixels, patternName, shiftCell, type MaskedNoise } from './raw-process';
+import { demosaic, lcm, maskedNoise, maskedRegions, minimalPeriod, orientCell, orientPixels, patternName, shiftCell, uprightOrigin, type MaskedNoise } from './raw-process';
 import type {
   BlackSource,
   ChannelHistogram,
@@ -669,6 +669,7 @@ function develop(u: Unpacked, mode: RawModeId, opts: Partial<RawOptions>): RawDe
       whites,
       areas: u.areas,
       rawSize: [u.srcW, u.srcH],
+      origin: uprightOrigin(u.flip, u.srcW, u.srcH, area),
       dnStats,
       pattern: u.pattern,
       make: u.make,

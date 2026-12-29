@@ -52,6 +52,20 @@ export function orientation(flip: number, W: number, H: number) {
   }
 }
 
+/** Where the top-left pixel of an area ends up once the full W × H readout is rotated upright. */
+export function uprightOrigin(flip: number, W: number, H: number, a: { x: number; y: number; w: number; h: number }): [number, number] {
+  switch (flip) {
+    case 3:
+      return [W - a.x - a.w, H - a.y - a.h];
+    case 5:
+      return [a.y, W - a.x - a.w];
+    case 6:
+      return [H - a.y - a.h, a.x];
+    default:
+      return [a.x, a.y];
+  }
+}
+
 /** Rotates interleaved 16-bit pixels (n values each). */
 export function orientPixels<T extends Uint16Array<ArrayBuffer>>(src: T, W: number, H: number, n: number, flip: number): Uint16Array<ArrayBuffer> {
   const o = orientation(flip, W, H);

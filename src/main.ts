@@ -5,8 +5,11 @@ import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-he
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, rawReadout, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
-import { Picker } from './picker';
+import { isPanPress } from './pan-input';
+import { iconSvg, Picker } from './picker';
 import { Renderer, type HoverRanges } from './renderer';
+import { SampleOverlay, type PlacedSample } from './sample-overlay';
+import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
 import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type WorkerRequest, type WorkerResponse } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -186,7 +189,12 @@ let xScaleChosen: XScale = pick('histX', oneOf<XScale>(['log', 'linear', 'sqrt']
 hist.setXScale(xScaleChosen);
 const savedChannels = pick('histChannels', (v): v is ChannelKey[] => Array.isArray(v) && v.length > 0 && v.every(oneOf<ChannelKey>(['L', 'R', 'G', 'B'])), null);
 if (savedChannels) hist.channels = new Set(savedChannels);
-$('info').hidden = !pick('info', isBool, false);
+/** What the sidebar shows, when it is open. */
+type Panel = 'info' | 'picker';
+let panel: Panel = pick('panel', oneOf<Panel>(['info', 'picker']), 'info');
+$('sidebar').hidden = !pick('info', isBool, false);
+/** The color picker is on: the image is for picking samples, and dragging no longer pans it. */
+const picking = () => panel === 'picker' && !$('sidebar').hidden;
 const savedHistH = pick('histHeight', (v): v is number => typeof v === 'number' && Number.isFinite(v), null);
 if (savedHistH) document.body.style.setProperty('--hist-h', `${Math.min(window.innerHeight * 0.8, Math.max(140, savedHistH))}px`);
 const MIN_INFO_W = 240;
@@ -214,7 +222,8 @@ function saveSettings() {
     histY: hist.yScale,
     histPerSqrt: hist.countPer,
     histChannels: [...hist.channels],
-    info: !$('info').hidden,
+    info: !$('sidebar').hidden,
+    panel,
     histHeight: Number.isFinite(histH) ? histH : undefined,
     infoWidth: Number.isFinite(infoW) ? infoW : undefined,
   });
@@ -255,7 +264,7 @@ function render() {
     canvas.height = h;
   }
   if (!image) return;
-  if (pointer) updateProbe(pointer);
+  updateProbe();
   renderer.render(
     { scale: view.scale * dpr, offsetX: view.x * dpr, offsetY: view.y * dpr },
     drawParams(image),
@@ -380,6 +389,11 @@ function setImage(img: DecodedImage, keepView: boolean) {
   renderer.setMosaic(img.raw?.kind === 'cfa' ? mosaicTable(img.width, img.height, img.raw) : null);
   const first = image === null;
   image = img;
+  if (!keepView || first) {
+    samples = loadSamples(img.name);
+    draft = press = null;
+  }
+  $('reading').style.minHeight = '';
   $('empty').hidden = true;
   $('filename').textContent = img.name;
   $('filename').title = img.name;
@@ -545,91 +559,158 @@ viewport.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 let pan: { x: number; y: number; vx: number; vy: number } | null = null;
+/** A left press while picking: a click so far, or dragging out an area. `at` is the image point pressed. */
+let press: { x: number; y: number; at: [number, number]; dragging: boolean } | null = null;
+/** How far the pointer moves before a press is a drag, in CSS px. */
+const DRAG_START = 4;
+
+/** Where a pointer event is on the image, in image px. */
+function imagePoint(e: { clientX: number; clientY: number }): [number, number] {
+  const r = viewport.getBoundingClientRect();
+  return [(e.clientX - r.left - view.x) / view.scale, (e.clientY - r.top - view.y) / view.scale];
+}
+
 viewport.addEventListener('pointerdown', (e) => {
-  if (!image || e.button !== 0 || (e.target as HTMLElement).closest('button, .error')) return;
-  pan = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+  if (!image || (e.target as HTMLElement).closest('button, .error')) return;
+  if (isPanPress(e) || (e.button === 0 && !picking())) {
+    pan = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+    viewport.classList.add('panning');
+  } else if (e.button === 0) press = { x: e.clientX, y: e.clientY, at: imagePoint(e), dragging: false };
+  else return;
   viewport.setPointerCapture(e.pointerId);
-  viewport.classList.add('panning');
 });
 viewport.addEventListener('pointermove', (e) => {
+  pointer = { clientX: e.clientX, clientY: e.clientY };
   if (pan) {
     view.x = pan.vx + e.clientX - pan.x;
     view.y = pan.vy + e.clientY - pan.y;
     requestRender();
+  } else if (press) {
+    press.dragging ||= Math.hypot(e.clientX - press.x, e.clientY - press.y) >= DRAG_START;
+    if (press.dragging) dragArea(press.at, imagePoint(e));
   }
-  pointer = { clientX: e.clientX, clientY: e.clientY };
-  updateProbe(pointer);
+  updateProbe();
 });
-const endPan = (e: PointerEvent) => {
-  if (!pan) return;
-  pan = null;
+const endPress = (e: PointerEvent) => {
+  const p = press;
+  if (!pan && !p) return;
+  pan = press = null;
   viewport.releasePointerCapture(e.pointerId);
   viewport.classList.remove('panning');
+  if (!p) return;
+  if (e.type === 'pointercancel') draft = null;
+  else if (!p.dragging) pickPixel(p.at);
+  else if (draft && samples.some((s) => sameRect(s.rect, draft!.rect))) draft = null; // already a sample
+  updateProbe();
 };
-viewport.addEventListener('pointerup', endPan);
-viewport.addEventListener('pointercancel', endPan);
+viewport.addEventListener('pointerup', endPress);
+viewport.addEventListener('pointercancel', endPress);
 viewport.addEventListener('pointerleave', () => {
   pointer = null;
-  $('probe').hidden = true;
-  hist.setProbe(null);
+  updateProbe();
 });
-viewport.addEventListener('dblclick', () => fitImage());
+// While picking, two quick clicks are two samples.
+viewport.addEventListener('dblclick', () => !picking() && fitImage());
 
 // ---------- pixel probe ----------
 
 /** Where the pointer is over the image; the probe is redone there when the view or image changes. */
 let pointer: { clientX: number; clientY: number } | null = null;
 
-function updateProbe(e: { clientX: number; clientY: number }) {
+/** Shows the pixel under the pointer: over the image, or in the color picker panel when that is open. */
+function updateProbe() {
   if (!image) return;
-  const r = viewport.getBoundingClientRect();
-  const x = Math.floor((e.clientX - r.left - view.x) / view.scale);
-  const y = Math.floor((e.clientY - r.top - view.y) / view.scale);
+  const [x, y] = pointer ? imagePoint(pointer).map(Math.floor) : [-1, -1];
+  const pixel = x >= 0 && y >= 0 && x < image.width && y < image.height ? readPixel(image, x, y) : null;
+  hist.setProbe(pixel?.marks ?? null);
   const probe = $('probe');
-  if (x < 0 || y < 0 || x >= image.width || y >= image.height) {
-    probe.hidden = true;
-    hist.setProbe(null);
-    return;
-  }
-  const i = ((image.height - 1 - y) * image.width + x) * 4;
-  const d = image.data;
-  const [R, G, B, A] = [d[i], d[i + 1], d[i + 2], d[i + 3]];
-  const w = image.lumaWeights;
-  const L = w[0] * R + w[1] * G + w[2] * B;
-  const raw = image.raw;
-  if (raw) return rawProbe(probe, raw, x, y, R, G, B, L);
-  const part = image.parts[image.part];
-  // Stored values get every digit they need in their channel's pixel type. Computed ones (Y, and
-  // RGB from luminance/chroma files) get five.
-  const map = part?.layers.find((l) => l.id === image!.layer)?.map ?? {};
+  probe.hidden = !pixel || picking();
+  if (!probe.hidden) probe.innerHTML = pixel!.lines.join('\n');
+  if (picking()) updatePicker(pixel?.lines ?? null);
+  else overlay.hide();
+}
+
+/** A channel as the probe lists it: its letter in the image's data (L is luminance, or the only one) and its name. */
+interface ShownChannel {
+  k: ChannelKey | 'A';
+  label: string;
+}
+function shownChannels(img: DecodedImage): ShownChannel[] {
+  const chroma = img.parts[img.part]?.chromaticities;
+  const list: ShownChannel[] =
+    img.luminanceOnly ? [{ k: 'L', label: grayName(img) }]
+    // CIE XYZ files store X, Y, Z as R, G, B; Y is the luminance.
+    : (['R', 'G', 'B'] as const).map((k, c) => ({ k, label: !dataRgb(img) && chroma && isXyz(chroma) ? 'XYZ'[c] : k }));
+  if (!img.luminanceOnly && !dataRgb(img) && !(chroma && isXyz(chroma))) list.push({ k: 'L', label: 'Y' });
+  if (img.hasAlpha) list.push({ k: 'A', label: 'A' });
+  return list;
+}
+
+/** The pixel's stored values, and its luminance (L), or the channel itself when there is just one. */
+function pixelValues(img: DecodedImage, x: number, y: number) {
+  const i = ((img.height - 1 - y) * img.width + x) * 4;
+  const [R, G, B, A] = img.data.subarray(i, i + 4);
+  const w = img.lumaWeights;
+  return { R, G, B, A, L: img.luminanceOnly ? R : w[0] * R + w[1] * G + w[2] * B };
+}
+
+/** Five digits, for numbers that aren't in the file. */
+const fmtComputed = (v: number) => (Number.isFinite(v) ? fmtDigits(Number(v.toPrecision(5))) : fmtValue(v));
+/** RAW values: a fixed five decimals. */
+const fmtRaw = (v: number) => (Number.isFinite(v) ? v.toFixed(5) : fmtValue(v));
+
+/**
+ * EXR: how to write a channel's values. Stored ones get every digit they need in their channel's
+ * pixel type. Computed ones (Y, and RGB from luminance/chroma files) get five.
+ */
+function storedFormat(img: DecodedImage) {
+  const part = img.parts[img.part];
+  const map = part?.layers.find((l) => l.id === img.layer)?.map ?? {};
   const typeOf = (to: string) => part?.channels.find((c) => map[c.name] === to)?.pixelType;
-  const computed = (v: number) => (Number.isFinite(v) ? fmtDigits(Number(v.toPrecision(5))) : fmtValue(v));
-  const stored = (v: number, to: string) => (typeOf(to) === undefined ? computed(v) : fmtStored(v, typeOf(to)!));
+  const fmt = (v: number, k: ChannelKey | 'A') => {
+    const type = k === 'L' ? (img.luminanceOnly ? typeOf('Y') : undefined) : typeOf(k);
+    return type === undefined ? fmtComputed(v) : fmtStored(v, type);
+  };
   const width = Math.max(...(part?.channels ?? []).filter((c) => map[c.name]).map((c) => STORED_WIDTH[c.pixelType] ?? 15), 11);
+  return { fmt, width };
+}
+
+/** Whether the RGB view draws colors (false color shows Y only). */
+const colorsShown = () => params.channel === 'rgb' && params.mode !== 'false';
+/** What the RGB view gets for file RGB values: linear Rec.709, where the file's RGB is something else. */
+const toScreenRgb = (img: DecodedImage, [R, G, B]: number[]) => {
+  const m = img.displayMatrix;
+  return m ? [0, 1, 2].map((r) => m[r * 3] * R + m[r * 3 + 1] * G + m[r * 3 + 2] * B) : [R, G, B];
+};
+/** The gamut to test in screenLines: only Rec.709 has one. Camera RGB goes to the screen as it is, with no conversion. */
+const gamutOf = (img: DecodedImage) =>
+  img.raw ? (img.raw.mode === '709' ? 'rec709' : 'camera RGB, drawn unconverted') : img.dataKind || img.luminanceOnly ? null : 'rec709';
+
+/** What the probe says about a pixel, as lines of HTML, and its marks on the histogram. */
+interface PixelReading {
+  lines: string[];
+  marks: Partial<Record<ChannelKey, number>> | null;
+}
+function readPixel(img: DecodedImage, x: number, y: number): PixelReading {
+  const px = pixelValues(img, x, y);
+  const { R, G, B, L } = px;
+  if (img.raw) return readRawPixel(img, img.raw, x, y, R, G, B, L);
+  const { fmt, width } = storedFormat(img);
   // What the RGB view makes of the pixel: linear Rec.709 (where the file's RGB is something else),
   // then the code values on screen.
-  const m = image.displayMatrix;
-  const onScreen = params.channel === 'rgb' && params.mode !== 'false';
-  const disp = m ? [0, 1, 2].map((r) => m[r * 3] * R + m[r * 3 + 1] * G + m[r * 3 + 2] * B) : [R, G, B];
-  const row = (k: string, v: number, label = k, text = stored(v, k === 'L' ? 'Y' : k)) => {
-    const c = 'RGB'.indexOf(k);
-    const line = `<span class="k${k}">${label}</span> ${text.padStart(width)}`;
-    if (!onScreen || !m || c < 0) return line;
-    return `${line}   <span class="k${k}">${k}</span> <span class="${disp[c] < 0 ? 'out' : ''}">${computed(disp[c]).padStart(11)}</span>`;
-  };
+  const m = img.displayMatrix;
+  const onScreen = colorsShown();
+  const disp = toScreenRgb(img, [R, G, B]);
   const lines = [coordLine(x, y)];
   if (onScreen && m) lines.push(`<span class="ev">  ${'file'.padStart(width)}     ${'Rec.709'.padStart(11)}</span>`);
-  const chroma = part?.chromaticities;
-  if (image.luminanceOnly) lines.push(row('L', R, escapeHtml(grayName(image))));
-  else if (dataRgb(image)) lines.push(row('R', R), row('G', G), row('B', B));
-  // CIE XYZ files store X, Y, Z as R, G, B; Y is the luminance.
-  else if (chroma && isXyz(chroma)) lines.push(row('R', R, 'X'), row('G', G, 'Y'), row('B', B, 'Z'));
-  else lines.push(row('R', R), row('G', G), row('B', B), row('L', L, 'Y', computed(L)));
-  if (image.hasAlpha) lines.push(row('A', A));
-  if (onScreen) lines.push(...screenLines(image, disp, L, image.dataKind || image.luminanceOnly ? null : 'rec709'));
-  probe.innerHTML = lines.join('\n');
-  probe.hidden = false;
-  hist.setProbe(image.luminanceOnly ? { L: R } : dataRgb(image) ? { R, G, B } : { R, G, B, L });
+  for (const { k, label } of shownChannels(img)) {
+    const c = 'RGB'.indexOf(k);
+    let line = `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k).padStart(width)}`;
+    if (onScreen && m && c >= 0) line += `   <span class="k${k}">${k}</span> <span class="${disp[c] < 0 ? 'out' : ''}">${fmtComputed(disp[c]).padStart(11)}</span>`;
+    lines.push(line);
+  }
+  if (onScreen) lines.push(...screenLines(img, disp, L, gamutOf(img)));
+  return { lines, marks: img.luminanceOnly ? { L } : dataRgb(img) ? { R, G, B } : { R, G, B, L } };
 }
 
 /**
@@ -674,15 +755,14 @@ function coordLine(x: number, y: number) {
   return `x ${pad(x, x0, img.width)}  y ${pad(y, y0, img.height)}`;
 }
 
-function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: number, G: number, B: number, L: number) {
+function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R: number, G: number, B: number, L: number): PixelReading {
   const names = ['R', 'G', 'B', 'G2'];
   const chOf = (c: number) => (c === 3 ? 1 : c);
-  const { width: w, height: h } = image!;
+  const { width: w, height: h } = img;
   const lines = [coordLine(x, y)];
-  const val = (v: number) => (Number.isFinite(v) ? v.toFixed(5) : fmtValue(v)).padStart(9);
-  const onScreen = params.channel === 'rgb' && params.mode !== 'false';
-  // Only Rec.709 mode has a gamut. Camera RGB goes to the screen as it is, with no conversion.
-  const gamut = raw.mode === '709' ? 'rec709' : 'camera RGB, drawn unconverted';
+  const val = (v: number) => fmtRaw(v).padStart(9);
+  const onScreen = colorsShown();
+  const gamut = gamutOf(img);
 
   if (raw.kind === 'linear') {
     // Three raw integers per pixel, nothing interpolated.
@@ -690,11 +770,8 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
     lines.push(`<span class="ev">${head}     value${raw.mode === '709' ? ' (Rec.709)' : ''}</span>`);
     [R, G, B].forEach((v, c) => lines.push(`<span class="k${names[c]}">${names[c]}</span> ${String(raw.dn[(y * w + x) * 3 + c]).padStart(7)} ${val(v)}`));
     lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">est. luminance</span>`);
-    if (onScreen) lines.push(...screenLines(image!, [R, G, B], L, gamut));
-    probe.innerHTML = lines.join('\n');
-    probe.hidden = false;
-    hist.setProbe({ R, G, B, L });
-    return;
+    if (onScreen) lines.push(...screenLines(img, [R, G, B], L, gamut));
+    return { lines, marks: { R, G, B, L } };
   }
 
   // The 3×3 photosites around the cursor, as raw integers in their own colors.
@@ -724,12 +801,9 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
 
   if (mosaicShown()) {
     // Drawn in its own color only: one channel, whatever the others would be here.
-    if (onScreen) lines.push(...screenLines(image!, [0, 1, 2].map((c) => (c === chOf(site) ? v : 0)), v, 'one photosite, one channel'));
-    probe.innerHTML = lines.join('\n');
-    probe.hidden = false;
+    if (onScreen) lines.push(...screenLines(img, [0, 1, 2].map((c) => (c === chOf(site) ? v : 0)), v, 'one photosite, one channel'));
     // In Rec.709 mode the histogram's R/G/B are Rec.709 channels: a camera photosite has no place there.
-    hist.setProbe(raw.mode === '709' ? null : { [names[chOf(site)]]: v });
-    return;
+    return { lines, marks: raw.mode === '709' ? null : { [names[chOf(site)]]: v } };
   }
   // Demosaiced values: only the photosite's own channel is measured; the others are bilinear means.
   const mixed = raw.mode === '709';
@@ -739,10 +813,272 @@ function rawProbe(probe: HTMLElement, raw: RawImage, x: number, y: number, R: nu
     lines.push(`<span class="k${names[c]}">${names[c]} </span>${val(value)} <span class="ev">${tag}</span>`);
   });
   lines.push(`<span class="kL">Y </span>${val(L)} <span class="ev">est. luminance</span>`);
-  if (onScreen) lines.push(...screenLines(image!, [R, G, B], L, gamut));
-  probe.innerHTML = lines.join('\n');
-  probe.hidden = false;
-  hist.setProbe({ R, G, B, L });
+  if (onScreen) lines.push(...screenLines(img, [R, G, B], L, gamut));
+  return { lines, marks: { R, G, B, L } };
+}
+
+// ---------- color picker: areas and samples ----------
+
+/** The current file's samples, in the order added. */
+let samples: Sample[] = [];
+/** The area being dragged, or dragged last and not added; like a sample, but not in the list. */
+let draft: { rect: Rect; corner: Corner } | null = null;
+/** The sample whose list entry is hovered. */
+let listed: Sample | null = null;
+
+const overlay = new SampleOverlay($('zoom-label'), {
+  onAdd() {
+    if (!draft) return;
+    addSample(draft.rect, draft.corner);
+    draft = null;
+    updateProbe();
+  },
+  onDelete: deleteSample,
+});
+
+function samplesChanged() {
+  if (!saveSamples(image!.name, samples)) showError("Samples couldn't be saved: the browser's storage is full or blocked. They stay until the page is closed.");
+  updateProbe();
+}
+function addSample(rect: Rect, corner: Corner) {
+  if (samples.some((s) => sameRect(s.rect, rect))) return;
+  samples.push({ name: nextName(samples, rect), rect, corner });
+  samplesChanged();
+}
+function deleteSample(s: Sample) {
+  samples = samples.filter((o) => o !== s);
+  if (listed === s) listed = null;
+  samplesChanged();
+}
+
+/** A click while picking: adds the pixel. An area not added yet is dropped. */
+function pickPixel(at: [number, number]) {
+  draft = null;
+  const [x, y] = at.map(Math.floor);
+  if (!image || x < 0 || y < 0 || x >= image.width || y >= image.height) return;
+  addSample(shiftRect({ x0: x, y0: y, x1: x, y1: y }, ...sampleOrigin(image)), [true, true]);
+}
+
+/** Makes the draft cover every pixel between two image points, as far as the image goes. */
+function dragArea([ax, ay]: [number, number], [bx, by]: [number, number]) {
+  if (!image) return;
+  const x0 = Math.max(0, Math.floor(Math.min(ax, bx))), x1 = Math.min(image.width - 1, Math.floor(Math.max(ax, bx)));
+  const y0 = Math.max(0, Math.floor(Math.min(ay, by))), y1 = Math.min(image.height - 1, Math.floor(Math.max(ay, by)));
+  draft = x0 > x1 || y0 > y1 ? null : { rect: shiftRect({ x0, y0, x1, y1 }, ...sampleOrigin(image)), corner: [bx >= ax, by >= ay] };
+}
+
+/** A sample's place in the image shown, or null when that doesn't hold all of it. */
+function placed(img: DecodedImage, rect: Rect): Rect | null {
+  const [ox, oy] = sampleOrigin(img);
+  const r = shiftRect(rect, -ox, -oy);
+  return r.x0 >= 0 && r.y0 >= 0 && r.x1 < img.width && r.y1 < img.height ? r : null;
+}
+
+/** Statistics by area, for each decoded image. */
+const statsCache = new WeakMap<Float32Array, Map<string, AreaStats>>();
+/** Measuring more pixels than this takes long enough to make dragging stutter. */
+const SLOW_AREA = 1e6;
+let measureTimer = 0;
+/** The statistics of `r`; null while a large area is still being dragged, until the pointer rests. */
+function measured(img: DecodedImage, r: Rect, dragging = false): AreaStats | null {
+  let cache = statsCache.get(img.data);
+  if (!cache) statsCache.set(img.data, (cache = new Map()));
+  const key = `${r.x0},${r.y0},${r.x1},${r.y1}`;
+  const known = cache.get(key);
+  if (known) return known;
+  const measure = () => {
+    // Dragging leaves many areas behind; start over now and then.
+    if (cache.size > 500) cache.clear();
+    const stats = areaStats(img, r);
+    cache.set(key, stats);
+    return stats;
+  };
+  clearTimeout(measureTimer);
+  if (!dragging || pixelCount(r) <= SLOW_AREA) return measure();
+  measureTimer = window.setTimeout(() => {
+    measure();
+    updateProbe();
+  }, 120);
+  return null;
+}
+
+/** An area's mean RGB as the RGB view gets it, and mean luminance. For RAW camera RGB, from the photosites. */
+function meanColor(img: DecodedImage, s: AreaStats): { rgb: number[]; L: number } {
+  const rgb = s.rec709 ?? (img.raw && img.raw.mode !== '709' && s.sites ? s.sites : [s.R, s.G, s.B]);
+  return { rgb: rgb.map((c) => c.mean), L: s.L.mean };
+}
+
+/** "x 12…50  y 30…61 · 39 × 32 px", in the coordinates the probe shows. */
+function areaLine(img: DecodedImage, r: Rect) {
+  const [x0, y0] = img.parts[img.part]?.dataWindow ?? [0, 0];
+  if (isPixel(r)) return `x ${r.x0 + x0}  y ${r.y0 + y0}`;
+  return `x ${r.x0 + x0}…${r.x1 + x0}  y ${r.y0 + y0}…${r.y1 + y0} · ${r.x1 - r.x0 + 1} × ${r.y1 - r.y0 + 1} px`;
+}
+
+/** EXR: the RGB the file's values are in, and whether that is assumed. Null for data and single channels. */
+function rgbSpace(img: DecodedImage): string | null {
+  if (img.luminanceOnly || img.dataKind) return null;
+  const c = img.parts[img.part]?.chromaticities;
+  if (!c) return 'Rec.709 (assumed: the file has no chromaticities)';
+  if (!usableChromaticities(c)) return "Rec.709 (assumed: the file's chromaticities are unusable)";
+  return isXyz(c) ? 'CIE XYZ' : img.displayMatrix ? "RGB in the file's primaries" : 'Rec.709';
+}
+
+/** Mean, min and max of an area per channel. RAW has the raw integers too, and says what each value comes from. */
+function areaTable(img: DecodedImage, s: AreaStats): string {
+  const raw = img.raw;
+  const row = (cls: string, label: string, v: Summary, mean: (x: number) => string, stored: (x: number) => string) =>
+    `<tr><td class="k${cls}">${escapeHtml(label)}</td>${v.n ? `<td>${mean(v.mean)}</td><td>${stored(v.min)}</td><td>${stored(v.max)}</td>` : '<td>–</td><td>–</td><td>–</td>'}${raw ? `<td>${v.n}</td>` : ''}</tr>`;
+  const group = (text: string, title = '') => `<tr class="source" title="${escapeHtml(title)}"><td colspan="5">${escapeHtml(text)}</td></tr>`;
+  const rows: string[] = [];
+  if (!raw) {
+    const { fmt } = storedFormat(img);
+    const space = rgbSpace(img);
+    if (space) rows.push(group(`Values, ${space}`));
+    for (const { k, label } of shownChannels(img)) rows.push(row(k, label, s[k], fmtComputed, (v) => fmt(v, k)));
+    if (s.rec709) {
+      rows.push(group("Linear Rec.709, converted from the file's primaries", 'Each pixel is converted, as for the screen, then the mean, min and max are taken'));
+      const signed = (v: number) => (v < 0 ? `<span class="out">${fmtComputed(v)}</span>` : fmtComputed(v));
+      s.rec709.forEach((v, c) => rows.push(row('RGB'[c], 'RGB'[c], v, signed, signed)));
+    }
+  } else {
+    const rgb = ['R', 'G', 'B'], cfa = raw.kind === 'cfa';
+    rows.push(group(!raw.fileIntegers ? 'LibRaw integers' : cfa ? 'Photosites, raw DN' : 'Raw DN'));
+    for (const c of raw.cellColor.includes(3) ? [0, 1, 3, 2] : [0, 1, 2]) rows.push(row(['R', 'G', 'B', 'G'][c], ['R', 'G', 'B', 'G2'][c], s.dn![c], (v) => v.toFixed(2), String));
+    const formula = `Value = (DN − black)${raw.mode === 'cam' ? '' : ' × WB'} ÷ ${raw.ref.name} range ${fmtDnLevel(raw.ref.range)} DN`;
+    const mixed = raw.mode === '709';
+    const space = mixed ? 'Rec.709 (WB + rgb_cam)' : raw.mode === 'wb' ? 'camera RGB × WB' : 'camera RGB';
+    rows.push(group(`Values, ${space}${!cfa ? '' : mixed ? ', demosaiced' : ', from the photosites'}`, mixed ? `${formula}, then the camera matrix` : formula));
+    [s.R, s.G, s.B].forEach((v, c) => rows.push(row(rgb[c], rgb[c], !mixed && s.sites ? s.sites[c] : v, fmtRaw, fmtRaw)));
+    rows.push(group(`Estimated luminance${cfa ? ', demosaiced' : ''}`), row('L', 'Y', s.L, fmtRaw, fmtRaw));
+  }
+  const bad = s.bad ? `<p class="note">${s.bad.toLocaleString()} pixels have NaN or Inf values, which are left out.</p>` : '';
+  return `<table><tr><th></th><th>mean</th><th>min</th><th>max</th>${raw ? '<th>count</th>' : ''}</tr>${rows.join('')}</table>${bad}`;
+}
+
+/** What the mean of an area looks like in the RGB view. */
+function meanLines(img: DecodedImage, s: AreaStats): string[] {
+  if (!colorsShown()) return [];
+  const { rgb, L } = meanColor(img, s);
+  if (!rgb.every(Number.isFinite)) return [];
+  return ['<span class="ev">mean color</span>', ...screenLines(img, rgb, L, gamutOf(img))];
+}
+
+/** A sampled pixel's values in one or two lines, for the list. */
+function pixelSummary(img: DecodedImage, x: number, y: number): string {
+  const px = pixelValues(img, x, y), raw = img.raw;
+  const fmt = raw ? fmtRaw : storedFormat(img).fmt;
+  const all = shownChannels(img).map(({ k, label }) => `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k)}`).join('  ');
+  if (!raw) {
+    if (!img.displayMatrix) return all;
+    const conv = toScreenRgb(img, [px.R, px.G, px.B]);
+    return `${all}  <span class="ev">file</span>\n${conv.map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> <span class="${v < 0 ? 'out' : ''}">${fmtComputed(v)}</span>`).join('  ')}  <span class="ev">Rec.709</span>`;
+  }
+  if (raw.kind === 'linear') {
+    const dn = [0, 1, 2].map((c) => raw.dn[(y * img.width + x) * 3 + c]);
+    return `<span class="ev">${raw.fileIntegers ? 'raw DN' : 'LibRaw'}</span> ${dn.map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> ${v}`).join('  ')}\n${all}`;
+  }
+  const cell = (y % raw.cellH) * raw.cellW + (x % raw.cellW), c = raw.cellColor[cell], dn = raw.dn[y * img.width + x];
+  return `<span class="k${['R', 'G', 'B', 'G'][c]}">${['R', 'G', 'B', 'G2'][c]}</span> ${dn} DN → ${fmtRaw((dn - raw.cellBlack[cell]) * raw.cellScale[cell])}  <span class="ev">photosite</span>\n${all}  <span class="ev">demosaiced</span>`;
+}
+
+/** Sets HTML only when it changed, to keep text selections and avoid layout work. */
+const written = new WeakMap<HTMLElement, string>();
+function setHtml(el: HTMLElement, html: string) {
+  if (written.get(el) === html) return;
+  written.set(el, html);
+  el.innerHTML = html;
+}
+
+/** Redraws the picker panel and the samples on the image. `pixel` is the probe's text for the pixel under the pointer. */
+function updatePicker(pixel: string[] | null) {
+  const img = image!;
+  const r = viewport.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  // The mosaic is drawn from a whole device pixel (see the renderer).
+  const at = (v: number) => (mosaicShown() ? Math.round(v * dpr) / dpr : v);
+  const area = draft && placed(img, draft.rect);
+  const dragging = !!press?.dragging;
+  overlay.draw({
+    samples: samples.map((sample) => ({ sample, rect: placed(img, sample.rect) })).filter((s): s is PlacedSample => !!s.rect),
+    draft: area && { rect: area, corner: draft!.corner },
+    view: { scale: view.scale, x: at(view.x), y: at(view.y) },
+    pointer: pointer && { x: pointer.clientX - r.left, y: pointer.clientY - r.top },
+    busy: !!pan || dragging,
+    listed,
+  });
+
+  // The area while the pointer is on or near it, or not on the image at all; else the pixel.
+  const reading = $('reading');
+  const showArea = area && (dragging || overlay.nearDraft || !pixel);
+  $('reading-title').textContent = showArea ? 'Area' : 'Pixel';
+  if (showArea) {
+    const stats = measured(img, area, dragging);
+    setHtml(reading, `<pre>${areaLine(img, area)}</pre>${stats ? `${areaTable(img, stats)}<pre>${meanLines(img, stats).join('\n')}</pre>` : '<pre class="ev">Measuring…</pre>'}`);
+  } else setHtml(reading, pixel ? `<pre>${pixel.join('\n')}</pre>` : '<p class="note">Move over the image to read a pixel.</p>');
+  // Keep the tallest height so far, so the list below doesn't jump while the pointer moves.
+  const h = reading.offsetHeight;
+  if (h > (parseFloat(reading.style.minHeight) || 0)) reading.style.minHeight = `${h}px`;
+
+  syncSamples(img);
+}
+
+const samplesEl = $('samples');
+/** Each sample's list entry. They are kept, so a name being typed survives redraws. */
+const entries = new WeakMap<Sample, HTMLElement>();
+function makeEntry(s: Sample): HTMLElement {
+  const li = document.createElement('li');
+  li.innerHTML = `<div class="head"><i class="chip"></i><input type="text" aria-label="Sample name" title="Rename" spellcheck="false" autocomplete="off" /><button type="button">${iconSvg('trash')}</button></div><div class="where"></div><div class="values"></div>`;
+  const input = li.querySelector('input')!;
+  input.value = s.name;
+  input.addEventListener('change', () => {
+    s.name = input.value.trim() || s.name;
+    input.value = s.name;
+    samplesChanged();
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') input.value = s.name;
+    if (e.key === 'Escape' || e.key === 'Enter') input.blur();
+  });
+  li.querySelector('button')!.addEventListener('click', () => deleteSample(s));
+  li.addEventListener('pointerenter', () => {
+    listed = s;
+    updateProbe();
+  });
+  li.addEventListener('pointerleave', () => {
+    if (listed === s) listed = null;
+    updateProbe();
+  });
+  return li;
+}
+
+function syncSamples(img: DecodedImage) {
+  const els = samples.map((s) => {
+    let li = entries.get(s);
+    if (!li) entries.set(s, (li = makeEntry(s)));
+    li.classList.toggle('on', s === overlay.active || s === listed);
+    const button = li.querySelector('button')!;
+    button.title = `Delete ${s.name}`;
+    button.setAttribute('aria-label', button.title);
+    const r = placed(img, s.rect);
+    const stats = r && !isPixel(r) ? measured(img, r) : null;
+    li.querySelector('.where')!.textContent = r ? areaLine(img, r) : 'Not inside the image area shown';
+    setHtml(li.querySelector('.values')!, !r ? '' : stats ? areaTable(img, stats) : `<pre>${pixelSummary(img, r.x0, r.y0)}</pre>`);
+    // The chip is the color drawn, so only the RGB view has one.
+    let code: number[] | null = null;
+    if (r && colorsShown()) {
+      const px = pixelValues(img, r.x0, r.y0);
+      const { rgb, L } = stats ? meanColor(img, stats) : { rgb: toScreenRgb(img, [px.R, px.G, px.B]), L: px.L };
+      code = rgbToScreen(rgb, L, drawParams(img));
+    }
+    const chip = li.querySelector<HTMLElement>('.chip')!;
+    chip.classList.toggle('none', !code);
+    if (code) {
+      chip.style.background = `rgb(${code.join(' ')})`;
+      chip.title = `${stats ? 'Mean color' : 'Color'} on screen: ${code.join(' ')} (8-bit)`;
+    }
+    return li;
+  });
+  if (els.length !== samplesEl.children.length || els.some((el, i) => el !== samplesEl.children[i])) samplesEl.replaceChildren(...els);
 }
 
 /** A black or white level: integers as is, measured means with two decimals. */
@@ -776,7 +1112,8 @@ function showRawLevels(raw: RawImage | undefined) {
     '(the masked-border noise does not). Highlighted: not the default. Click to change them in the info panel.';
 }
 $('raw-levels').addEventListener('click', () => {
-  $('info').hidden = false;
+  panel = 'info';
+  $('sidebar').hidden = false;
   syncControls();
   requestRender();
   document.getElementById('raw-area-section')?.scrollIntoView({ block: 'start' });
@@ -1277,6 +1614,20 @@ sensorPick.setItems(
 );
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
 const layerPick = new Picker($('layer'), (v) => reload?.(image?.part ?? 0, v));
+const panelPick = new Picker($('panel'), (v) => {
+  // Picking what is already chosen opens the sidebar too.
+  panel = v as Panel;
+  $('sidebar').hidden = false;
+  syncControls();
+  requestRender();
+}, true);
+panelPick.setItems(
+  [
+    { id: 'info', icon: 'file', label: 'Info', note: 'File info, statistics and header' },
+    { id: 'picker', icon: 'target', label: 'Color picker', note: 'Pixel values, area averages and saved samples' },
+  ],
+  panel,
+);
 const syncChannel = bindSeg('channel', () => params.channel, (v) => (params.channel = v as ViewChannel));
 const channelButtons = $('channel').querySelectorAll<HTMLButtonElement>('button');
 const TOGGLES = ['bands', 'clip', 'isolate', 'blackPoint'] as const;
@@ -1419,7 +1770,10 @@ function syncControls() {
   logOfPick.hidden = params.mode !== 'log' || params.channel !== 'rgb' || (!!image && dataRgb(image));
   logOfPick.value = params.logOf;
   for (const id of TOGGLES) $(id).setAttribute('aria-pressed', String(params[id]));
-  $('toggle-info').setAttribute('aria-pressed', String(!$('info').hidden));
+  $('toggle-sidebar').setAttribute('aria-pressed', String(!$('sidebar').hidden));
+  panelPick.value = panel;
+  $('info').hidden = panel !== 'info';
+  $('color-picker').hidden = panel !== 'picker';
   syncChannel();
   sensorPick.value = sensorView;
   if (document.activeElement !== winLo) winLo.value = valueToInput(params.lo);
@@ -1427,12 +1781,11 @@ function syncControls() {
   syncLegend();
 }
 
-const toggleInfo = () => {
-  $('info').hidden = !$('info').hidden;
+$('toggle-sidebar').addEventListener('click', () => {
+  $('sidebar').hidden = !$('sidebar').hidden;
   syncControls();
   requestRender();
-};
-$('toggle-info').addEventListener('click', toggleInfo);
+});
 
 // File opening.
 const fileInput = $<HTMLInputElement>('file');
@@ -1487,11 +1840,11 @@ bindResize('hist-resize', () => {
   return (_, dy) => document.body.style.setProperty('--hist-h', `${Math.min(window.innerHeight * 0.8, Math.max(140, h - dy))}px`);
 });
 bindResize('info-resize', () => {
-  const w = $('info').getBoundingClientRect().width;
+  const w = $('sidebar').getBoundingClientRect().width;
   // The stylesheet caps the width; stop at the same place, so dragging back responds at once.
   return (dx) => {
     document.body.style.setProperty('--info-w', `${Math.max(MIN_INFO_W, w - dx)}px`);
-    document.body.style.setProperty('--info-w', `${Math.max(MIN_INFO_W, $('info').getBoundingClientRect().width)}px`);
+    document.body.style.setProperty('--info-w', `${Math.max(MIN_INFO_W, $('sidebar').getBoundingClientRect().width)}px`);
   };
 });
 $('info-resize').addEventListener('dblclick', () => {
@@ -1520,6 +1873,10 @@ window.addEventListener('keydown', (e) => {
       if (!image?.raw || image.raw.kind !== 'cfa') return;
       const order: SensorView[] = ['auto', 'mosaic', 'demosaic'];
       sensorView = order[(order.indexOf(sensorView) + 1) % order.length];
+    },
+    // Drops the area being dragged, or dragged last and not added.
+    Escape: () => {
+      draft = press = null;
     },
     '0': () => image && zoomAt(viewport.clientWidth / 2, viewport.clientHeight / 2, 1 / (window.devicePixelRatio || 1)),
     // Half a stop down / up: the low too where it is above 0, else only the high.

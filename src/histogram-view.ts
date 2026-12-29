@@ -1,6 +1,7 @@
 import { colormapLut } from './colormaps';
 import { CLIP_COLORS, logWindow, MIN_WINDOW, valueToDisplay, type DataBounds, type DisplayParams } from './display';
 import { barAfter, binCode, binEdges, distribution, EV_END, EV_ORIGIN, percentile, type Distribution } from './histogram';
+import { isPanPress } from './pan-input';
 import { escapeHtml, fmtDn, fmtLevel, fmtLinear, fmtRange, fmtStops, fmtValue, rawReadout, rawRefName, SHOW_STOPS } from './format';
 import type { HoverRanges } from './renderer';
 import type { ChannelHistogram, ChannelKey, ChannelStats, DecodedImage, ExactDistribution } from './types';
@@ -466,9 +467,10 @@ export class HistogramView {
     };
 
     el.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      const grab = isPanPress(e);
+      if (e.button !== 0 && !grab) return;
       const { x, y } = local(e);
-      const kind = hitTest(x, y, e.shiftKey);
+      const kind = grab ? 'pan' : hitTest(x, y, e.shiftKey);
       el.setPointerCapture(e.pointerId);
       switch (kind) {
         case 'pan': this.drag = { kind, startX: x, v0: this.v0, v1: this.v1 }; el.style.cursor = 'grabbing'; break;
@@ -629,13 +631,14 @@ export class HistogramView {
     };
 
     el.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      const grab = isPanPress(e);
+      if (e.button !== 0 && !grab) return;
       const x = localX(e);
       el.setPointerCapture(e.pointerId);
-      const kind = hit(x);
+      const kind = grab ? 'ov-pan' : hit(x);
       if (kind === 'ov-pan') {
         const a = xAt(this.v0), b = xAt(this.v1);
-        if (x < a || x > b) {
+        if (!grab && (x < a || x > b)) {
           // Jump: center the view where the user clicked.
           const span = this.v1 - this.v0;
           const c = uAt(x);

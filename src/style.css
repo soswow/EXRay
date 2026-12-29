@@ -121,7 +121,8 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 
 .workspace { display: flex; min-height: 0; }
 .viewport { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: crosshair; }
-.viewport.panning { cursor: grabbing; }
+.space-pan [data-pan] { cursor: grab !important; }
+.viewport.panning, .space-pan .viewport.panning { cursor: grabbing !important; }
 .viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 
 .probe, .zoom-label, .legend {
@@ -133,7 +134,7 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
   pointer-events: none;
 }
 .probe { left: 10px; bottom: 10px; padding: 6px 10px; white-space: pre; }
-.probe .kR { color: #ff7a7a; } .probe .kG { color: #7ae68a; } .probe .kB { color: #85a8ff; } .probe .kL { color: #eee; } .probe .kA { color: #aaa; }
+:is(.probe, .color-picker) .kR { color: #ff7a7a; } :is(.probe, .color-picker) .kG { color: #7ae68a; } :is(.probe, .color-picker) .kB { color: #85a8ff; } :is(.probe, .color-picker) .kL { color: #eee; } :is(.probe, .color-picker) .kA { color: #aaa; }
 .zoom-label { right: 10px; bottom: 10px; padding: 3px 8px; color: var(--muted); }
 .legend { right: 10px; top: 10px; padding: 4px 8px; display: flex; gap: 10px; color: var(--muted); font-family: var(--sans); }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
@@ -292,10 +293,10 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 }
 
 /* Probe: labels, and the photosite under the cursor. */
-.probe .ev { color: var(--muted); }
-.probe .out { color: rgb(255 140 0); }
-.probe .chip { display: inline-block; width: 22px; height: 11px; vertical-align: -1px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 2px; }
-.probe .here { background: rgba(255, 255, 255, 0.16); border-radius: 2px; }
+:is(.probe, .color-picker) .ev { color: var(--muted); }
+:is(.probe, .color-picker) .out { color: rgb(255 140 0); }
+:is(.probe, .color-picker) .chip { display: inline-block; width: 22px; height: 11px; vertical-align: -1px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 2px; }
+:is(.probe, .color-picker) .here { background: rgba(255, 255, 255, 0.16); border-radius: 2px; }
 
 /* Info panel: tables of candidates with their sources; the one in use is highlighted. */
 .info table.src td:first-child { white-space: normal; }
@@ -307,3 +308,44 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 .info th.kR { color: #ff7a7a; } .info th.kG { color: #7ae68a; } .info th.kB { color: #85a8ff; }
 .info .pick { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; color: var(--muted); font-size: 12px; align-items: center; }
 .info .pick select { height: 24px; padding: 1px 6px; font-size: 12px; max-width: 100%; }
+
+/* Color picker panel: the pixel or area under the pointer, then the samples. */
+.reading pre, .samples pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; }
+.reading table + pre, .reading pre + table { margin-top: 6px; }
+.info .color-picker td:first-child { color: inherit; }
+.info .color-picker td.kR { color: #ff7a7a; } .info .color-picker td.kG { color: #7ae68a; } .info .color-picker td.kB { color: #85a8ff; } .info .color-picker td.kL { color: #eee; } .info .color-picker td.kA { color: #aaa; }
+.info .color-picker th { font-weight: normal; color: var(--muted); }
+.info .color-picker tr.source td { text-align: left; color: var(--muted); font: 11px var(--sans); white-space: normal; border-bottom: none; padding-top: 6px; }
+.info .color-picker tr:last-child td { border-bottom: none; }
+.samples { list-style: none; margin: 0; padding: 0; }
+.samples:empty::before { content: 'None yet'; color: var(--muted); }
+.samples li { margin: 0 -8px; padding: 6px 8px; border-radius: 6px; }
+.samples li + li { margin-top: 2px; }
+.samples li.on { background: var(--panel-2); }
+.samples .head { display: flex; align-items: center; gap: 6px; }
+.samples .chip { flex: none; }
+.samples .chip.none { visibility: hidden; }
+.samples input { flex: 1; min-width: 0; height: 24px; padding: 1px 5px; font-weight: 600; background: none; border-color: transparent; }
+.samples input:hover, .samples input:focus { background: var(--bg); border-color: var(--border); }
+.samples button { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--muted); background: none; border-color: transparent; }
+.samples button:hover { color: var(--danger); }
+.samples button .icon { width: 16px; height: 16px; }
+.samples .where { color: var(--muted); font: 12px/1.5 var(--mono); }
+
+/* Samples on the image. */
+.samples-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.samples-overlay > svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; }
+.samples-overlay .shade { fill: rgb(0 0 0 / 0.3); }
+.samples-overlay .halo { stroke: rgb(0 0 0 / 0.45); stroke-width: 3.5; }
+.samples-overlay .line { stroke: rgb(255 255 255 / 0.75); stroke-width: 1.25; }
+.samples-overlay .on .line { stroke: var(--accent); }
+.samples-overlay .draft .line { stroke: #fff; stroke-dasharray: 5 3; }
+.samples-overlay text { fill: rgb(255 255 255 / 0.9); stroke: rgb(0 0 0 / 0.65); stroke-width: 3; paint-order: stroke; font: 600 11px var(--sans); }
+.samples-overlay button {
+  position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; pointer-events: auto;
+  color: var(--accent-text); background: var(--accent); border-color: rgb(0 0 0 / 0.5); box-shadow: 0 1px 5px rgb(0 0 0 / 0.5);
+}
+.samples-overlay button:hover { background: #ffc35c; }
+.samples-overlay button.danger { color: #ffb3b3; background: #3a1d1f; border-color: #7a3a3a; }
+.samples-overlay button.danger:hover { background: #55282b; }
+.samples-overlay button .icon { width: 18px; height: 18px; }

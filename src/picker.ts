@@ -41,8 +41,9 @@ export class Picker {
   /**
    * @param root an element with `data-name` (what is picked), and optionally `data-icon`, the
    *   button's icon for items without one of their own
+   * @param again also report picking the current item
    */
-  constructor(private readonly root: HTMLElement, private readonly onPick: (id: string) => void) {
+  constructor(private readonly root: HTMLElement, private readonly onPick: (id: string) => void, again = false) {
     const { button, menu } = this;
     button.type = 'button';
     button.className = 'picker-button';
@@ -67,7 +68,7 @@ export class Picker {
       const id = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id;
       if (id === undefined) return;
       menu.hidePopover();
-      if (id === this.current) return;
+      if (id === this.current && !again) return;
       this.value = id;
       this.onPick(id);
     });
