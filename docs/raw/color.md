@@ -24,7 +24,7 @@ Use it to study the sensor. All three colors clip near 1 here.
 
 The default. Red and blue are multiplied by the [white balance](https://en.wikipedia.org/wiki/Color_balance) that the camera saved. Gray objects look gray, while other colors remain those of the camera and look rather dull on a screen.
 
-EXRay reads the saved gains from LibRaw’s `cam_mul` and divides each by the green gain. If the file has no usable as-shot balance, the menu says **Camera RGB × WB**. EXRay uses LibRaw’s daylight gains (`pre_mul`) instead. If those are missing too, all three gains are 1. The info panel shows which source was used.
+EXRay reads the saved gains from LibRaw’s `cam_mul` and divides each by the green gain. If the file has no usable as-shot balance, the menu says **Camera RGB × WB**. EXRay uses LibRaw’s daylight gains (`pre_mul`) instead. If LibRaw has none for the file, for example because the camera is unknown and the file has no color matrix, all three gains are 1. The menu and the info panel call that **unity**. The info panel shows which source was used.
 
 Use it to judge exposure and clipping. Every value still belongs to one photosite, and the histogram counts them exactly.
 

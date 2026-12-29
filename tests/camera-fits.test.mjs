@@ -167,4 +167,13 @@ test('a file is developed with the fitted matrix, or with LibRaw\'s when its cam
   assert.match(picked.wbSource, /^predicted .*illuminant A/);
   assert.equal(picked.wbFallback, auto.wbSource);
   assert.equal(libraw.raw.wbFallback, null);
+
+  // An unknown camera without a color matrix: LibRaw's gains are 1, 1, 1, which isn't daylight.
+  const unity = (await decode({ matrix: false }, 'wb')).raw;
+  assert.deepEqual(unity.wb, [1, 1, 1]);
+  assert.equal(unity.wbSource, 'unity (LibRaw has no gains for this file)');
+  assert.equal(unity.wbFallback, unity.wbSource);
+  // Equal gains that the file does have are still its own.
+  const equal = (await decode({ matrix: false, neutral: [1, 1, 1] }, 'wb')).raw;
+  assert.deepEqual([equal.wb, equal.wbSource, equal.wbFallback], [[1, 1, 1], 'as shot (LibRaw cam_mul)', null]);
 });

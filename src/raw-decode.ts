@@ -214,9 +214,10 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     mul = [0, 1, 2].map((i) => lr.getPreMul(i));
     wbSource = 'daylight (LibRaw pre_mul)';
   }
-  if (!(mul[0] > 0 && mul[1] > 0 && mul[2] > 0)) {
+  // LibRaw leaves pre_mul at 1, 1, 1 when it has no color matrix to calculate daylight gains from.
+  if (!wbAsShot && (!(mul[0] > 0 && mul[1] > 0 && mul[2] > 0) || (mul[0] === mul[1] && mul[1] === mul[2]))) {
     mul = [1, 1, 1];
-    wbSource = 'none in file (unity)';
+    wbSource = 'unity (LibRaw has no gains for this file)';
   }
   const wb: [number, number, number] = [mul[0] / mul[1], 1, mul[2] / mul[1]];
   const rgbCam: number[] = [];
