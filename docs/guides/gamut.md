@@ -2,7 +2,7 @@
 
 EXRay draws for [sRGB](https://en.wikipedia.org/wiki/SRGB) or, if your screen can show it, for the larger [Display P3](https://en.wikipedia.org/wiki/DCI-P3). Both span only a part of the colors that people can see. Files made for film or measurement can hold more.
 
-The [screen gamut](../app/display.md#screen-gamut) menu picks between the two. The examples on this page use **sRGB**, which has the primaries of Rec.709. Choose it to see the same marks and numbers.
+The [**Gamut**](../app/display.md#screen-gamut) menu in the toolbar picks between the two. The examples on this page use **sRGB**, which has the primaries of Rec.709. Choose it to see the same marks and numbers.
 
 ## Find colors outside the gamut
 
@@ -44,7 +44,7 @@ Real objects are usually less extreme. Drag across the slice of carrot in [Carro
 The two kinds of diagram, u′v′ and xy. **pixels outside** has the share outside each gamut.
 ```
 
-44.1% of these pixels are outside Rec.709, and none are outside P3. An sRGB screen shows this carrot less saturated than it was, while a P3 display has primaries that can reproduce it. Choose **Display P3** in the screen gamut menu, and the orange marks on the carrot disappear.
+44.1% of these pixels are outside Rec.709, and none are outside P3. An sRGB screen shows this carrot less saturated than it was, while a P3 display has primaries that can reproduce it. Choose **Display P3** in the **Gamut** menu of the toolbar, and the orange marks on the carrot disappear.
 
 [The gamut diagram](../app/gamut.md) explains everything on it, and which of the two kinds to use.
 

@@ -14,7 +14,7 @@ The weights are the second row of the matrix from the file's RGB to CIE XYZ, whi
 
 ## Conversion to the screen's primaries
 
-The RGB view of an EXR with other primaries than the [screen gamut](../app/display.md#screen-gamut) is multiplied by one matrix, made of three steps:
+The RGB view of an EXR with other primaries than the [screen gamut](../app/display.md#screen-gamut) is multiplied by one matrix, made of up to four steps:
 
 1. From the file's RGB to XYZ, using its `chromaticities`.
 2. From the file's white to D65 with the [Bradford](http://www.brucelindbloom.com/index.html?Eqn_ChromAdapt.html) method, unless the white is D65 already.
@@ -60,7 +60,7 @@ t = \frac{v}{\mathit{hi}}
 t = \frac{v - \mathit{lo}}{\mathit{hi} - \mathit{lo}}
 $$
 
-*t* is limited to 0 … 1 for each channel, and then encoded. With [HDR](../app/display.md#hdr) only the lower limit remains. The sRGB encoding is
+*t* is limited to 0 … 1 for each channel, and then encoded with the choice in the [**Curve**](../app/display.md#curve) menu. With [HDR](../app/display.md#hdr) only the lower limit remains. The sRGB encoding is
 
 $$
 \text{sRGB}(t) =

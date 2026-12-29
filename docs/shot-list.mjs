@@ -29,6 +29,8 @@ const picture = {
 };
 const PANEL = { info: true, infoWidth: 400 };
 const TALL = [1280, 1800];
+/** For RAW files, so that their toolbar stays on one line with the longest labels. */
+const WIDE = [1520, 900];
 /** Part of the info panel, from one heading to another. */
 const info = (from, to) => ({ settings: PANEL, size: TALL, clip: (p) => p.section(from, to) });
 const area = (name, x, y, r = 7) => ({ name, rect: { x0: x - r, y0: y - r, x1: x + r, y1: y + r }, corner: [true, true] });
@@ -67,10 +69,10 @@ export const shots = [
     frames: [1, 10, 150].map((hi) => ({ run: (p) => p.window(null, hi), ...picture })),
   },
   {
-    name: 'tour', file: MOON, settings: { info: true, infoWidth: 320 },
+    name: 'tour', file: MOON, size: WIDE, settings: { info: true, infoWidth: 320 },
     run: (p) => p.badges([
       ['#open', 1], ['#layer', 2], ['#sensor', 3], ['#raw-levels', 4], ['#mode', 5], ['#log-of', 6], ['#channel', 7], ['#clip', 8, 14],
-      ['#panel', 9], ['#legend', 10], ['#zoom-label', 11, 0, -40], ['#sidebar', 12, 0, -150], ['#xscale', 13], ['#yscale', 14], ['#hist-channels', 15], ['#win-label', 16], ['#hist-overview', 17, 0, -14], ['#hist', 18, 0, -30],
+      ['#panel', 9], ['#legend', 10], ['#zoom-label', 11, 0, -40], ['#sidebar', 12, 0, -150], ['#xscale', 13], ['#yscale', 14], ['#hist-channels', 15], ['#win-label', 16], ['#hist-overview', 17, 0, -14], ['#hist', 18, 0, -30], ['#toggle-hist', 19],
     ]),
   },
 
@@ -142,16 +144,16 @@ export const shots = [
       await p.move(x1 - 10, y1 - 10);
     },
   },
-  { name: 'picker-raw', file: SPIDER, settings: { mode: 'linear', info: true, panel: 'picker', infoWidth: 460, clip: false }, samples: [{ name: 'Leaf', rect: { x0: 1200, y0: 1700, x1: 1327, y1: 1827 }, corner: [true, true] }], size: [1280, 860] },
+  { name: 'picker-raw', file: SPIDER, settings: { mode: 'linear', info: true, panel: 'picker', infoWidth: 460, clip: false }, samples: [{ name: 'Leaf', rect: { x0: 1200, y0: 1700, x1: 1327, y1: 1827 }, corner: [true, true] }], size: [1440, 960] },
 
   {
-    name: 'diagrams', file: CARROTS, size: [1280, 1500], settings: { mode: 'linear', info: true, panel: 'picker', infoWidth: 440, gamut: true }, samples: [],
+    name: 'diagrams', file: CARROTS, size: [1280, 1560], settings: { mode: 'linear', info: true, panel: 'picker', infoWidth: 440, gamut: true }, samples: [],
     frames: ['uv', 'xy'].map((gamutDiagram) => ({ settings: { gamutDiagram }, run: slice })),
     clip: async (p) => {
       // Both as high as the higher one, xy, without the samples below.
       await p.eval(`document.head.insertAdjacentHTML('beforeend', '<style>#gamut ~ * { display: none !important }</style>')`);
       const r = await p.rect('#gamut');
-      return { x: r.x - 12, y: r.y - 8, width: r.width + 24, height: 745 };
+      return { x: r.x - 12, y: r.y - 8, width: r.width + 24, height: 765 };
     },
   },
   {
@@ -172,7 +174,7 @@ export const shots = [
   // ---------- layers, alpha, gamut, special values ----------
   { name: 'part-menu', file: BALL, settings: { clip: false }, ...menu('part', 760, 440) },
   {
-    name: 'layers', file: BALL, size: [1100, 1000], settings: { histHeight: 140, clip: false, mode: 'false' },
+    name: 'layers', file: BALL, size: [1300, 1000], settings: { histHeight: 140, clip: false, mode: 'false' },
     frames: [
       { settings: { mode: 'linear' }, run: (p) => p.settle(), ...picture },
       { settings: { mode: 'false' }, run: (p) => part(p, 5), ...picture },
@@ -202,9 +204,9 @@ export const shots = [
   { name: 'stage', file: 'samples/MultiResolution/StageEnvLatLong.exr', settings: { mode: 'false', bands: true, isolate: true, clip: false }, run: (p) => p.window(16, 4096) },
 
   // ---------- RAW ----------
-  { name: 'raw-open', file: SPIDER, settings: { mode: 'linear', rawModeChosen: '709', clip: false } },
-  { name: 'raw-mode-menu', file: SPIDER, settings: { mode: 'linear' }, ...menu('layer', 620, 230) },
-  { name: 'raw-sensor-menu', file: SPIDER, settings: { mode: 'linear' }, ...menu('sensor', 620, 230) },
+  { name: 'raw-open', file: SPIDER, size: WIDE, settings: { mode: 'linear', rawModeChosen: '709', clip: false } },
+  { name: 'raw-mode-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('layer', 620, 230) },
+  { name: 'raw-sensor-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('sensor', 620, 230) },
   {
     name: 'raw-modes', file: SPIDER, size: [760, 1100], settings: { mode: 'linear', histHeight: 140, clip: false },
     frames: ['cam', 'wb', '709'].map((rawModeChosen) => ({ settings: { rawModeChosen }, ...picture })), width: 2000,
@@ -221,16 +223,16 @@ export const shots = [
   { name: 'raw-areas', file: MOON, ...info('Sensor area', 'Levels') },
   { name: 'raw-processing', file: MOON, ...info('Processing', 'Luminance') },
   { name: 'raw-photosites', file: MOON, ...info('Photosites') },
-  { name: 'raw-chip', file: MOON, settings: PANEL, run: async (p) => { await p.choose('[data-opt="white"]', 'linear'); await p.settle(600); await p.loaded(); }, clip: { x: 0, y: 0, width: 620, height: 44 } },
+  { name: 'raw-chip', file: MOON, size: WIDE, settings: PANEL, run: async (p) => { await p.choose('[data-opt="white"]', 'linear'); await p.settle(600); await p.loaded(); }, clip: { x: 0, y: 0, width: 620, height: 44 } },
   {
-    name: 'raw-border', file: MOON, settings: { ...PANEL, logOf: 'channel' },
+    name: 'raw-border', file: MOON, size: WIDE, settings: { ...PANEL, logOf: 'channel' },
     run: async (p) => { await p.choose('[data-opt="crop"]', 'full'); await p.settle(600); await p.loaded(); await p.zoom(150, 110, 2.6); await p.move(700, 20); },
   },
   {
     name: 'moon-exposures', file: MOON, size: [1000, 900], settings: { mode: 'linear', histHeight: 140, clip: false },
     frames: [16383, 2700].map((dn) => ({ run: (p) => p.window(null, dn), ...picture })), width: 2000,
   },
-  { name: 'moon-clipped', file: MOON, settings: { mode: 'linear', sensor: 'mosaic' }, run: async (p) => { await p.window(null, 16383); await p.zoom(2185, 2050, 6); await p.hover(2185, 2050); } },
+  { name: 'moon-clipped', file: MOON, size: WIDE, settings: { mode: 'linear', sensor: 'mosaic' }, run: async (p) => { await p.window(null, 16383); await p.zoom(2185, 2050, 6); await p.hover(2185, 2049); } },
   { name: 'moon-hist', file: MOON, clip: '#hist-panel', settings: { histChannels: ['R', 'G', 'B'], histY: 'log', histHeight: 300 } },
 ];
 

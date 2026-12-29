@@ -48,7 +48,7 @@ export const cssColor = (code: number[], space: ScreenSpace) =>
  */
 export type Transfer = 'srgb' | 'bt1886' | 'g22' | 'none';
 export const TRANSFERS: { id: Transfer; label: string; short?: string; note: string; title: string }[] = [
-  { id: 'srgb', label: 'sRGB', note: 'The right one for this canvas', title: 'IEC 61966-2-1 sRGB encoding: the right one for this canvas, which the browser decodes with the sRGB curve, in Display P3 too' },
+  { id: 'srgb', label: 'sRGB', note: 'Correct brightness, for sRGB and P3 screens', title: 'The brightness curve of IEC 61966-2-1 sRGB. Display P3 uses the same one, and the browser decodes the picture with it, so it is right for both gamuts' },
   {
     id: 'bt1886',
     label: 'x^(1/2.4)',

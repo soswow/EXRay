@@ -71,7 +71,7 @@ If the white of the file isn't D65, its colors are adapted to D65, and so is its
 
 ### RAW files
 
-Camera RGB has no place on the diagram, because it isn't defined by primaries. Choose [Linear Rec.709 primaries](../raw/color.md#linear-rec-709-primaries) in the toolbar, and the diagram appears. It uses demosaiced values, the white balance saved by the camera and LibRaw's camera matrix. This matrix is an approximation, and it can put saturated colors outside the horseshoe. Take the diagram of a RAW file as an estimate.
+Camera RGB has no place on the diagram, because it isn't defined by primaries. Choose [Linear Rec.709 primaries](../raw/color.md#linear-rec-709-primaries) in the **Values** menu, and the diagram appears. It uses demosaiced values, the white balance saved by the camera and LibRaw's camera matrix. This matrix is an approximation, and it can put saturated colors outside the horseshoe. Take the diagram of a RAW file as an estimate.
 
 ### Values without a place
 

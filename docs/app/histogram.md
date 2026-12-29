@@ -15,6 +15,8 @@ The histogram of the desk photo.
 6. The column for values of exactly zero, between the negative and the positive values.
 7. The number of special values, such as negative ones and NaN.
 
+The button at the right end of the row above the histogram hides it, to leave more room for the image. Only a thin bar stays at the bottom of the window. Press the button again to bring the histogram back at the same height. The [window](window.md) and the keyboard shortcuts keep working while it is hidden.
+
 ## Move in it
 
 | Action | Result |

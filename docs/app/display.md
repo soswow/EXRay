@@ -42,13 +42,13 @@ RAW files are always shown demosaiced with **Y, keep hue**, since a single photo
 
 Use it to judge how an image looks at a certain exposure, and for anything that is about color.
 
-### Display encoding
+### Curve
 
-A screen expects encoded values. The menu offers four ways to do it:
+A screen expects encoded values. The **Curve** menu offers four ways to do it:
 
 | Choice | Meaning |
 | --- | --- |
-| **sRGB** | The [sRGB](https://en.wikipedia.org/wiki/SRGB) encoding. The browser decodes the picture with this curve, in Display P3 too, so this is the correct choice. |
+| **sRGB** | The [sRGB](https://en.wikipedia.org/wiki/SRGB) encoding. The browser decodes the picture with this curve, whether the gamut is sRGB or Display P3, so this is the correct choice. |
 | **x^(1/2.4)** | The inverse of a 2.4 power, which is the [BT.1886](https://www.itu.int/rec/R-REC-BT.1886) curve of video displays with a black of zero. Middle tones look lighter than they should here. |
 | **x^(1/2.2)** | The inverse of a 2.2 power. It is close to sRGB, except near black. |
 | **None** | Linear values sent directly to the screen. Middle tones look much too dark. |
@@ -79,12 +79,12 @@ This increases the contrast of hazy pictures, and it also makes dark colors more
 With the black point on, the low end of the window can also go below zero, down to the lowest value in the image. Negative values then show up as dark tones instead of marks. This helps with normals and motion vectors, and with the noise around black in RAW files.
 
 (screen-gamut)=
-## Screen gamut
+## Gamut
 
-The menu with the screen and the small triangle sets which red, green and blue the picture is drawn with. It is the gamut that the [out-of-gamut marks](marks.md), the [probe](probe.md) and the [color picker](picker.md) test.
+The **Gamut** menu sets which red, green and blue the picture is drawn with. This is the *screen gamut*, the one that the [out-of-gamut marks](marks.md), the [probe](probe.md) and the [color picker](picker.md) test.
 
 **Auto**
-: Display P3 if the screen reports that it covers about that gamut, and sRGB otherwise. It follows the window to another screen.
+: Display P3 if the screen reports that it covers about that gamut, and sRGB otherwise. It follows the window to another screen. The button shows the result, such as **P3 (auto)**.
 
 **sRGB**
 : The primaries of Rec.709, on every screen. Choose it to compare marks between screens.
@@ -94,7 +94,19 @@ The menu with the screen and the small triangle sets which red, green and blue t
 
 The choice never changes the values, the histogram or the statistics. Colors that fit sRGB look the same either way. The menu is missing in browsers that can't draw in P3.
 
-It affects the color view of the Log₂ and Linear modes. Single channels, false color and the mosaic of a RAW file are always drawn as sRGB, and so are the camera modes of RAW files, which have no primaries to convert from.
+It affects the color view of the Log₂ and Linear modes. Single channels, false color and the mosaic of a RAW file are always drawn as sRGB, and so are the camera modes of RAW files, which have no primaries to convert from. The menu is dimmed when it has no effect because of the file or its mode.
+
+### Values, Gamut and Curve
+
+The toolbar can show three menus with similar names in them. Each one answers a different question:
+
+| Menu | Question | Shown for |
+| --- | --- | --- |
+| [**Values**](../raw/color.md) | What do the numbers mean? The probe, the histogram and the statistics follow it. | RAW files |
+| **Gamut** | Which red, green and blue is the picture drawn with? | All files |
+| [**Curve**](#curve) | How is light turned into the numbers sent to the screen? | The Linear mode |
+
+"sRGB" is in two of them because it names a whole color space, which has both primaries and a curve. Display P3 has other primaries, but [the same curve](https://www.w3.org/TR/css-color-4/#predefined-display-p3). **Gamut: P3** together with **Curve: sRGB** is therefore correct.
 
 (hdr)=
 ## HDR
@@ -117,7 +129,7 @@ How far a screen can go above SDR white at the moment is its *headroom*. It ofte
 
 ### Other encodings
 
-The browser decodes the picture with the sRGB curve, and continues this curve above 1. The other [encodings](#display-encoding) continue with their own formula, so they are as wrong above the window as they are inside it. This is what twice the high end of the window becomes, without a black point:
+The browser decodes the picture with the sRGB curve, and continues this curve above 1. The other [encodings](#curve) continue with their own formula, so they are as wrong above the window as they are inside it. This is what twice the high end of the window becomes, without a black point:
 
 | Choice | Light, compared with SDR white |
 | --- | --- |

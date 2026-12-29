@@ -81,13 +81,14 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 /* Inherited by the sprite's shapes, which set only what differs. */
 .icon { flex: none; display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .toolbar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; white-space: nowrap; }
-.toolbar .tool { width: 32px; padding: 0; color: #c9cdd3; background: none; border-color: transparent; }
-.toolbar .tool:hover { background: #252930; }
-.toolbar .tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color: var(--accent); background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent-line); }
+button.tool { width: 32px; padding: 0; color: #c9cdd3; background: none; border-color: transparent; }
+button.tool:hover { background: #252930; }
+button.tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color: var(--accent); background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent-line); }
 .levels-chip, .picker-button { padding: 0 8px 0 6px; }
 
 .swatch { flex: none; width: 44px; height: 14px; border-radius: 3px; }
 .picker-value { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.picker-name { color: var(--muted); }
 /* Has no effect on the image shown; the tooltip says why. */
 .picker.idle .picker-button, .toolbar .tool.idle { opacity: 0.5; }
 .toolbar .tool:disabled { opacity: 0.35; cursor: help; }
@@ -239,7 +240,13 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
   min-height: 0;
 }
 .hist-resize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 2; touch-action: none; }
-.hist-controls { display: flex; align-items: center; gap: 10px; padding: 6px 10px; flex-wrap: wrap; }
+/* Room on the right for #toggle-hist, which stays in the corner when the controls wrap. */
+.hist-controls { position: relative; display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 52px 6px 10px; flex-wrap: wrap; }
+#toggle-hist { position: absolute; top: 6px; right: 10px; display: grid; place-items: center; height: 24px; }
+/* Collapsed, only the bar is left, with the hint and the button that opens it again. */
+body:has(> .hist.collapsed) { grid-template-rows: auto 1fr auto; }
+.hist.collapsed { grid-template-rows: auto; }
+.hist.collapsed :is(.hist-resize, .hist-overview, .hist-main, .hist-controls > :not(.spacer, .hint, #toggle-hist)) { display: none; }
 .chan-toggles { display: inline-flex; gap: 4px; }
 .chan-toggles button { color: var(--muted); font-weight: 600; min-width: 28px; }
 .chan-toggles button[aria-pressed='true'].kL { background: #ddd; color: #111; }
