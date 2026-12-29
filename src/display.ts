@@ -15,7 +15,7 @@ import { gridFloor } from './format';
  * Log maps the window low to black and false color to the colormap's first color; linear mode
  * without the black point only uses it to mark values as under.
  * The canvas is sRGB or Display P3 (see ScreenSpace), which share a transfer curve. There is no tone
- * curve or view transform: values above the window clip, each channel on its own.
+ * curve or view transform: values above the window clip, each channel on its own, except with `hdr`.
  */
 export type DisplayMode = 'log' | 'linear' | 'false';
 
@@ -41,6 +41,10 @@ export const cssColor = (code: number[], space: ScreenSpace) =>
  *  - bt1886: x^(1/2.4), the inverse of the BT.1886 EOTF with zero black (L_B = 0)
  *  - g22:    x^(1/2.2)
  *  - none:   linear values written as code values
+ *
+ * With `hdr`, each formula simply continues above 1. The browser decodes the canvas with the sRGB
+ * curve continued in the same way (CSS Color 4), so with `srgb` twice the window high is twice SDR
+ * white. The others are off by as much as they are below 1: see lightAt.
  */
 export type Transfer = 'srgb' | 'bt1886' | 'g22' | 'none';
 export const TRANSFERS: { id: Transfer; label: string; short?: string; note: string; title: string }[] = [
@@ -99,6 +103,11 @@ export interface DisplayParams {
   isolate: boolean;
   /** The canvas's color space for this image and view: sRGB wherever there are no primaries to convert. */
   space: ScreenSpace;
+  /**
+   * Linear mode on the HDR canvas: values above the window high go on above SDR white, which is
+   * code value 1, instead of clipping. Never set for log and false color, or for the histogram.
+   */
+  hdr: boolean;
 }
 
 /**
@@ -167,6 +176,9 @@ export const negativeLimit = (p: DisplayParams) => (p.mode === 'linear' ? Math.m
 export const srgbEncode = (x: number) =>
   x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
 
+/** The largest code value of the HDR canvas, whose pixels are half floats. */
+export const HDR_MAX = 65504;
+
 export function encode(x: number, t: Transfer): number {
   switch (t) {
     case 'srgb': return srgbEncode(x);
@@ -178,14 +190,16 @@ export function encode(x: number, t: Transfer): number {
 
 /**
  * For a neutral value v (any sign): how it is marked (null: inside the window) and the display code
- * value it gets (`level`, 0..1). The shader in renderer.ts does the same per pixel.
+ * value it gets (`level`, 0..1; with `hdr` also above 1, and then not marked as over). The shader in
+ * renderer.ts does the same per pixel.
  */
 export function valueToDisplay(v: number, p: DisplayParams): { mark: 'negative' | 'under' | 'over' | null; level: number } {
   const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
   const [under, over] = markLimits(p);
-  const mark = v < negativeLimit(p) ? 'negative' : v > over ? 'over' : v < under ? 'under' : null;
+  const mark = v < negativeLimit(p) ? 'negative' : v > over ? (p.hdr ? null : 'over') : v < under ? 'under' : null;
   if (p.mode === 'linear') {
-    return { mark, level: encode(clamp01(p.blackPoint ? (v - p.lo) / (p.hi - p.lo) : v / p.hi), p.transfer) };
+    const t = p.blackPoint ? (v - p.lo) / (p.hi - p.lo) : v / p.hi;
+    return { mark, level: p.hdr ? Math.min(HDR_MAX, encode(Math.max(0, t), p.transfer)) : encode(clamp01(t), p.transfer) };
   }
   if (!(v > 0)) return { mark: mark ?? 'under', level: 0 };
   const [a, b] = logWindow(p);
@@ -196,12 +210,23 @@ export function valueToDisplay(v: number, p: DisplayParams): { mark: 'negative' 
 export const srgbDecode = (x: number) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
 
 /**
- * The code values (0..255, in p.space) the RGB view draws for a pixel, without any marks. Null for
+ * The light a code value stands for, as a multiple of SDR white. This is what the canvas asks for:
+ * how bright SDR white is, and how far above it the screen goes, a page can't know.
+ */
+export const lightOf = (code: number) => srgbDecode(code);
+/** The light at `x` times the window high with this encoding, as a multiple of SDR white (no black point). */
+export const lightAt = (x: number, t: Transfer) => lightOf(encode(x, t));
+
+/** Code values (0..1, or above 1 with hdr) as 8-bit ones, for swatches: they end at SDR white. */
+export const to8bit = (code: number[]) => code.map((c) => Math.round(Math.min(1, c) * 255));
+
+/**
+ * The code values (1 is SDR white; in p.space) the RGB view draws for a pixel, without any marks. Null for
  * false color, and for NaN / Inf, which are always drawn as a mark. `rgb` is the pixel in the linear
  * RGB of p.space (the shader's `disp`), `y` its luminance from the stored values. The shader in renderer.ts does
  * the same per pixel; out-of-range channels clip on their own, so a negative one becomes 0.
  */
-export function rgbToScreen(rgb: number[], y: number, p: DisplayParams): number[] | null {
+export function rgbToCode(rgb: number[], y: number, p: DisplayParams): number[] | null {
   if (p.mode === 'false' || !rgb.every(Number.isFinite)) return null;
   let code: number[];
   if (p.mode === 'log' && p.logOf === 'luminance') {
@@ -211,5 +236,10 @@ export function rgbToScreen(rgb: number[], y: number, p: DisplayParams): number[
   } else {
     code = rgb.map((v) => valueToDisplay(v, p).level);
   }
-  return code.map((c) => Math.round(c * 255));
+  return code;
+}
+/** The same in 8 bits (0..255), as the SDR canvas has them. */
+export function rgbToScreen(rgb: number[], y: number, p: DisplayParams): number[] | null {
+  const code = rgbToCode(rgb, y, p);
+  return code && to8bit(code);
 }

@@ -60,7 +60,7 @@ t = \frac{v}{\mathit{hi}}
 t = \frac{v - \mathit{lo}}{\mathit{hi} - \mathit{lo}}
 $$
 
-*t* is limited to 0 … 1 for each channel, and then encoded. The sRGB encoding is
+*t* is limited to 0 … 1 for each channel, and then encoded. With [HDR](../app/display.md#hdr) only the lower limit remains. The sRGB encoding is
 
 $$
 \text{sRGB}(t) =
@@ -69,6 +69,14 @@ $$
 1.055\,t^{1/2.4} - 0.055 & \text{otherwise.}
 \end{cases}
 $$
+
+HDR uses the same formula above 1. The browser decodes the result with the inverse of this curve, also continued above 1, as [CSS Color 4](https://drafts.csswg.org/css-color-4/#color-conversion-code) defines it for sRGB and Display P3. The light is therefore *t* times SDR white. For the other encodings it is
+
+$$
+\text{light} = \left(\frac{e(t) + 0.055}{1.055}\right)^{2.4}\quad\text{where } e(t) > 0.04045
+$$
+
+with *e*(*t*) = *t*^(1/2.4), *t*^(1/2.2) or *t*. Encoded numbers are limited to 65504, the largest half-float value.
 
 ## False color
 

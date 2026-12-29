@@ -21,3 +21,11 @@ Running totals of the bins make the count between any two values a single subtra
 ## Display
 
 The pixels are kept as 32-bit floats in a WebGL texture. One [fragment shader](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API) reads them without filtering and applies the window, the conversion and the marks. Moving the window or changing the display mode therefore only draws the image again. The levels and the color conversion of RAW files are different: they change the values, so the image is calculated anew.
+
+## HDR output
+
+WebGL can't draw brighter than SDR white in current browsers, but [WebGPU](https://www.w3.org/TR/webgpu/#gpucanvastonemappingmode) can. With [HDR](../app/display.md#hdr) on, the same shader draws to 16-bit floats instead of 8-bit integers, and the finished frame is copied to a WebGPU canvas with the tone mapping mode `extended`. There is only one version of the display arithmetic.
+
+Chrome copies the frame on the graphics processor. Safari can't draw floats to a WebGL canvas, so EXRay reads the frame back and uploads it again. This takes longer: about 20 ms instead of 1 ms per frame in a test at 2924 × 1102 pixels in Safari 27 on a Mac.
+
+With HDR off, or in the other display modes, the WebGL canvas is shown directly.

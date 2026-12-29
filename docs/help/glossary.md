@@ -42,6 +42,9 @@ Half
 HDRI
 : An image with a high dynamic range, often a panorama that lights a 3D scene.
 
+Headroom
+: How much brighter than SDR white a screen can go at the moment. See [HDR](../app/display.md#hdr).
+
 Inf
 : Infinity, a special floating-point value.
 

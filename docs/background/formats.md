@@ -43,10 +43,10 @@ The decoded image takes 16 bytes per pixel. An image of 8192 × 4096 pixels need
 
 ## Display
 
-- The picture is drawn in sRGB or [Display P3](../app/display.md#screen-gamut). There is no output for HDR screens.
+- The picture is drawn in sRGB or [Display P3](../app/display.md#screen-gamut). On HDR screens, the Linear mode can go [above SDR white](../app/display.md#hdr).
 - There are no view transforms, OCIO configurations or lookup tables.
 - Zoomed out, pixels are skipped and not averaged.
 
 ## Browser
 
-EXRay needs [WebGL 2](https://get.webgl.org/webgl2/), WebAssembly and web workers, which current versions of Chrome, Edge, Firefox and Safari have.
+EXRay needs [WebGL 2](https://get.webgl.org/webgl2/), WebAssembly and web workers, which current versions of Chrome, Edge, Firefox and Safari have. [HDR](../app/display.md#when-the-button-is-disabled) also needs WebGPU with extended brightness, and is disabled without it.

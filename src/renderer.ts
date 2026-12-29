@@ -1,7 +1,13 @@
-import { CLIP_COLORS, logWindow, markLimits, negativeLimit, SCREEN_Y, type DisplayParams } from './display';
+import { CLIP_COLORS, HDR_MAX, logWindow, markLimits, negativeLimit, SCREEN_Y, type DisplayParams } from './display';
 import { gridOrigin } from './format';
 import { onScreen } from './gamut';
 import type { ChannelKey } from './types';
+
+/** WebGL's float canvas, which TypeScript doesn't know yet. */
+type FloatCanvasGL = WebGL2RenderingContext & {
+  readonly drawingBufferFormat: number;
+  drawingBufferStorage(format: number, width: number, height: number): void;
+};
 
 const VERT = /* glsl */ `#version 300 es
 void main() {
@@ -26,6 +32,7 @@ uniform float u_logLo, u_logHi; // log and false color: the window in log2 (see 
 uniform float u_under, u_over, u_negAt; // values below / above these are marked (see markLimits)
 uniform int u_mode;        // 0 log, 1 linear, 2 false color
 uniform int u_transfer;    // linear mode encoding: 0 sRGB, 1 x^(1/2.4), 2 x^(1/2.2), 3 none
+uniform bool u_hdr;        // linear mode, float canvas: code values go on above 1, SDR white
 uniform bool u_blackPoint; // linear mode: window low is black; else exposure only (v / hi)
 uniform bool u_logY;       // log mode, RGB view: log2 of Y sets brightness, R:G:B kept
 uniform int u_channel;     // 0 rgb, 1 r, 2 g, 3 b, 4 luminance, 5 alpha
@@ -56,8 +63,11 @@ out vec4 outColor;
 
 bool isSpecial(float x) { return (floatBitsToUint(x) & 0x7f800000u) == 0x7f800000u; }
 
+// Linear light the canvas can take: up to SDR white, or as far as floats go.
+float limit(float x) { return clamp(x, 0.0, u_hdr ? 1e30 : 1.0); }
+
 float srgb(float x) {
-  x = clamp(x, 0.0, 1.0);
+  x = limit(x);
   return x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
 }
 
@@ -76,7 +86,7 @@ bool isUnder(float v) { return v < u_under || (u_mode != 1 && v <= 0.0); }
 bool inHover(int k, float v) { return v >= u_hover[k].x && v < u_hover[k].y; }
 
 float encode(float x) {
-  x = clamp(x, 0.0, 1.0);
+  x = limit(x);
   if (u_transfer == 0) return srgb(x);
   if (u_transfer == 1) return pow(x, 1.0 / 2.4);
   if (u_transfer == 2) return pow(x, 1.0 / 2.2);
@@ -192,6 +202,9 @@ vec3 shade(ivec2 p) {
     color = vec3(toDisplay(rgb.r, t.r), toDisplay(rgb.g, t.g), toDisplay(rgb.b, t.b));
   }
 
+  // On the HDR canvas values above the window are shown, so they are neither marked nor dimmed.
+  if (u_hdr) over = false;
+
   vec3 mark = vec3(-1.0);
   if (special) mark = c_nan;  // shown even with Clipping off
   else if (u_clip) {
@@ -270,10 +283,10 @@ void main() {
   // Pixel grid when zoomed in far.
   if (u_scale >= 16.0) {
     vec2 f = fract(ip) * u_scale;
-    if (f.x < 1.0 || f.y < 1.0) color = mix(color, vec3(0.5), 0.25);
+    if (f.x < 1.0 || f.y < 1.0) color = mix(min(color, 1.0), vec3(0.5), 0.25);
   }
 
-  outColor = vec4(color, 1.0);
+  outColor = vec4(min(color, ${HDR_MAX}.0), 1.0);
 }`;
 
 const MODE = { log: 0, linear: 1, false: 2 } as const;
@@ -304,6 +317,12 @@ export class Renderer {
   readonly maxTextureSize: number;
   /** Whether this browser can give the canvas P3 primaries. */
   readonly canP3: boolean;
+  /** Whether the canvas itself can hold half floats. If not, readFloat fetches them (Safari 27). */
+  readonly floatCanvas: boolean;
+  /** Whether HDR frames can be drawn at all. */
+  readonly canFloat: boolean;
+  /** Where HDR frames go without floatCanvas, a second buffer to turn them over in, and the memory they are read into. */
+  private floatFrame: { targets: { fbo: WebGLFramebuffer; buffer: WebGLRenderbuffer }[]; width: number; height: number; pixels: Uint16Array<ArrayBuffer> } | null = null;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: false });
@@ -311,6 +330,8 @@ export class Renderer {
     this.gl = gl;
     this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.canP3 = 'drawingBufferColorSpace' in gl;
+    this.floatCanvas = 'drawingBufferStorage' in gl;
+    this.canFloat = !!gl.getExtension('EXT_color_buffer_float');
     this.program = link(gl, VERT, FRAG);
     this.imgTex = makeTexture(gl);
     this.lutTex = makeTexture(gl, gl.LINEAR);
@@ -360,6 +381,54 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lut);
   }
 
+  /** Gets the canvas or buffer for this frame ready: half floats for HDR, else the plain 8-bit canvas. */
+  private setTarget(hdr: boolean, width: number, height: number) {
+    const gl = this.gl;
+    if (this.floatCanvas) {
+      // Setting it clears the canvas, so only when it changes. Until HDR is used it is never touched.
+      const canvas = gl as FloatCanvasGL, format = hdr ? gl.RGBA16F : gl.RGBA8;
+      if (canvas.drawingBufferFormat !== format) canvas.drawingBufferStorage(format, width, height);
+      return;
+    }
+    if (!hdr) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      // A full-screen frame is tens of MB here and on the GPU.
+      for (const { fbo, buffer } of this.floatFrame?.targets ?? []) {
+        gl.deleteFramebuffer(fbo);
+        gl.deleteRenderbuffer(buffer);
+      }
+      this.floatFrame = null;
+      return;
+    }
+    const f = (this.floatFrame ??= {
+      targets: [0, 1].map(() => ({ fbo: gl.createFramebuffer()!, buffer: gl.createRenderbuffer()! })),
+      width: 0, height: 0, pixels: new Uint16Array(0),
+    });
+    if (f.width !== width || f.height !== height) {
+      for (const { fbo, buffer } of f.targets) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA16F, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, buffer);
+      }
+      Object.assign(f, { width, height, pixels: new Uint16Array(width * height * 4) });
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f.targets[0].fbo);
+  }
+
+  /** The HDR frame just drawn, as RGBA half floats with the top row first. Only without floatCanvas. */
+  readFloat(): Uint16Array<ArrayBuffer> {
+    const gl = this.gl, { targets: [drawn, turned], width, height, pixels } = this.floatFrame!;
+    // WebGL's first row is the bottom one. Turned over here and not in the shader, where another
+    // formula for the row would round differently, and pick other pixels than the SDR image does.
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawn.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, turned.fbo);
+    gl.blitFramebuffer(0, 0, width, height, 0, height, width, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, turned.fbo);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.HALF_FLOAT, pixels);
+    return pixels;
+  }
+
   render(
     view: ViewTransform,
     p: DisplayParams,
@@ -374,8 +443,10 @@ export class Renderer {
     const gl = this.gl;
     const { width, height } = this.canvas;
     // Setting it clears the canvas, so only when it changes, and always right before drawing.
-    const space = p.space === 'p3' ? 'display-p3' : 'srgb';
+    // An HDR frame is only copied from here, and the canvas it goes to has the space (HdrOutput).
+    const space = p.space === 'p3' && !p.hdr ? 'display-p3' : 'srgb';
     if (this.canP3 && gl.drawingBufferColorSpace !== space) gl.drawingBufferColorSpace = space;
+    this.setTarget(p.hdr, width, height);
     gl.viewport(0, 0, width, height);
     gl.useProgram(this.program);
     gl.activeTexture(gl.TEXTURE0);
@@ -400,6 +471,7 @@ export class Renderer {
     gl.uniform2f(this.u('u_offset'), at(view.offsetX), at(view.offsetY));
     gl.uniform1f(this.u('u_scale'), view.scale);
     gl.uniform1f(this.u('u_canvasH'), height);
+    gl.uniform1i(this.u('u_hdr'), p.hdr ? 1 : 0);
     const [logLo, logHi] = logWindow(p);
     gl.uniform1f(this.u('u_lo'), p.lo);
     gl.uniform1f(this.u('u_hi'), p.hi);

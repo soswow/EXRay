@@ -12,7 +12,7 @@ Desk.exr with a window of 0.01 … 20. The bright glass is above it, and the dar
 | Mark | Color | Meaning |
 | --- | --- | --- |
 | **under** | Blue | Below the window |
-| **over** | Red | Above the window. In the color view, one channel is enough |
+| **over** | Red | Above the window. In the color view, one channel is enough. Not drawn [with HDR](#marks-with-hdr) in the Linear mode |
 | **NaN/Inf** | Magenta | [Not a number, or infinite](../guides/strange-pixels.md#nan-and-infinity) |
 | **negative** | Teal | Luminance, or the channel shown, is below 0. RAW files say **below black** |
 | **out of gamut** | Orange | A color outside the [screen gamut](display.md#screen-gamut), which is [Rec.709 or P3](../guides/gamut.md) |
@@ -32,11 +32,15 @@ In false color, the marks are striped, so that they can't be confused with a col
 The same window in false color.
 ```
 
-Turn off the marks to see the image as it is. Values below the window are then drawn in the darkest color and values above it in the brightest.
+Turn off the marks to see the image as it is. Values below the window are then drawn in the darkest color and values above it in the brightest, or brighter than white with [HDR](display.md#hdr).
+
+## Marks with HDR
+
+With [HDR](display.md#hdr) in the Linear mode, values above the window are visible, so they aren't covered with red. The legend then says **over: shown in HDR**. All other marks stay, at the brightness of an ordinary page. A color that is above the window and also out of gamut is orange now, where the red mark would hide this otherwise.
 
 ## Isolate
 
-**Isolate** (`I`) dims everything outside the window. It answers "where are the values between these two numbers?", and works well together with a window that you [select](window.md) in the histogram.
+**Isolate** (`I`) dims everything outside the window. It answers "where are the values between these two numbers?", and works well together with a window that you [select](window.md) in the histogram. With [HDR](display.md#hdr) in the Linear mode, values above the window aren't dimmed.
 
 ```{figure} ../img/isolate.webp
 :alt: Only the bright glass is visible

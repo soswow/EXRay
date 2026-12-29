@@ -29,6 +29,13 @@ Hold the cursor over the image to read the pixel under it. When the [color picke
 
 The last two appear in the color view of the modes Log₂ and Linear.
 
+(brighter-than-white)=
+### Brighter than white
+
+With [HDR](display.md#hdr) in the Linear mode, a color can be brighter than SDR white, the white of an ordinary page. An 8-bit number can't describe that. The line **screen** then has the light of each channel as a multiple of SDR white, such as `32.9× 29.4× 11.6×`. The line **HDR** below it says how many stops the brightest channel is above SDR white.
+
+This is what EXRay asks the browser for. The screen may [show less](display.md#what-it-cant-tell-you). The small swatch is an ordinary part of the page and can't be brighter than SDR white, and the line says so.
+
 ## RAW files
 
 ```{image} ../img/probe-demosaiced.webp

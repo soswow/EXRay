@@ -1,11 +1,12 @@
 import './style.css';
 import { COLORMAPS, colormapCss, colormapLut, type ColormapId } from './colormaps';
-import { CLIP_COLORS, clampWindow, cssColor, LOG_OF, rgbToScreen, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type ScreenSpace, type Transfer, type ViewChannel } from './display';
+import { CLIP_COLORS, clampWindow, cssColor, lightAt, lightOf, LOG_OF, rgbToCode, to8bit, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type ScreenSpace, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, rawReadout, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
 import { areaCloud, chromaticity, DIAGRAMS, fileGamut, GAMUTS, holds, insideLocus, nearestIn, screenGamut, screenMatrix, type Cloud, type Diagram, type Gamut } from './gamut';
 import { GamutDiagram, type GamutContent } from './gamut-diagram';
+import { HdrOutput } from './hdr-output';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { isPanPress } from './pan-input';
 import { iconSvg, Picker } from './picker';
@@ -48,7 +49,9 @@ const params: DisplayParams = {
   bands: pick('bands', isBool, false),
   clip: pick('clip', isBool, true),
   isolate: pick('isolate', isBool, false),
+  // What is drawn: see drawParams.
   space: 'srgb',
+  hdr: false,
 };
 
 /** The canvas's color space: follow the screen the window is on, or always the same. */
@@ -59,6 +62,17 @@ const p3Screen = matchMedia('(color-gamut: p3)');
 /** The space picked, or the screen's. An image without primaries doesn't get it: see spaceOf. */
 const screenSpace = (): ScreenSpace =>
   !renderer.canP3 ? 'srgb' : screenChoice !== 'auto' ? screenChoice : p3Screen.matches ? 'p3' : 'srgb';
+
+/** The HDR button. It stays as picked while HDR isn't available, so it returns with the screen. */
+let hdrOn = pick('hdr', isBool, false);
+/** Whether the screen can go above SDR white. Changes when the window moves to another screen. */
+const hdrScreen = matchMedia('(dynamic-range: high)');
+let hdrOutput: HdrOutput | null = null;
+/** Why hdrOutput can't be used, or null while that isn't known. */
+let hdrMissing: string | null = null;
+const hdrReady = () => !!hdrOutput && hdrScreen.matches;
+/** Values above the window are shown brighter than SDR white. Log₂ and false color map the window to 0–1 by design. */
+const hdrShown = () => hdrOn && hdrReady() && params.mode === 'linear';
 
 let image: DecodedImage | null = null;
 /** Re-reads the current file so another part or layer can be decoded. */
@@ -172,6 +186,8 @@ function alphaStats(img: DecodedImage) {
 
 const viewport = $('viewport');
 const canvas = $<HTMLCanvasElement>('image');
+/** Covers the other one while HDR is shown: a canvas is either WebGL or WebGPU for good. */
+const hdrCanvas = $<HTMLCanvasElement>('image-hdr');
 let renderer: Renderer;
 try {
   renderer = new Renderer(canvas);
@@ -228,6 +244,7 @@ function saveSettings() {
     clip: params.clip,
     isolate: params.isolate,
     screen: screenChoice,
+    hdr: hdrOn,
     sensor: sensorView,
     rawModeChosen: rawModeChosen ?? undefined,
     windowFit,
@@ -280,6 +297,7 @@ const drawParams = (img: DecodedImage): DisplayParams => ({
   ...params,
   logOf: dataRgb(img) ? 'channel' : params.logOf,
   space: colorsShown() && !mosaicShown() ? spaceOf(img) : 'srgb',
+  hdr: hdrShown(),
 });
 
 function render() {
@@ -302,6 +320,9 @@ function render() {
     gamutMarks(),
     image.raw?.mode !== '709',
   );
+  if (drawn.hdr) hdrOutput!.present(renderer, drawn.space);
+  // Swapped in the task that draws, so the browser never shows one canvas with the other's frame.
+  hdrCanvas.hidden = !drawn.hdr;
   // Mosaic and demosaiced views mark different things; zooming can switch between them.
   syncLegend();
   const raw =
@@ -749,6 +770,11 @@ function readPixel(img: DecodedImage, x: number, y: number): PixelReading {
   return { lines, marks: img.luminanceOnly ? { L } : dataRgb(img) ? { R, G, B } : { R, G, B, L } };
 }
 
+/** "3.2× 1.5× 0.41×": code values as light, in multiples of SDR white. */
+const timesWhite = (code: number[]) => code.map((c) => `${lightOf(c) >= 1000 ? lightOf(c).toFixed(0) : lightOf(c).toPrecision(3)}×`);
+/** "+1.68 stops": how far the brightest channel is above SDR white. */
+const stopsOver = (code: number[]) => `+${Math.log2(lightOf(Math.max(...code))).toFixed(2)} stops`;
+
 /**
  * The probe's last lines in the RGB view: whether the color fits the canvas's gamut, and the color
  * drawn, as it is without marks. `disp` is what the screen gets, in linear RGB of `space`, and `Y`
@@ -769,14 +795,19 @@ function screenLines(img: DecodedImage, disp: number[], Y: number, gamut: true |
       : [`inside ${name}`, false];
     lines.push(`<span class="ev">gamut </span> <span class="${out ? 'out' : ''}">${escapeHtml(text.padEnd(outside.length + 8))}</span>`);
   }
-  const code = rgbToScreen(disp, Y, { ...drawParams(img), space });
+  const p = { ...drawParams(img), space }, code = rgbToCode(disp, Y, p);
   const how = params.mode === 'log' ? 'log₂ window' : params.blackPoint ? 'window, ' : `÷ ${fmtValue(params.hi)}${rawReadout() ? ` (${img.raw!.ref.name} ${fmtLinear(params.hi)} DN)` : ''}, `;
   const encoding = params.mode === 'log' ? '' : TRANSFERS.find((t) => t.id === params.transfer)!.label.replace('None', 'no encoding');
+  const inP3 = space === 'p3' ? ' P3' : '';
+  const chip = code && `<span class="ev">screen</span> <i class="chip" style="background: ${cssColor(to8bit(code), space)}"></i>`;
+  const beyond = p.hdr && !!code?.some((c) => c > 1);
   lines.push(
-    code
-      ? `<span class="ev">screen</span> <i class="chip" style="background: ${cssColor(code, space)}"></i> ${code.map((c) => String(c).padStart(3)).join(' ')}  <span class="ev">8-bit${space === 'p3' ? ' P3' : ''}, ${how}${encoding}</span>`
-      : '<span class="ev">screen</span> NaN / Inf mark',
+    !code ? '<span class="ev">screen</span> NaN / Inf mark'
+    : beyond ? `${chip} ${timesWhite(code).join(' ')}  <span class="ev">SDR white${inP3}, ${how}${encoding}</span>`
+    : `${chip} ${to8bit(code).map((c) => String(c).padStart(3)).join(' ')}  <span class="ev">${p.hdr ? 'as ' : ''}8-bit${inP3}, ${how}${encoding}</span>`,
   );
+  // Always there in HDR, so the probe keeps its height.
+  if (p.hdr) lines.push(`<span class="ev">HDR   </span> ${beyond ? `${stopsOver(code!)} over SDR white  <span class="ev">swatch stops at SDR white</span>` : '<span class="ev">not above SDR white</span>'}`);
   return lines;
 }
 
@@ -1241,17 +1272,22 @@ function syncSamples(img: DecodedImage) {
     gamut.el.hidden = !r;
     if (r && gamut.el.open) gamut.update(diagram, gamutContent(img, r));
     // The chip is the color drawn, so only the RGB view has one.
-    let code: number[] | null = null;
+    let code: number[] | null = null, beyond = false;
     if (r && colorsShown()) {
       const px = pixelValues(img, r.x0, r.y0);
       const { rgb, L } = stats ? meanColor(img, stats) : { rgb: toScreenRgb(img, [px.R, px.G, px.B]), L: px.L };
-      code = rgbToScreen(rgb, L, { ...drawParams(img), space: spaceOf(img) });
+      code = rgbToCode(rgb, L, { ...drawParams(img), space: spaceOf(img) });
+      beyond = !!code?.some((c) => c > 1);
     }
     const chip = li.querySelector<HTMLElement>('.chip')!;
     chip.classList.toggle('none', !code);
+    chip.classList.toggle('beyond', beyond);
     if (code) {
-      chip.style.background = cssColor(code, spaceOf(img));
-      chip.title = `${stats ? 'Mean color' : 'Color'} on screen: ${code.join(' ')} (8-bit${spaceOf(img) === 'p3' ? ' P3' : ''})`;
+      const inP3 = spaceOf(img) === 'p3' ? ' P3' : '', codes = to8bit(code);
+      chip.style.background = cssColor(codes, spaceOf(img));
+      chip.title =
+        `${stats ? 'Mean color' : 'Color'} on screen: ` +
+        (beyond ? `${timesWhite(code).join(' ')} SDR white${inP3}, ${stopsOver(code)}. The swatch stops at SDR white` : `${codes.join(' ')} (8-bit${inP3})`);
     }
     return li;
   });
@@ -1408,6 +1444,13 @@ const screenWhy = () =>
   : screenChoice !== 'auto' ? 'picked in the toolbar'
   : p3Screen.matches ? 'this screen reports P3' : 'this screen does not report P3';
 
+/** For the info panel while HDR is on: what the screen gets above the window. */
+const hdrInfo = () =>
+  !hdrOn || !hdrReady() ? ''
+  : '<p class="note">HDR is on. In Linear, the window high is drawn as SDR white and values above it brighter, with no tone curve. ' +
+    'Brightness is only known relative to SDR white: the real level depends on the screen and its brightness setting. ' +
+    "Highlights beyond the screen's current headroom may be clipped or compressed by the browser or the system.</p>";
+
 function renderInfo() {
   const el = $('info');
   if (!image) {
@@ -1502,6 +1545,7 @@ function renderInfo() {
         `<p class="note">${m ? 'Only the RGB view is converted, and its over / under marks test the converted values. ' : ''}` +
           `Values, histograms and single channels stay in the file's own RGB; the probe shows ${m ? `both that and ${screenName(img)}` : 'that and the color on screen'}. ` +
           `The image is drawn as ${spaceOf(img) === 'p3' ? 'Display P3' : 'sRGB'} (${screenWhy()}). A color outside ${screenName(img)} has a channel below 0 there: it is marked out of gamut, and drawn with that channel at 0, so less saturated than it was.</p>`,
+        hdrInfo(),
       );
     }
     if (img.hasAlpha && !img.dataKind) {
@@ -1720,7 +1764,7 @@ function rawInfo(raw: RawImage): string[] {
   ]);
   proc.push(['Display', drawnAs]);
   proc.push(['Demosaic', raw.kind === 'cfa' ? 'bilinear (mean of same-color neighbors)' : 'none']);
-  out.push('<h2>Processing</h2>', dl2(proc));
+  out.push('<h2>Processing</h2>', dl2(proc), hdrInfo());
   for (const note of raw.notes) out.push(`<p class="note">${esc(note)}</p>`);
   if (raw.kind === 'cfa' && raw.mode !== '709') out.push('<p class="note">Histogram R/G/B: exact photosite counts, one value per raw integer. Y: luminance of the demosaiced image, in bins one half-float code wide (1024 per stop).</p>');
   return out;
@@ -1778,7 +1822,6 @@ const viewPicker = (id: string, set: (v: string) => void) =>
     requestRender();
   });
 const transferPick = viewPicker('transfer', (v) => (params.transfer = v as Transfer));
-transferPick.setItems(TRANSFERS, params.transfer);
 const logOfPick = viewPicker('log-of', (v) => (params.logOf = v as LogOf));
 logOfPick.setItems(LOG_OF, params.logOf);
 const colormapPick = viewPicker('colormap', (v) => {
@@ -1834,6 +1877,67 @@ function syncScreen() {
       { id: 'p3', icon: 'screen', label: 'Display P3', short: 'P3 gamut', note: p3 ? 'P3 primaries, with the sRGB curve' : "P3 primaries. This screen doesn't report P3, so the browser reduces the colors to what it has", title },
     ],
     screenChoice,
+  );
+}
+
+$('hdr').addEventListener('click', () => {
+  hdrOn = !hdrOn;
+  screenChanged();
+});
+let hdrOpening = false;
+/** Opens the HDR output once there is a screen for it. */
+async function openHdr() {
+  if (hdrOpening || hdrOutput || hdrMissing || !hdrScreen.matches) return;
+  hdrOpening = true;
+  if (!renderer.canFloat) hdrMissing = "this browser's WebGL can't draw to floating-point pixels";
+  else {
+    try {
+      hdrOutput = await HdrOutput.open(hdrCanvas, (why) => {
+        // Back to the SDR canvas for good: a GPU that refused a frame would refuse the next one too.
+        console.warn('HDR output stopped:', why);
+        hdrOutput = null;
+        hdrMissing = 'the graphics processor stopped it. Reload the page to try again';
+        screenChanged();
+      });
+    } catch (e) {
+      hdrMissing = e instanceof Error ? e.message : String(e);
+    }
+  }
+  hdrOpening = false;
+  screenChanged();
+}
+hdrScreen.addEventListener('change', () => {
+  screenChanged();
+  openHdr();
+});
+let hdrKey = '';
+function syncHdr() {
+  const button = $<HTMLButtonElement>('hdr'), ready = hdrReady(), idle = params.mode !== 'linear', shown = hdrShown();
+  const key = [hdrOn, ready, hdrMissing, hdrScreen.matches, idle].join();
+  if (key === hdrKey) return;
+  hdrKey = key;
+  button.disabled = !ready;
+  button.setAttribute('aria-pressed', String(hdrOn));
+  button.classList.toggle('idle', ready && idle);
+  const why = hdrMissing ?? (!hdrScreen.matches ? 'the browser reports no HDR screen here (dynamic-range: high)' : 'still checking the browser');
+  button.title =
+    (ready ? '' : `HDR isn't available: ${why}.${hdrOn ? ' It is on, and starts when it becomes available.' : ''}\n\n`) +
+    (ready && idle ? `No effect now: ${params.mode === 'log' ? 'Log₂' : 'False color'} spreads the window over SDR brightness by design. Use Linear.\n\n` : '') +
+    'HDR: in Linear, values above the window high are shown brighter than SDR white, in proportion and without a tone curve, instead of clipping. ' +
+    'The window high is SDR white, and twice that is one stop brighter.\n\n' +
+    "A page only knows brightness relative to SDR white. The real level depends on the screen and its brightness setting, and highlights beyond the screen's current headroom may be clipped or compressed by the browser or the system.";
+  $('isolate').title = `Isolate: dim everything outside the window (I)${shown ? '. With HDR, values above the window are shown and not dimmed' : ''}`;
+  transferPick.setItems(
+    TRANSFERS.map((t) => {
+      if (!shown) return t;
+      const x = lightAt(2, t.id).toFixed(2);
+      return {
+        ...t,
+        note: `${t.note}. HDR: 2× the high is ${x}× SDR white`,
+        title: `${t.title}\n\nHDR: the same formula goes on above the window high, and the browser decodes it with the sRGB curve, continued too. Without a black point, 2× the window high becomes ${x}× SDR white${t.id === 'srgb' ? ', exactly in proportion' : ', so highlights are not in proportion'}`,
+      };
+    }),
+    params.transfer,
   );
 }
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
@@ -1944,13 +2048,16 @@ function syncLegend() {
     hist.redraw();
   }
   const gamutName = image ? screenName(image) : '';
-  const key = [byY, perChannel, gamut, gamutName, data, lowNeg, ...neg].join('|');
+  const hdr = hdrShown();
+  const key = [byY, perChannel, gamut, gamutName, data, lowNeg, hdr, ...neg].join('|');
   if (key === legendKey) return;
   legendKey = key;
   const what = byY ? (data ? "The components' mix (by the Y coefficients)" : 'Y') : perChannel ? '' : mosaicShown() ? 'The photosite' : '';
   const text: Record<string, [string, string]> = {
     under: ['under', perChannel ? 'Every channel below the window low' : `${what || 'Value'} below the window low`],
-    over: ['over', perChannel ? 'Any channel above the window high, as shown on screen' : `${what || 'Value'} above the window high`],
+    over: hdr
+      ? ['over: shown in HDR', `${perChannel ? 'Any channel' : what || 'Value'} above the window high. Not marked on the image or dimmed by Isolate, but drawn brighter than SDR white. Beyond the screen's current headroom it may be clipped or compressed by the browser or the system. The bar over the histogram is SDR and still marks it red`]
+      : ['over', perChannel ? 'Any channel above the window high, as shown on screen' : `${what || 'Value'} above the window high`],
     nan: ['NaN/Inf', 'Not a number, or infinite'],
     negative: [neg[0], neg[1] + onlyBelow],
     gamut: [
@@ -1965,6 +2072,7 @@ function syncLegend() {
     s.querySelector('b')!.textContent = label;
     s.title = title;
     if (s.dataset.k === 'gamut') s.hidden = !gamut;
+    if (s.dataset.k === 'over') s.classList.toggle('shown', hdr);
   });
 }
 
@@ -1986,6 +2094,7 @@ function syncControls() {
   logOfPick.hidden = params.mode !== 'log' || params.channel !== 'rgb' || (!!image && dataRgb(image));
   logOfPick.value = params.logOf;
   syncScreen();
+  syncHdr();
   for (const id of TOGGLES) $(id).setAttribute('aria-pressed', String(params[id]));
   $('toggle-sidebar').setAttribute('aria-pressed', String(!$('sidebar').hidden));
   syncPanel();
@@ -2109,6 +2218,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 syncControls();
+openHdr();
 
 // ?url=<exr url> on startup.
 const q = new URLSearchParams(location.search);

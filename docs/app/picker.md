@@ -33,7 +33,7 @@ Double-clicking doesn't fit the image while the picker is open. Use `F` for that
 : The heading says which RGB the numbers are in. When the picture is converted for the screen, a second table has the same statistics after converting each pixel to the [screen gamut](display.md#screen-gamut), Rec.709 or P3.
 
 **mean color**
-: The average as it is drawn on the screen, and whether it is inside the gamut.
+: The average as it is drawn on the screen, and whether it is inside the gamut. With [HDR](display.md#hdr) in the Linear mode it can be [brighter than white](probe.md#brighter-than-white).
 
 **Gamut**
 : A diagram of the colors in the area, with the share of pixels outside Rec.709, P3 and Rec.2020. See [The gamut diagram](gamut.md).
@@ -60,5 +60,7 @@ The mean of the DN of a flat area minus the black level is proportional to the l
 ## Keep and remove samples
 
 Samples have a frame and a name on the image while the picker is open. Click on a name in the list to change it. The trash button in the list or beside the frame removes a sample.
+
+The swatch in the list has the color on the screen. With [HDR](display.md#hdr), a **+** on it means that the color is brighter than the swatch can show. Its tooltip has the numbers.
 
 They are saved in the browser's local storage under the name of the file, and appear again when you open a file with the same name. For RAW files, the positions refer to the full sensor readout, so samples stay on the same photosites when you choose another [sensor area](../raw/areas.md).

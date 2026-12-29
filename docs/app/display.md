@@ -9,7 +9,7 @@ A display mode is the rule that turns a value into a color on the screen. All th
 Log₂, Linear and False color with the same window.
 ```
 
-None of the modes is a view transform like the ones of [ACES](https://en.wikipedia.org/wiki/Academy_Color_Encoding_System) or [OpenColorIO](https://opencolorio.org/). There is no tone curve, and values above the window clip separately in each channel. A bright, saturated color therefore changes its hue when one of its channels reaches the limit before the others.
+None of the modes is a view transform like the ones of [ACES](https://en.wikipedia.org/wiki/Academy_Color_Encoding_System) or [OpenColorIO](https://opencolorio.org/). There is no tone curve, and values above the window clip separately in each channel, unless [HDR](#hdr) shows them. A bright, saturated color therefore changes its hue when one of its channels reaches the limit before the others.
 
 [Formulas](../background/formulas.md) has the exact arithmetic.
 
@@ -38,7 +38,7 @@ RAW files are always shown demosaiced with **Y, keep hue**, since a single photo
 
 ## Linear
 
-*Key `2`.* Values are shown in proportion to light, as in a photograph. The high end of the window becomes white, so moving it has the effect of an exposure setting.
+*Key `2`.* Values are shown in proportion to light, as in a photograph. The high end of the window becomes white, so moving it has the effect of an exposure setting. With [HDR](#hdr) on, values above it are drawn brighter than white.
 
 Use it to judge how an image looks at a certain exposure, and for anything that is about color.
 
@@ -95,6 +95,44 @@ The menu with the screen and the small triangle sets which red, green and blue t
 The choice never changes the values, the histogram or the statistics. Colors that fit sRGB look the same either way. The menu is missing in browsers that can't draw in P3.
 
 It affects the color view of the Log₂ and Linear modes. Single channels, false color and the mosaic of a RAW file are always drawn as sRGB, and so are the camera modes of RAW files, which have no primaries to convert from.
+
+(hdr)=
+## HDR
+
+An HDR screen can show some things brighter than the white of an ordinary page, which is called *SDR white*. Turn on **HDR** in the toolbar to use this in the **Linear** mode, for the color view and for single channels. It is off at first, and the choice is saved.
+
+The high end of the window is SDR white. Values above it no longer clip but get brighter in proportion: twice the high end has twice the light, which is one stop more. There is still no tone curve. Up to the high end the picture looks the same as without HDR, and the [black point](#black-point) works as before.
+
+To try it, open [Desk.exr](try:ScanLines/Desk.exr), press `2` and set the window to 0.01 … 4. The colored glass is up to about 58 times as bright as the high end of this window. Press **HDR** a few times and watch the glass, while the desk stays as it is.
+
+**Log₂** and **False color** spread the window over the brightness of an ordinary screen on purpose. HDR has no effect there, and the button is dimmed.
+
+The histogram, the statistics and the stored values never change with HDR. [Marks](marks.md#marks-with-hdr) and the [probe](probe.md#brighter-than-white) work a little differently.
+
+### What it can't tell you
+
+Browsers only let a page set brightness relative to SDR white. EXRay therefore doesn't know how bright anything is in [nits](https://en.wikipedia.org/wiki/Candela_per_square_metre), and doesn't show such a number. The real level depends on the screen and on its brightness setting.
+
+How far a screen can go above SDR white at the moment is its *headroom*. It often shrinks when you turn up the brightness. Highlights beyond the headroom may be clipped or compressed by the browser or the operating system, and EXRay can't see where this starts. If you want to know whether two highlights differ, move the window up or read the numbers.
+
+### Other encodings
+
+The browser decodes the picture with the sRGB curve, and continues this curve above 1. The other [encodings](#display-encoding) continue with their own formula, so they are as wrong above the window as they are inside it. This is what twice the high end of the window becomes, without a black point:
+
+| Choice | Light, compared with SDR white |
+| --- | --- |
+| **sRGB** | 2.00 × |
+| **x^(1/2.4)** | 1.94 × |
+| **x^(1/2.2)** | 2.06 × |
+| **None** | 4.95 × |
+
+The numbers are calculated from the [formulas](../background/formulas.md#linear-mode). The menu also shows them while HDR is on.
+
+### When the button is disabled
+
+HDR needs two things. The browser has to report a screen with a [high dynamic range](https://drafts.csswg.org/mediaqueries-5/#dynamic-range), and it has to support extended brightness in [WebGPU](https://www.w3.org/TR/webgpu/#gpucanvastonemappingmode). If one is missing, the tooltip of the button says which. Your choice is kept, and HDR starts by itself when the window moves to a screen that can show it.
+
+It was tested in Chrome 159 and Safari 27 on a Mac. Firefox doesn't support this part of WebGPU yet.
 
 ## False color
 

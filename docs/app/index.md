@@ -14,7 +14,7 @@ EXRay with a RAW file open. Some controls appear only for files that need them.
 3. RAW only: show the [mosaic](../raw/mosaic.md) or the demosaiced image.
 4. RAW only: the [black level, white level and sensor area](../raw/levels.md) in use. It says **Default**, or names what you changed. Press it to go to these settings in the info panel.
 5. The three [display modes](display.md): **Log₂**, **Linear** and **False color**.
-6. The options of the display mode. They change with the mode.
+6. The options of the display mode. They change with the mode. The [screen gamut](display.md#screen-gamut) and [HDR](display.md#hdr) follow them, and aren't in the picture yet.
 7. The [channel](viewing.md#channels) shown: all colors, luminance or one channel.
 8. **Clipping** and **Isolate**, which [mark or dim](marks.md) pixels outside the window.
 9. **Color picker** and **Info** open the sidebar with the [color picker](picker.md) or the [file information](info.md). The last button shows or hides it.

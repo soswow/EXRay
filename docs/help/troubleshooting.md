@@ -34,6 +34,9 @@
 **It is dark except for a few spots, or partly dimmed**
 : **Isolate** is on, or the cursor is over the histogram. Press `I`.
 
+**The HDR button is disabled, or HDR makes no difference**
+: The tooltip of the button says what is missing. If it is on, check that the mode is **Linear** and that the image has values above the window. Turning down the screen's brightness often gives [more room](../app/display.md#what-it-cant-tell-you) above white.
+
 **The colors are too dull or too strong**
 : The file may have been written with other primaries than its header says. See [Files with other primaries](../guides/gamut.md#files-with-other-primaries).
 

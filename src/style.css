@@ -89,7 +89,10 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 .swatch { flex: none; width: 44px; height: 14px; border-radius: 3px; }
 .picker-value { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 /* Has no effect on the image shown; the tooltip says why. */
-.picker.idle .picker-button { opacity: 0.5; }
+.picker.idle .picker-button, .toolbar .tool.idle { opacity: 0.5; }
+.toolbar .tool:disabled { opacity: 0.35; cursor: help; }
+.toolbar .tool:disabled:hover { background: none; }
+#hdr { width: 38px; font-size: 12px; font-weight: 700; }
 .caret { flex: none; width: 8px; height: 8px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linecap: round; }
 .picker-menu {
   position: fixed;
@@ -142,6 +145,8 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 .legend { right: 10px; top: 10px; padding: 4px 8px; display: flex; gap: 10px; color: var(--muted); font-family: var(--sans); }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 .legend.off { display: none; }
+/* HDR: these values aren't marked red but shown, brighter than this white. */
+.legend [data-k='over'].shown i { background: #fff !important; box-shadow: 0 0 5px 1px rgb(255 255 255 / 0.75); }
 .legend span[hidden] { display: none; }
 /* The legend lets the pointer through to the image, except on its entries (for their tooltips). */
 .legend span { white-space: nowrap; pointer-events: auto; cursor: help; }
@@ -327,6 +332,8 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 .samples li.on { background: var(--panel-2); }
 .samples .head { display: flex; align-items: center; gap: 6px; }
 .samples .chip { flex: none; }
+/* Brighter than SDR white, which is as far as a swatch goes. */
+.samples .chip.beyond::after { content: '+'; display: block; font: 700 11px/9px var(--mono); text-align: center; color: #000; text-shadow: 0 0 2px #fff, 0 0 2px #fff; }
 .samples .chip.none { visibility: hidden; }
 .samples input { flex: 1; min-width: 0; height: 24px; padding: 1px 5px; font-weight: 600; background: none; border-color: transparent; }
 .samples input:hover, .samples input:focus { background: var(--bg); border-color: var(--border); }

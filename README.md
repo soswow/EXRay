@@ -13,6 +13,7 @@ Explore the full dynamic range of OpenEXR and camera RAW images in the browser. 
 - **[Histogram](https://soswow.github.io/EXRay/docs/app/histogram.html)** over the whole range of 32-bit floats, on a log₂, linear or square-root axis. Zoom in until each step is one half-float value or one raw number.
 - **[Linked views](https://soswow.github.io/EXRay/docs/app/histogram.html#hover-to-find-pixels).** Point at the histogram to see which pixels are there, or at a pixel to see where it falls.
 - **[Display modes](https://soswow.github.io/EXRay/docs/app/display.html)**: log₂, linear with a choice of encodings, and false color, all driven by one [window](https://soswow.github.io/EXRay/docs/app/window.html). There is no hidden tone curve.
+- **[HDR output](https://soswow.github.io/EXRay/docs/app/display.html#hdr)** on screens and browsers that support it: in the linear mode, values above the window are drawn brighter than white instead of clipping.
 - **[Clipping marks](https://soswow.github.io/EXRay/docs/app/marks.html)** for values outside the window, NaN, Inf, negative values and colors outside the screen gamut.
 - **[Pixel probe](https://soswow.github.io/EXRay/docs/app/probe.html)** with the stored values, and the color that is drawn from them.
 - **[Color picker](https://soswow.github.io/EXRay/docs/app/picker.html)** that measures areas, keeps samples and places them on a [gamut diagram](https://soswow.github.io/EXRay/docs/app/gamut.html).
