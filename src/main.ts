@@ -1,10 +1,10 @@
 import './style.css';
 import { COLORMAPS, colormapCss, colormapLut, type ColormapId } from './colormaps';
-import { CLIP_COLORS, clampWindow, LOG_OF, rgbToScreen, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type Transfer, type ViewChannel } from './display';
+import { CLIP_COLORS, clampWindow, cssColor, LOG_OF, rgbToScreen, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type ScreenSpace, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, rawReadout, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
-import { areaCloud, chromaticity, DIAGRAMS, fileGamut, GAMUTS, holds, insideLocus, nearestIn709, type Cloud, type Diagram, type Gamut } from './gamut';
+import { areaCloud, chromaticity, DIAGRAMS, fileGamut, GAMUTS, holds, insideLocus, nearestIn, screenGamut, screenMatrix, type Cloud, type Diagram, type Gamut } from './gamut';
 import { GamutDiagram, type GamutContent } from './gamut-diagram';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { isPanPress } from './pan-input';
@@ -48,7 +48,17 @@ const params: DisplayParams = {
   bands: pick('bands', isBool, false),
   clip: pick('clip', isBool, true),
   isolate: pick('isolate', isBool, false),
+  space: 'srgb',
 };
+
+/** The canvas's color space: follow the screen the window is on, or always the same. */
+type ScreenChoice = 'auto' | ScreenSpace;
+let screenChoice: ScreenChoice = pick('screen', oneOf<ScreenChoice>(['auto', 'srgb', 'p3']), 'auto');
+/** Whether the screen shows about all of P3. Changes when the window moves to another screen. */
+const p3Screen = matchMedia('(color-gamut: p3)');
+/** The space picked, or the screen's. An image without primaries doesn't get it: see spaceOf. */
+const screenSpace = (): ScreenSpace =>
+  !renderer.canP3 ? 'srgb' : screenChoice !== 'auto' ? screenChoice : p3Screen.matches ? 'p3' : 'srgb';
 
 let image: DecodedImage | null = null;
 /** Re-reads the current file so another part or layer can be decoded. */
@@ -217,6 +227,7 @@ function saveSettings() {
     bands: params.bands,
     clip: params.clip,
     isolate: params.isolate,
+    screen: screenChoice,
     sensor: sensorView,
     rawModeChosen: rawModeChosen ?? undefined,
     windowFit,
@@ -257,8 +268,19 @@ function requestRender() {
   });
 }
 
-/** The display settings as drawn: three-channel data has no luminance to take the log of. */
-const drawParams = (img: DecodedImage): DisplayParams => (dataRgb(img) ? { ...params, logOf: 'channel' } : params);
+/** Whether the image's RGB has primaries. Camera RGB has none until rgb_cam, nor do data and single channels. */
+const hasPrimaries = (img: DecodedImage) => !img.luminanceOnly && !img.dataKind && (!img.raw || img.raw.mode === '709');
+/** The space the image's colors are converted to. Without primaries there is nothing to convert: sRGB code values, as they are. */
+const spaceOf = (img: DecodedImage): ScreenSpace => (hasPrimaries(img) ? screenSpace() : 'srgb');
+/**
+ * The display settings as drawn: three-channel data has no luminance to take the log of, and only
+ * the RGB view of the finished image needs more than sRGB (grays, colormaps and photosites don't).
+ */
+const drawParams = (img: DecodedImage): DisplayParams => ({
+  ...params,
+  logOf: dataRgb(img) ? 'channel' : params.logOf,
+  space: colorsShown() && !mosaicShown() ? spaceOf(img) : 'srgb',
+});
 
 function render() {
   const dpr = window.devicePixelRatio || 1;
@@ -269,13 +291,14 @@ function render() {
   }
   if (!image) return;
   updateProbe();
+  const drawn = drawParams(image);
   renderer.render(
     { scale: view.scale * dpr, offsetX: view.x * dpr, offsetY: view.y * dpr },
-    drawParams(image),
+    drawn,
     hover,
     image.lumaWeights,
     mosaicShown(),
-    image.displayMatrix,
+    screenMatrix(image.displayMatrix, drawn.space),
     gamutMarks(),
     image.raw?.mode !== '709',
   );
@@ -683,14 +706,21 @@ function storedFormat(img: DecodedImage) {
 
 /** Whether the RGB view draws colors (false color shows Y only). */
 const colorsShown = () => params.channel === 'rgb' && params.mode !== 'false';
-/** What the RGB view gets for file RGB values: linear Rec.709, where the file's RGB is something else. */
-const toScreenRgb = (img: DecodedImage, [R, G, B]: number[]) => {
-  const m = img.displayMatrix;
-  return m ? [0, 1, 2].map((r) => m[r * 3] * R + m[r * 3 + 1] * G + m[r * 3 + 2] * B) : [R, G, B];
-};
-/** The gamut to test in screenLines: only Rec.709 has one. Camera RGB goes to the screen as it is, with no conversion. */
-const gamutOf = (img: DecodedImage) =>
-  img.raw ? (img.raw.mode === '709' ? 'rec709' : 'camera RGB, drawn unconverted') : img.dataKind || img.luminanceOnly ? null : 'rec709';
+const times = (m: number[] | null, [R, G, B]: number[]) =>
+  m ? [0, 1, 2].map((r) => m[r * 3] * R + m[r * 3 + 1] * G + m[r * 3 + 2] * B) : [R, G, B];
+/** The matrix from the image's RGB to what the RGB view draws, null when they are the same. */
+const matrixOf = (img: DecodedImage) => screenMatrix(img.displayMatrix, spaceOf(img));
+/** What the RGB view gets for the image's RGB values: linear RGB of the canvas's space. */
+const toScreenRgb = (img: DecodedImage, rgb: number[]) => times(matrixOf(img), rgb);
+/** The same colors in linear Rec.709, which the gamut diagram works in. */
+const toRec709 = (img: DecodedImage, rgb: number[]) => times(img.displayMatrix, rgb);
+/** The gamut colors must fit in, by name: "Rec.709" or "P3-D65". */
+const screenName = (img: DecodedImage) => screenGamut(spaceOf(img)).label;
+/** Whether screenLines tests the gamut (true), why it can't, or null to say nothing. Camera RGB goes to the screen as it is. */
+const gamutOf = (img: DecodedImage) => (hasPrimaries(img) ? true : img.raw ? 'camera RGB, drawn unconverted' : null);
+/** RAW: the pixel in the canvas's RGB, where that differs from the values read out. */
+const rawScreenLine = (img: DecodedImage, rgb: number[]) =>
+  matrixOf(img) ? [`${toScreenRgb(img, rgb).map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> <span class="${v < 0 ? 'out' : ''}">${fmtRaw(v)}</span>`).join('  ')}  <span class="ev">${screenName(img)}</span>`] : [];
 
 /** What the probe says about a pixel, as lines of HTML, and its marks on the histogram. */
 interface PixelReading {
@@ -702,13 +732,13 @@ function readPixel(img: DecodedImage, x: number, y: number): PixelReading {
   const { R, G, B, L } = px;
   if (img.raw) return readRawPixel(img, img.raw, x, y, R, G, B, L);
   const { fmt, width } = storedFormat(img);
-  // What the RGB view makes of the pixel: linear Rec.709 (where the file's RGB is something else),
-  // then the code values on screen.
-  const m = img.displayMatrix;
+  // What the RGB view makes of the pixel: the canvas's linear RGB (where the file's RGB is something
+  // else), then the code values on screen.
+  const m = matrixOf(img);
   const onScreen = colorsShown();
   const disp = toScreenRgb(img, [R, G, B]);
   const lines = [coordLine(x, y)];
-  if (onScreen && m) lines.push(`<span class="ev">  ${'file'.padStart(width)}     ${'Rec.709'.padStart(11)}</span>`);
+  if (onScreen && m) lines.push(`<span class="ev">  ${'file'.padStart(width)}     ${screenName(img).padStart(11)}</span>`);
   for (const { k, label } of shownChannels(img)) {
     const c = 'RGB'.indexOf(k);
     let line = `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k).padStart(width)}`;
@@ -720,31 +750,31 @@ function readPixel(img: DecodedImage, x: number, y: number): PixelReading {
 }
 
 /**
- * The probe's last lines in the RGB view: whether the color fits Rec.709, and the color drawn, as
- * it is without marks. `disp` is what the screen gets, taken as linear Rec.709, and `Y` the pixel's
- * luminance. `gamut` is 'rec709' to test it, a reason why there is none to test, or null to say nothing.
+ * The probe's last lines in the RGB view: whether the color fits the canvas's gamut, and the color
+ * drawn, as it is without marks. `disp` is what the screen gets, in linear RGB of `space`, and `Y`
+ * the pixel's luminance. For `gamut`, see gamutOf.
  */
-function screenLines(img: DecodedImage, disp: number[], Y: number, gamut: string | null): string[] {
-  const lines: string[] = [];
+function screenLines(img: DecodedImage, disp: number[], Y: number, gamut: true | string | null, space = spaceOf(img)): string[] {
+  const lines: string[] = [], name = screenGamut(space).label;
   if (gamut !== null) {
     const below = ['R', 'G', 'B'].filter((_, c) => disp[c] < 0).join(', ');
     const finite = disp.every(Number.isFinite);
     // Near black, sensor noise alone takes a channel below 0.
-    const outside = `outside Rec.709${img.raw ? ' (or noise)' : ''}: `;
+    const outside = `outside ${name}${img.raw ? ' (or noise)' : ''}: `;
     const [text, out] =
-      gamut !== 'rec709' ? [`none: ${gamut}`, false]
+      gamut !== true ? [`none: ${gamut}`, false]
       : !finite ? ['–', false]
       : Y < 0 ? ['Y below 0', false]
       : below ? [`${outside}${below} < 0`, true]
-      : ['inside Rec.709', false];
+      : [`inside ${name}`, false];
     lines.push(`<span class="ev">gamut </span> <span class="${out ? 'out' : ''}">${escapeHtml(text.padEnd(outside.length + 8))}</span>`);
   }
-  const code = rgbToScreen(disp, Y, drawParams(img));
+  const code = rgbToScreen(disp, Y, { ...drawParams(img), space });
   const how = params.mode === 'log' ? 'log₂ window' : params.blackPoint ? 'window, ' : `÷ ${fmtValue(params.hi)}${rawReadout() ? ` (${img.raw!.ref.name} ${fmtLinear(params.hi)} DN)` : ''}, `;
   const encoding = params.mode === 'log' ? '' : TRANSFERS.find((t) => t.id === params.transfer)!.label.replace('None', 'no encoding');
   lines.push(
     code
-      ? `<span class="ev">screen</span> <i class="chip" style="background: rgb(${code.join(' ')})"></i> ${code.map((c) => String(c).padStart(3)).join(' ')}  <span class="ev">8-bit, ${how}${encoding}</span>`
+      ? `<span class="ev">screen</span> <i class="chip" style="background: ${cssColor(code, space)}"></i> ${code.map((c) => String(c).padStart(3)).join(' ')}  <span class="ev">8-bit${space === 'p3' ? ' P3' : ''}, ${how}${encoding}</span>`
       : '<span class="ev">screen</span> NaN / Inf mark',
   );
   return lines;
@@ -776,7 +806,7 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
     lines.push(`<span class="ev">${head}     value${raw.mode === '709' ? ' (Rec.709)' : ''}</span>`);
     [R, G, B].forEach((v, c) => lines.push(`<span class="k${names[c]}">${names[c]}</span> ${String(raw.dn[(y * w + x) * 3 + c]).padStart(7)} ${val(v)}`));
     lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">est. luminance</span>`);
-    if (onScreen) lines.push(...screenLines(img, [R, G, B], L, gamut));
+    if (onScreen) lines.push(...rawScreenLine(img, [R, G, B]), ...screenLines(img, toScreenRgb(img, [R, G, B]), L, gamut));
     return { lines, marks: { R, G, B, L } };
   }
 
@@ -812,7 +842,7 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
 
   if (mosaicShown()) {
     // Drawn in its own color only: one channel, whatever the others would be here.
-    if (onScreen) lines.push(...screenLines(img, [0, 1, 2].map((c) => (c === chOf(site) ? v : 0)), v, 'one photosite, one channel'));
+    if (onScreen) lines.push(...screenLines(img, [0, 1, 2].map((c) => (c === chOf(site) ? v : 0)), v, 'one photosite, one channel', 'srgb'));
     // In Rec.709 mode the histogram's R/G/B are Rec.709 channels: a camera photosite has no place there.
     return { lines, marks: raw.mode === '709' ? null : { [names[chOf(site)]]: v } };
   }
@@ -824,7 +854,7 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
     lines.push(`<span class="k${names[c]}">${names[c]} </span>${val(value)} <span class="ev">${tag}</span>`);
   });
   lines.push(`<span class="kL">Y </span>${val(L)} <span class="ev">est. luminance</span>`);
-  if (onScreen) lines.push(...screenLines(img, [R, G, B], L, gamut));
+  if (onScreen) lines.push(...rawScreenLine(img, [R, G, B]), ...screenLines(img, toScreenRgb(img, [R, G, B]), L, gamut));
   return { lines, marks: { R, G, B, L } };
 }
 
@@ -894,13 +924,13 @@ let measureTimer = 0;
 function measured(img: DecodedImage, r: Rect, dragging = false): AreaStats | null {
   let cache = statsCache.get(img.data);
   if (!cache) statsCache.set(img.data, (cache = new Map()));
-  const key = `${r.x0},${r.y0},${r.x1},${r.y1}`;
+  const space = spaceOf(img), key = `${space},${r.x0},${r.y0},${r.x1},${r.y1}`;
   const known = cache.get(key);
   if (known) return known;
   const measure = () => {
     // Dragging leaves many areas behind; start over now and then.
     if (cache.size > 500) cache.clear();
-    const stats = areaStats(img, r);
+    const stats = areaStats(img, r, space === 'srgb' ? null : matrixOf(img));
     cache.set(key, stats);
     return stats;
   };
@@ -913,10 +943,16 @@ function measured(img: DecodedImage, r: Rect, dragging = false): AreaStats | nul
   return null;
 }
 
-/** An area's mean RGB as the RGB view gets it, and mean luminance. For RAW camera RGB, from the photosites. */
-function meanColor(img: DecodedImage, s: AreaStats): { rgb: number[]; L: number } {
-  const rgb = s.rec709 ?? (img.raw && img.raw.mode !== '709' && s.sites ? s.sites : [s.R, s.G, s.B]);
-  return { rgb: rgb.map((c) => c.mean), L: s.L.mean };
+/** An area in the canvas's linear RGB; undefined where the image's values are that already. */
+const converted = (img: DecodedImage, s: AreaStats) => (spaceOf(img) === 'srgb' ? s.rec709 : s.screen);
+/**
+ * An area's mean RGB as the RGB view gets it, the same color in linear Rec.709, and mean luminance.
+ * For RAW camera RGB, from the photosites.
+ */
+function meanColor(img: DecodedImage, s: AreaStats): { rgb: number[]; rec709: number[]; L: number } {
+  const own = img.raw && img.raw.mode !== '709' && s.sites ? s.sites : [s.R, s.G, s.B];
+  const means = (c: Summary[]) => c.map((v) => v.mean);
+  return { rgb: means(converted(img, s) ?? own), rec709: means(s.rec709 ?? own), L: s.L.mean };
 }
 
 /** "x 12…50  y 30…61 · 39 × 32 px", in the coordinates the probe shows. */
@@ -942,16 +978,19 @@ function areaTable(img: DecodedImage, s: AreaStats): string {
     `<tr><td class="k${cls}">${escapeHtml(label)}</td>${v.n ? `<td>${mean(v.mean)}</td><td>${stored(v.min)}</td><td>${stored(v.max)}</td>` : '<td>–</td><td>–</td><td>–</td>'}${raw ? `<td>${v.n}</td>` : ''}</tr>`;
   const group = (text: string, title = '') => `<tr class="source" title="${escapeHtml(title)}"><td colspan="5">${escapeHtml(text)}</td></tr>`;
   const rows: string[] = [];
+  const onScreenRows = (from: string, fmt: (v: number) => string) => {
+    const conv = converted(img, s);
+    if (!conv) return;
+    rows.push(group(`Linear ${screenName(img)}, converted from ${from}`, 'Each pixel is converted, as for the screen, then the mean, min and max are taken'));
+    const signed = (v: number) => (v < 0 ? `<span class="out">${fmt(v)}</span>` : fmt(v));
+    conv.forEach((v, c) => rows.push(row('RGB'[c], 'RGB'[c], v, signed, signed)));
+  };
   if (!raw) {
     const { fmt } = storedFormat(img);
     const space = rgbSpace(img);
     if (space) rows.push(group(`Values, ${space}`));
     for (const { k, label } of shownChannels(img)) rows.push(row(k, label, s[k], fmtComputed, (v) => fmt(v, k)));
-    if (s.rec709) {
-      rows.push(group("Linear Rec.709, converted from the file's primaries", 'Each pixel is converted, as for the screen, then the mean, min and max are taken'));
-      const signed = (v: number) => (v < 0 ? `<span class="out">${fmtComputed(v)}</span>` : fmtComputed(v));
-      s.rec709.forEach((v, c) => rows.push(row('RGB'[c], 'RGB'[c], v, signed, signed)));
-    }
+    onScreenRows(img.displayMatrix ? "the file's primaries" : 'Rec.709', fmtComputed);
   } else {
     const rgb = ['R', 'G', 'B'], cfa = raw.kind === 'cfa';
     rows.push(group(!raw.fileIntegers ? 'LibRaw integers' : cfa ? 'Photosites, raw DN' : 'Raw DN'));
@@ -961,6 +1000,7 @@ function areaTable(img: DecodedImage, s: AreaStats): string {
     const space = mixed ? 'Rec.709 (WB + rgb_cam)' : raw.mode === 'wb' ? 'camera RGB × WB' : 'camera RGB';
     rows.push(group(`Values, ${space}${!cfa ? '' : mixed ? ', demosaiced' : ', from the photosites'}`, mixed ? `${formula}, then the camera matrix` : formula));
     [s.R, s.G, s.B].forEach((v, c) => rows.push(row(rgb[c], rgb[c], !mixed && s.sites ? s.sites[c] : v, fmtRaw, fmtRaw)));
+    onScreenRows('Rec.709', fmtRaw);
     rows.push(group(`Estimated luminance${cfa ? ', demosaiced' : ''}`), row('L', 'Y', s.L, fmtRaw, fmtRaw));
   }
   const bad = s.bad ? `<p class="note">${s.bad.toLocaleString()} pixels have NaN or Inf values, which are left out.</p>` : '';
@@ -979,18 +1019,18 @@ function meanLines(img: DecodedImage, s: AreaStats): string[] {
 function pixelSummary(img: DecodedImage, x: number, y: number): string {
   const px = pixelValues(img, x, y), raw = img.raw;
   const fmt = raw ? fmtRaw : storedFormat(img).fmt;
+  const conv = () => rawScreenLine(img, [px.R, px.G, px.B]).map((l) => `\n${l}`).join('');
   const all = shownChannels(img).map(({ k, label }) => `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k)}`).join('  ');
   if (!raw) {
-    if (!img.displayMatrix) return all;
-    const conv = toScreenRgb(img, [px.R, px.G, px.B]);
-    return `${all}  <span class="ev">file</span>\n${conv.map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> <span class="${v < 0 ? 'out' : ''}">${fmtComputed(v)}</span>`).join('  ')}  <span class="ev">Rec.709</span>`;
+    if (!matrixOf(img)) return all;
+    return `${all}  <span class="ev">file</span>\n${toScreenRgb(img, [px.R, px.G, px.B]).map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> <span class="${v < 0 ? 'out' : ''}">${fmtComputed(v)}</span>`).join('  ')}  <span class="ev">${screenName(img)}</span>`;
   }
   if (raw.kind === 'linear') {
     const dn = [0, 1, 2].map((c) => raw.dn[(y * img.width + x) * 3 + c]);
-    return `<span class="ev">${raw.fileIntegers ? 'raw DN' : 'LibRaw'}</span> ${dn.map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> ${v}`).join('  ')}\n${all}`;
+    return `<span class="ev">${raw.fileIntegers ? 'raw DN' : 'LibRaw'}</span> ${dn.map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> ${v}`).join('  ')}\n${all}${conv()}`;
   }
   const cell = (y % raw.cellH) * raw.cellW + (x % raw.cellW), c = raw.cellColor[cell], dn = raw.dn[y * img.width + x];
-  return `<span class="k${['R', 'G', 'B', 'G'][c]}">${['R', 'G', 'B', 'G2'][c]}</span> ${dn} DN → ${fmtRaw((dn - raw.cellBlack[cell]) * raw.cellScale[cell])}  <span class="ev">photosite</span>\n${all}  <span class="ev">demosaiced</span>`;
+  return `<span class="k${['R', 'G', 'B', 'G'][c]}">${['R', 'G', 'B', 'G2'][c]}</span> ${dn} DN → ${fmtRaw((dn - raw.cellBlack[cell]) * raw.cellScale[cell])}  <span class="ev">photosite</span>\n${all}  <span class="ev">demosaiced</span>${conv()}`;
 }
 
 // ---------- color picker: gamut diagram ----------
@@ -1053,21 +1093,22 @@ function gamutSource(img: DecodedImage): string {
   return `${how} Brightness isn't shown, and the diagram's colors are approximate.`;
 }
 
-/** Where a color is, in words: which gamut it needs, its coordinates, and how far from Rec.709 it is. */
+/** Where a color (linear Rec.709) is, in words: which gamut it needs, its coordinates, and how far outside the screen's it is. */
 function colorLines(img: DecodedImage, rgb: number[], Y: number): string[] {
   if (!rgb.every(Number.isFinite)) return ['NaN / Inf: no color'];
   if (!(Y > 0)) return [Y < 0 ? 'Y below 0: no color to place' : 'black: no color to place'];
   const p = chromaticity(rgb, diagram), uv = chromaticity(rgb, 'uv');
   const inside = GAMUTS.find((g) => holds(g, rgb)), noise = img.raw ? ' (or noise)' : '';
+  const screen = screenGamut(spaceOf(img)), fitsScreen = holds(screen, rgb);
   const fits =
-    inside === GAMUTS[0] ? 'inside Rec.709'
-    : `<span class="out">outside Rec.709${noise}</span>\n${inside ? `inside ${inside.label}` : uv && insideLocus(uv) ? 'outside Rec.2020' : 'outside the locus: not a real color'}`;
+    fitsScreen ? `inside ${screen.label}${screen === GAMUTS[0] ? '' : `\n${inside === GAMUTS[0] ? 'inside Rec.709 too' : `outside Rec.709${noise}`}`}`
+    : `<span class="out">outside ${screen.label}${noise}</span>\n${inside ? `inside ${inside.label}` : uv && insideLocus(uv) ? 'outside Rec.2020' : 'outside the locus: not a real color'}`;
   const lines = [fits];
   const { axes, label } = DIAGRAMS.find((d) => d.id === diagram)!;
   if (p) {
     lines.push(`<span class="ev">${axes[0]}</span> ${p[0].toFixed(4)}  <span class="ev">${axes[1]}</span> ${p[1].toFixed(4)}`);
   } else lines.push(`<span class="ev">so far out that ${label} has no place for it</span>`);
-  if (uv && inside !== GAMUTS[0]) lines.push(`<span title="Distance to the nearest color of Rec.709, in CIE 1976 u′v′"><span class="ev">Δu′v′</span> ${nearestIn709(uv).distance.toFixed(4)} <span class="ev">from Rec.709</span></span>`);
+  if (uv && !fitsScreen) lines.push(`<span title="Distance to the nearest color of ${screen.label}, in CIE 1976 u′v′"><span class="ev">Δu′v′</span> ${nearestIn(screen, uv).distance.toFixed(4)} <span class="ev">from ${screen.label}</span></span>`);
   return lines;
 }
 
@@ -1078,24 +1119,26 @@ function gamutContent(img: DecodedImage, r: Rect | null, dragging = false): Gamu
     : img.dataKind ? `This layer holds ${escapeHtml(img.dataKind)}, not color.`
     : img.luminanceOnly ? 'One channel: no color to place.'
     : '';
-  const base = { file: fileGamutOf(img), source: gamutSource(img) };
+  const base = { file: fileGamutOf(img), source: gamutSource(img), space: spaceOf(img) };
   if (none) return { ...base, none, text: '' };
   if (!r) return { ...base, text: '<span class="ev">No pixel under the pointer.</span>' };
   if (isPixel(r)) {
-    const px = pixelValues(img, r.x0, r.y0), rgb = toScreenRgb(img, [px.R, px.G, px.B]);
+    const px = pixelValues(img, r.x0, r.y0), rgb = toRec709(img, [px.R, px.G, px.B]);
     return { ...base, color: px.L > 0 ? rgb : null, text: colorLines(img, rgb, px.L).join('\n') };
   }
   const stats = measured(img, r, dragging);
   if (!stats) return { ...base, text: '<span class="ev">Measuring…</span>' };
-  const { rgb, L } = meanColor(img, stats), cloud = cloudOf(img, r, L);
+  const { rec709: rgb, L } = meanColor(img, stats), cloud = cloudOf(img, r, L);
   const share = (n: number) => {
     const p = (100 * n) / cloud.colored;
     return !n ? '0%' : p < 0.01 ? '<0.01%' : p > 99.99 && n < cloud.colored ? '>99.99%' : `${p.toFixed(p < 10 ? 2 : 1)}%`;
   };
   const lines = ['<span class="ev">mean:</span> ' + colorLines(img, rgb, L).join('\n')];
   if (cloud.colored) {
+    // Orange from the screen's gamut up: those colors can't be drawn.
+    const first = GAMUTS.indexOf(screenGamut(spaceOf(img)));
     lines.push(`<span class="ev">pixels outside${img.raw ? ' (or noise)' : ''}</span>`);
-    GAMUTS.forEach((g, i) => lines.push(`<span title="${cloud.outside[i].toLocaleString()} of ${cloud.colored.toLocaleString()} pixels"><span class="ev">${g.label.padEnd(8)}</span> <span class="${cloud.outside[i] ? 'out' : ''}">${escapeHtml(share(cloud.outside[i]))}</span></span>`));
+    GAMUTS.forEach((g, i) => lines.push(`<span title="${cloud.outside[i].toLocaleString()} of ${cloud.colored.toLocaleString()} pixels"><span class="ev">${g.label.padEnd(8)}</span> <span class="${i >= first && cloud.outside[i] ? 'out' : ''}">${escapeHtml(share(cloud.outside[i]))}</span></span>`));
   }
   const left = cloud.total - cloud.colored;
   if (left) lines.push(`<span class="ev">${left.toLocaleString()} without a color (Y ≤ 0, NaN or Inf)</span>`);
@@ -1202,13 +1245,13 @@ function syncSamples(img: DecodedImage) {
     if (r && colorsShown()) {
       const px = pixelValues(img, r.x0, r.y0);
       const { rgb, L } = stats ? meanColor(img, stats) : { rgb: toScreenRgb(img, [px.R, px.G, px.B]), L: px.L };
-      code = rgbToScreen(rgb, L, drawParams(img));
+      code = rgbToScreen(rgb, L, { ...drawParams(img), space: spaceOf(img) });
     }
     const chip = li.querySelector<HTMLElement>('.chip')!;
     chip.classList.toggle('none', !code);
     if (code) {
-      chip.style.background = `rgb(${code.join(' ')})`;
-      chip.title = `${stats ? 'Mean color' : 'Color'} on screen: ${code.join(' ')} (8-bit)`;
+      chip.style.background = cssColor(code, spaceOf(img));
+      chip.title = `${stats ? 'Mean color' : 'Color'} on screen: ${code.join(' ')} (8-bit${spaceOf(img) === 'p3' ? ' P3' : ''})`;
     }
     return li;
   });
@@ -1358,6 +1401,13 @@ function mosaicTable(width: number, height: number, raw: RawImage) {
 
 // ---------- info panel ----------
 
+const screenTarget = (img: DecodedImage) => (spaceOf(img) === 'p3' ? 'linear P3-D65 (Display P3 primaries)' : 'linear Rec.709 (sRGB primaries)');
+/** Why the canvas has the space it has. */
+const screenWhy = () =>
+  !renderer.canP3 ? "this browser can't draw P3"
+  : screenChoice !== 'auto' ? 'picked in the toolbar'
+  : p3Screen.matches ? 'this screen reports P3' : 'this screen does not report P3';
+
 function renderInfo() {
   const el = $('info');
   if (!image) {
@@ -1413,19 +1463,21 @@ function renderInfo() {
   if (raw) rows.push(...rawInfo(raw));
   if (part && !raw) {
     const c = part.chromaticities;
-    const m = img.displayMatrix;
+    const m = matrixOf(img), to = screenTarget(img);
     const disp: [string, string][] = [];
     if (m) {
       const xy = c ? `${c[6].toFixed(4)}, ${c[7].toFixed(4)}` : '';
       disp.push([
         'Display',
-        !c
+        !img.displayMatrix
+          ? `${!c ? 'No chromaticities, so Rec.709 primaries assumed, as OpenEXR specifies' : usableChromaticities(c) ? 'File RGB, which is Rec.709' : 'The chromaticities are unusable (degenerate primaries), so Rec.709 assumed'} → ${to}; both whites are D65`
+          : !c
           ? ''
           : isXyz(c)
-            ? 'CIE XYZ → linear Rec.709 (sRGB primaries, D65), no adaptation'
+            ? `CIE XYZ → ${to}, no adaptation`
             : isD65White(c)
-              ? "File RGB → XYZ from the file's chromaticities → linear Rec.709 (sRGB primaries); both whites are D65"
-              : `File RGB → XYZ from the file's chromaticities → Bradford adaptation from its white (${xy}) to D65 → linear Rec.709 (sRGB primaries)`,
+              ? `File RGB → XYZ from the file's chromaticities → ${to}; both whites are D65`
+              : `File RGB → XYZ from the file's chromaticities → Bradford adaptation from its white (${xy}) to D65 → ${to}`,
       ]);
       disp.push(['Matrix', [0, 1, 2].map((i) => m.slice(i * 3, i * 3 + 3).map((v) => v.toFixed(4)).join(' ')).join('  |  ')]);
     } else {
@@ -1440,7 +1492,7 @@ function renderInfo() {
           : !c
             ? 'No chromaticities: Rec.709 primaries assumed, as OpenEXR specifies'
             : usableChromaticities(c)
-              ? 'File primaries are Rec.709 with a D65 white: shown as is'
+              ? `File primaries are ${screenName(img)} with a D65 white: shown as is`
               : 'The chromaticities are unusable (degenerate primaries): Rec.709 assumed',
       ]);
     }
@@ -1448,8 +1500,8 @@ function renderInfo() {
     if (!img.dataKind) {
       rows.push(
         `<p class="note">${m ? 'Only the RGB view is converted, and its over / under marks test the converted values. ' : ''}` +
-          `Values, histograms and single channels stay in the file's own RGB; the probe shows ${m ? 'both that and Rec.709' : 'that and the color on screen'}. ` +
-          'The screen is treated as sRGB. A color outside Rec.709 has a channel below 0 there: it is marked out of gamut, and drawn with that channel at 0, so less saturated than it was.</p>',
+          `Values, histograms and single channels stay in the file's own RGB; the probe shows ${m ? `both that and ${screenName(img)}` : 'that and the color on screen'}. ` +
+          `The image is drawn as ${spaceOf(img) === 'p3' ? 'Display P3' : 'sRGB'} (${screenWhy()}). A color outside ${screenName(img)} has a channel below 0 there: it is marked out of gamut, and drawn with that channel at 0, so less saturated than it was.</p>`,
       );
     }
     if (img.hasAlpha && !img.dataKind) {
@@ -1630,6 +1682,8 @@ function rawInfo(raw: RawImage): string[] {
   const steps = [`value = (DN − black) ÷ ${fmtDnLevel(raw.ref.range)} (${raw.ref.name} white − ${raw.ref.name} black, shared by all photosites)`];
   if (raw.mode !== 'cam') steps.push('× WB');
   if (raw.mode === '709') steps.push('demosaic, then × rgb_cam');
+  // Said here too, since the values themselves stay Rec.709.
+  const drawnAs = raw.mode === '709' ? `linear Rec.709${spaceOf(image!) === 'p3' ? ' → linear P3-D65, for the RGB view only: the values stay Rec.709' : ', drawn as sRGB'} (${screenWhy()})` : 'camera RGB, drawn as sRGB without conversion: it has no primaries';
   proc.push(['Readout', steps.join(', ')]);
   const clipText = raw.clip
     .map((c, k) => (c ? `${'RGB'[k]} ${fmtValue(c.value)}` : ''))
@@ -1664,6 +1718,7 @@ function rawInfo(raw: RawImage): string[] {
       'illuminants. White balance stands in for chromatic adaptation, as gains on camera RGB rather than in a cone space such as ' +
       "Bradford's. So colors are closest to right for scenes lit near D65.",
   ]);
+  proc.push(['Display', drawnAs]);
   proc.push(['Demosaic', raw.kind === 'cfa' ? 'bilinear (mean of same-color neighbors)' : 'none']);
   out.push('<h2>Processing</h2>', dl2(proc));
   for (const note of raw.notes) out.push(`<p class="note">${esc(note)}</p>`);
@@ -1746,6 +1801,41 @@ sensorPick.setItems(
   ],
   sensorView,
 );
+const screenPick = new Picker($('screen'), (v) => {
+  screenChoice = v as ScreenChoice;
+  screenChanged();
+});
+/** After another choice, or when the window moved to a screen with another gamut. */
+function screenChanged() {
+  syncControls();
+  if (image) renderInfo();
+  requestRender();
+}
+p3Screen.addEventListener('change', () => {
+  if (screenChoice === 'auto') screenChanged();
+  else syncControls();
+});
+let screenKey = '';
+function syncScreen() {
+  // Without P3 canvases there is nothing to pick.
+  screenPick.hidden = !renderer.canP3;
+  const idle = !!image && !hasPrimaries(image), p3 = p3Screen.matches;
+  const key = [screenChoice, idle, p3, !!image?.raw].join();
+  if (key === screenKey) return;
+  screenKey = key;
+  $('screen').classList.toggle('idle', idle);
+  const title =
+    'The color space the RGB view is drawn in, and the gamut that the out-of-gamut marks, probe and picker test. Values and histograms never change with it.' +
+    (idle ? `\n\nNo effect now: ${image!.raw ? 'camera RGB has no primaries to convert from, so it is drawn as sRGB. Pick Linear Rec.709 primaries' : 'this layer has no color to convert'}.` : '');
+  screenPick.setItems(
+    [
+      { id: 'auto', icon: 'screen', label: 'Auto', short: `Auto: ${p3 ? 'P3' : 'sRGB'}`, note: `Follows the screen the window is on, now ${p3 ? 'P3' : 'sRGB'}`, title },
+      { id: 'srgb', icon: 'screen', label: 'sRGB', short: 'sRGB gamut', note: 'Rec.709 primaries, the same on every screen', title },
+      { id: 'p3', icon: 'screen', label: 'Display P3', short: 'P3 gamut', note: p3 ? 'P3 primaries, with the sRGB curve' : "P3 primaries. This screen doesn't report P3, so the browser reduces the colors to what it has", title },
+    ],
+    screenChoice,
+  );
+}
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
 const layerPick = new Picker($('layer'), (v) => reload?.(image?.part ?? 0, v));
 // Either one opens the sidebar. With the sidebar closed neither is lit, since neither is shown.
@@ -1808,7 +1898,7 @@ $('hist-fit').addEventListener('click', () => hist.fitView());
  * simply below black.
  */
 const gamutMarks = () =>
-  !!image && params.channel === 'rgb' && !image.luminanceOnly && !image.dataKind && (!image.raw || image.raw.mode === '709') && !mosaicShown();
+  !!image && params.channel === 'rgb' && hasPrimaries(image) && !mosaicShown();
 
 const legend = $('legend');
 legend.innerHTML = (['under', 'over', 'nan', 'negative', 'gamut'] as const)
@@ -1853,7 +1943,8 @@ function syncLegend() {
     hist.negLabel = negLabel;
     hist.redraw();
   }
-  const key = [byY, perChannel, gamut, data, lowNeg, ...neg].join('|');
+  const gamutName = image ? screenName(image) : '';
+  const key = [byY, perChannel, gamut, gamutName, data, lowNeg, ...neg].join('|');
   if (key === legendKey) return;
   legendKey = key;
   const what = byY ? (data ? "The components' mix (by the Y coefficients)" : 'Y') : perChannel ? '' : mosaicShown() ? 'The photosite' : '';
@@ -1865,8 +1956,8 @@ function syncLegend() {
     gamut: [
       'out of gamut',
       image?.raw
-        ? `A Rec.709 channel below 0 while Y ≥ 0: a color outside Rec.709, or noise near black. Clipped to 0 on screen${onlyBelow}`
-        : `A channel below 0 on screen while Y ≥ 0: a color outside Rec.709, the screen's primaries. Clipped to 0 on screen${onlyBelow}`,
+        ? `A ${gamutName} channel below 0 while Y ≥ 0: a color outside ${gamutName}, or noise near black. Clipped to 0 on screen${onlyBelow}`
+        : `A channel below 0 on screen while Y ≥ 0: a color outside ${gamutName}, the primaries it is drawn with. Clipped to 0 on screen${onlyBelow}`,
     ],
   };
   legend.querySelectorAll<HTMLElement>('span').forEach((s) => {
@@ -1894,6 +1985,7 @@ function syncControls() {
   // Log of Y only differs from log of each channel in the RGB view.
   logOfPick.hidden = params.mode !== 'log' || params.channel !== 'rgb' || (!!image && dataRgb(image));
   logOfPick.value = params.logOf;
+  syncScreen();
   for (const id of TOGGLES) $(id).setAttribute('aria-pressed', String(params[id]));
   $('toggle-sidebar').setAttribute('aria-pressed', String(!$('sidebar').hidden));
   syncPanel();

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runnerImport } from 'vite';
 
-const { areaCloud, chromaticity, fileGamut, FRAMES, GAMUTS, holds, insideLocus, LOCUS_XY, nearestIn709, rgbOfXy, uvToXy, xyToUv } =
+const { areaCloud, chromaticity, fileGamut, FRAMES, GAMUTS, holds, insideLocus, LOCUS_XY, nearestIn, onScreen, rgbOfXy, screenGamut, screenMatrix, uvToXy, xyToUv } =
   (await runnerImport('./src/gamut.ts')).module;
 const { displayMatrix, lumaWeights } = (await runnerImport('./src/exr-header.ts')).module;
+const { rgbToScreen, SCREEN_Y } = (await runnerImport('./src/display.ts')).module;
+const { areaStats } = (await runnerImport('./src/samples.ts')).module;
 
 const near = (a, b, e = 1e-6) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < e, `${a} is not ${b}`));
 const D65 = [0.3127, 0.329];
@@ -46,11 +48,49 @@ test('real colors are inside the locus', () => {
   }
 });
 
-test('distance to Rec.709', () => {
+test('distance to a gamut', () => {
   const red = chromaticity([1, 0, 0], 'uv');
-  const beyond = nearestIn709([red[0] + 0.05, red[1]]);
+  const beyond = nearestIn(GAMUTS[0], [red[0] + 0.05, red[1]]);
   near([beyond.distance, ...beyond.at], [0.05, ...red], 2e-3);
-  assert.ok(nearestIn709(chromaticity([1, 0.5, 0], 'uv')).distance < 1e-9);
+  assert.ok(nearestIn(GAMUTS[0], chromaticity([1, 0.5, 0], 'uv')).distance < 1e-9);
+});
+
+test('colors converted for a P3 canvas', () => {
+  const P3 = [0.68, 0.32, 0.265, 0.69, 0.15, 0.06, ...D65], f32 = (c) => [...Float32Array.from(c)];
+  const from709 = screenMatrix(null, 'p3');
+  near(from709, [0.8225, 0.1775, 0, 0.0332, 0.9668, 0, 0.0171, 0.0724, 0.9105], 1e-4);
+  near(mix(from709, [1, 1, 1]), [1, 1, 1]);
+  // Every Rec.709 color fits: rounding leaves no channel below 0, for its blue (P3's too) either.
+  assert.ok(from709.every((v) => v >= 0));
+  // P3 files go to a P3 canvas as they are, with the float32 chromaticities a header has too.
+  for (const c of [P3, f32(P3)]) assert.equal(screenMatrix(displayMatrix(c), 'p3'), null);
+  // An sRGB canvas gets what it always got.
+  const m = displayMatrix(P3);
+  assert.equal(screenMatrix(m, 'srgb'), m);
+  assert.equal(screenMatrix(null, 'srgb'), null);
+  // Rec.2020 green is outside both, and P3 green only outside Rec.709.
+  assert.ok(Math.min(...mix(screenMatrix(displayMatrix([0.708, 0.292, 0.17, 0.797, 0.131, 0.046, ...D65]), 'p3'), [0, 1, 0])) < 0);
+  assert.ok(!holds(screenGamut('srgb'), mix(m, [0, 1, 0])) && holds(screenGamut('p3'), mix(m, [0, 1, 0])));
+  for (const [space, c] of [['srgb', undefined], ['p3', P3]]) near(SCREEN_Y[space], lumaWeights(c), 1e-4);
+});
+
+test('the same color gets other code values on a P3 canvas', () => {
+  // CSS Color 4: sRGB red is color(display-p3 0.9175 0.2003 0.1386).
+  near(onScreen([1, 0, 0], 'p3'), [0.9175, 0.2003, 0.1386], 1e-3);
+  assert.deepEqual(onScreen([1, 0.55, 0], 'srgb'), [1, 0.55, 0]);
+  const p = { mode: 'linear', lo: 0.01, hi: 1, minPos: 0.01, transfer: 'srgb', blackPoint: false, logOf: 'channel' };
+  assert.deepEqual(rgbToScreen([1, 0, 0], 0.2126, { ...p, space: 'srgb' }), [255, 0, 0]);
+  assert.deepEqual(rgbToScreen(mix(screenMatrix(null, 'p3'), [1, 0, 0]), 0.2126, { ...p, space: 'p3' }), [234, 51, 35]);
+});
+
+test('an area is measured in the RGB of the canvas', () => {
+  const img = { data: Float32Array.from([1, 0, 0, 1, 0, 1, 0, 1]), width: 2, height: 1, lumaWeights: lumaWeights(), displayMatrix: null };
+  const r = { x0: 0, y0: 0, x1: 1, y1: 0 }, m = screenMatrix(null, 'p3');
+  assert.equal(areaStats(img, r).screen, undefined);
+  const { R, screen } = areaStats(img, r, m);
+  assert.equal(R.mean, 0.5);
+  near(screen.map((c) => c.mean), mix(m, [0.5, 0.5, 0]));
+  near(screen.map((c) => c.max), [m[0], m[4], m[7]]);
 });
 
 test("the file's gamut", () => {

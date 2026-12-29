@@ -30,7 +30,7 @@ Double-clicking doesn't fit the image while the picker is open. Use `F` for that
 : The average and the extremes of each channel. They are calculated from linear values. NaN and Inf are left out, and their number is shown.
 
 **Values**
-: The heading says which RGB the numbers are in. For files with other primaries than Rec.709, a second table has the same statistics after converting each pixel to Rec.709.
+: The heading says which RGB the numbers are in. When the picture is converted for the screen, a second table has the same statistics after converting each pixel to the [screen gamut](display.md#screen-gamut), Rec.709 or P3.
 
 **mean color**
 : The average as it is drawn on the screen, and whether it is inside the gamut.

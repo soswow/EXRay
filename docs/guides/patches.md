@@ -51,5 +51,5 @@ The first four patches agree within 0.05 stops, so the values are linear. The da
 ## Means and colors
 
 - The mean is calculated from linear values, which is the physically meaningful average. The average of the colors on the screen would be different.
-- For a file with other primaries than Rec.709, there is a second table with the values in Rec.709.
+- When the picture is converted for the screen, there is a second table with the values in the [screen gamut](../app/display.md#screen-gamut), Rec.709 or P3.
 - In RAW files, an area lists the [raw numbers of its photosites](../app/picker.md#raw-files) for each color of the filter. Interpolated values are left out of these.

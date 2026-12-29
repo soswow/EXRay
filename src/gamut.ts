@@ -1,7 +1,8 @@
 /**
  * Where colors sit on a chromaticity diagram, and which gamuts hold them. Everything starts from
- * linear Rec.709 RGB (D65 white), the same values the screen and the out-of-gamut marks use.
+ * linear Rec.709 RGB (D65 white), unclipped, so it holds every color whatever the screen's space is.
  */
+import { srgbDecode, srgbEncode, type ScreenSpace } from './display';
 import { invert3, mul3, REC709_CHROMATICITIES, rgbToXyz } from './exr-header';
 import { pixelCount, type Rect } from './samples';
 import type { DecodedImage } from './types';
@@ -86,6 +87,31 @@ export const GAMUTS: Gamut[] = [
   standard('2020', 'Rec.2020', [0.708, 0.292, 0.17, 0.797, 0.131, 0.046]),
 ];
 
+/** The gamut the canvas can hold: colors outside it are marked, and clip. */
+export const screenGamut = (space: ScreenSpace) => GAMUTS[space === 'p3' ? 1 : 0];
+
+/**
+ * An image's RGB → the canvas's linear RGB, row-major; null when they are the same. `displayMatrix`
+ * is the image's way to linear Rec.709 (null: it is Rec.709). Both spaces have a D65 white, so
+ * going on to P3 needs no adaptation.
+ */
+export function screenMatrix(displayMatrix: number[] | null, space: ScreenSpace): number[] | null {
+  if (space === 'srgb') return displayMatrix;
+  const rows = (m: number[]) => [0, 3, 6].map((i) => m.slice(i, i + 3));
+  const to = rows(GAMUTS[1].from709);
+  // Rounding must not take a channel below 0: that would mark, say, Rec.709's blue, which has the
+  // same chromaticity as P3's, as out of gamut.
+  const m = (displayMatrix ? mul3(to, rows(displayMatrix)) : to).flat().map((v) => (Math.abs(v) < 1e-6 ? 0 : v));
+  return m.every((v, i) => Math.abs(v - (i % 4 ? 0 : 1)) < 1e-5) ? null : m;
+}
+
+/** An sRGB color (code values 0..1) as code values of the canvas, so it looks the same in either space. */
+export function onScreen(color: readonly number[], space: ScreenSpace): number[] {
+  if (space === 'srgb') return [...color];
+  const lin = color.map(srgbDecode), m = GAMUTS[1].from709;
+  return [0, 3, 6].map((i) => srgbEncode(Math.min(1, Math.max(0, m[i] * lin[0] + m[i + 1] * lin[1] + m[i + 2] * lin[2]))));
+}
+
 /**
  * The file's own gamut, from its matrix to linear Rec.709. With another white than D65 the
  * primaries are the adapted ones, as the colors are. One of GAMUTS when it is the same.
@@ -103,8 +129,8 @@ export function fileGamut(displayMatrix: number[]): Gamut | null {
 }
 
 /**
- * Whether a gamut's primaries can mix this color: none of its channels is below 0. Exact for
- * Rec.709, like the marks on the image; the others allow for rounding in the conversion.
+ * Whether a gamut's primaries can mix this color (linear Rec.709): none of its channels is below 0.
+ * Exact for Rec.709; the others allow for rounding in the conversion.
  */
 export function holds(g: Gamut, [R, G, B]: number[]): boolean {
   if (g.id === '709') return R >= 0 && G >= 0 && B >= 0;
@@ -123,9 +149,9 @@ export function insideLocus([u, v]: number[]): boolean {
 }
 const LOCUS_UV = LOCUS_XY.map(xyToUv);
 
-/** The point on the Rec.709 triangle nearest to `p`, and how far that is, both in u′v′. */
-export function nearestIn709(p: [number, number]): { at: [number, number]; distance: number } {
-  const c = GAMUTS[0].primaries.map((rgb) => chromaticity(rgb, 'uv')!);
+/** The point on a gamut's triangle nearest to `p`, and how far that is, both in u′v′. */
+export function nearestIn(g: Gamut, p: [number, number]): { at: [number, number]; distance: number } {
+  const c = g.primaries.map((rgb) => chromaticity(rgb, 'uv')!);
   let best = { at: p, distance: Infinity };
   for (let i = 0; i < 3; i++) {
     const a = c[i], b = c[(i + 1) % 3], dx = b[0] - a[0], dy = b[1] - a[1];

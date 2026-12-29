@@ -88,6 +88,8 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 
 .swatch { flex: none; width: 44px; height: 14px; border-radius: 3px; }
 .picker-value { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+/* Has no effect on the image shown; the tooltip says why. */
+.picker.idle .picker-button { opacity: 0.5; }
 .caret { flex: none; width: 8px; height: 8px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linecap: round; }
 .picker-menu {
   position: fixed;

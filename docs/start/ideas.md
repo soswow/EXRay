@@ -36,7 +36,7 @@ The same three numbers mean different colors depending on what "red", "green" an
 
 The colors that can be made from a set of primaries with positive amounts form its [gamut](https://en.wikipedia.org/wiki/Gamut). A color outside the gamut needs a negative amount of at least one primary. Negative values are therefore a normal way to write a very saturated color, and don't have to be errors. The [gamut diagram](../app/gamut.md) in the color picker shows where such a color lies.
 
-EXRay converts files with other primaries to Rec.709 for display and leaves the numbers it reports as they are in the file. See [Colors outside the screen's gamut](../guides/gamut.md).
+EXRay converts files to the primaries of the screen, sRGB or Display P3, for display and leaves the numbers it reports as they are in the file. See [Colors outside the screen's gamut](../guides/gamut.md).
 
 ## Half floats and special values
 

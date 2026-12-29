@@ -6,7 +6,7 @@ The diagram shows where a color lies among all the colors that people can see, a
 :alt: The same area on a u′v′ and an xy diagram, with a cloud of pixels that crosses the edge of Rec.709
 :width: 100%
 
-The slice of carrot from [Carrots.exr](try:ScanLines/Carrots.exr) on both diagrams. The orange part of the cloud is outside Rec.709.
+The slice of carrot from [Carrots.exr](try:ScanLines/Carrots.exr) on both diagrams. The orange part of the cloud is outside Rec.709, the screen gamut here.
 ```
 
 ## What is drawn
@@ -17,12 +17,12 @@ A [chromaticity diagram](https://en.wikipedia.org/wiki/Chromaticity) leaves out 
 : Its curved edge is the [spectral locus](https://en.wikipedia.org/wiki/Spectral_locus), the colors of light with a single wavelength. The numbers along it are wavelengths in nanometers. The straight edge is the [line of purples](https://en.wikipedia.org/wiki/Line_of_purples), the mixtures of the shortest and longest visible wavelengths. Every color that light can have is inside. EXRay draws it for the CIE 1931 2° standard observer, from 380 to 700 nm.
 
 **The triangles**
-: Each one encloses the colors that a set of primaries can make. [Rec.709](https://en.wikipedia.org/wiki/Rec._709) is solid, [P3-D65](https://en.wikipedia.org/wiki/DCI-P3) dashed and [Rec.2020](https://en.wikipedia.org/wiki/Rec._2020) dotted. sRGB has the same primaries as Rec.709. If the file has other primaries than these three, its own triangle is added in violet.
+: Each one encloses the colors that a set of primaries can make. They are [Rec.709](https://en.wikipedia.org/wiki/Rec._709), [P3-D65](https://en.wikipedia.org/wiki/DCI-P3) and [Rec.2020](https://en.wikipedia.org/wiki/Rec._2020). The solid one is the [screen gamut](display.md#screen-gamut), either Rec.709 or P3. The pictures on this page were taken with Rec.709. sRGB has the same primaries as Rec.709. If the file has other primaries than these three, its own triangle is added in violet.
 
 **The cross**
 : [D65](https://en.wikipedia.org/wiki/Illuminant_D65), the white of all three. Neutral grays are here, and colors become more saturated with the distance from it.
 
-The colors that fill the horseshoe are only a guide. Those outside the Rec.709 triangle can't be shown on an sRGB screen, so they are replaced with less saturated ones.
+The colors that fill the horseshoe are only a guide. Those outside the solid triangle can't be drawn, so they are replaced with less saturated ones.
 
 Hold the cursor over the diagram to read the coordinates of a place.
 
@@ -33,21 +33,21 @@ Hold the cursor over the diagram to read the coordinates of a place.
 :class: panel
 ```
 
-A dot marks the color. It is white inside Rec.709 and orange outside. From an orange dot, a line leads to the nearest color of Rec.709. If the color is beyond the edge of the diagram, an arrowhead points to it.
+A dot marks the color. It is white inside the screen gamut and orange outside. From an orange dot, a line leads to the nearest color inside it. If the color is beyond the edge of the diagram, an arrowhead points to it.
 
 The text says the same in words:
 
 - The smallest of the three gamuts that holds the color. **outside Rec.2020** means that none of them does. **outside the locus: not a real color** means that no light looks like this, which is common for noise and for errors in a conversion.
 - The coordinates of the color on the diagram.
-- **Δu′v′**, the distance to the nearest color of Rec.709. It is measured in u′v′ on both diagrams. For comparison, the green corners of Rec.709 and P3 are 0.03 apart.
+- **Δu′v′**, the distance to the nearest color of the screen gamut. It is measured in u′v′ on both diagrams. For comparison, the green corners of Rec.709 and P3 are 0.03 apart.
 
 ## An area
 
-The pixels of an area form a cloud, white inside Rec.709 and orange outside. It is denser where there are more pixels. Pixels more than 4 stops darker than the mean are drawn fainter, because their color is mostly noise.
+The pixels of an area form a cloud, white inside the screen gamut and orange outside. It is denser where there are more pixels. Pixels more than 4 stops darker than the mean are drawn fainter, because their color is mostly noise.
 
 The dot is the mean of the linear values. A mean can be inside a gamut when many of the pixels are not, so the text also has the share of pixels outside each gamut. For the carrot, the mean is inside Rec.709, but 44.1% of the pixels are outside. All of them are inside P3.
 
-The percentages count dark pixels like any others. In a dark area, a few percent outside Rec.709 may be nothing but noise.
+The percentages count dark pixels like any others. In a dark area, a few percent outside a gamut may be nothing but noise.
 
 ## u′v′ or xy
 
@@ -61,7 +61,7 @@ The choice applies to all diagrams, and so do the results. Whether a color is in
 
 ## Where the colors come from
 
-EXRay places a color after [converting it to linear Rec.709](../background/formulas.md#conversion-to-the-screen-s-primaries), as it does for the screen. The diagram therefore agrees with the [out-of-gamut marks](marks.md) on the image. A note below the diagram says how the values of this file were converted.
+EXRay places a color after [converting it to linear Rec.709](../background/formulas.md#conversion-to-the-screen-s-primaries), without clipping. The picture goes through the same step. The diagram therefore agrees with the [out-of-gamut marks](marks.md) on the image. A note below the diagram says how the values of this file were converted.
 
 A file without `chromaticities` is taken as Rec.709. If that assumption is wrong, so is the place on the diagram.
 

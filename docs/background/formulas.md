@@ -14,13 +14,14 @@ The weights are the second row of the matrix from the file's RGB to CIE XYZ, whi
 
 ## Conversion to the screen's primaries
 
-The RGB view of an EXR with other primaries than Rec.709 is multiplied by one matrix, made of three steps:
+The RGB view of an EXR with other primaries than the [screen gamut](../app/display.md#screen-gamut) is multiplied by one matrix, made of three steps:
 
 1. From the file's RGB to XYZ, using its `chromaticities`.
 2. From the file's white to D65 with the [Bradford](http://www.brucelindbloom.com/index.html?Eqn_ChromAdapt.html) method, unless the white is D65 already.
 3. From XYZ to linear Rec.709.
+4. If the picture is drawn in P3, from linear Rec.709 to linear P3. Both have a D65 white, so nothing is adapted. Values below 0 aren't clipped before this step.
 
-Files that store XYZ directly get only the third step. The info panel prints the combined matrix.
+Files that store XYZ directly skip the first two steps. RAW files in the Rec.709 mode get only the fourth. The info panel prints the combined matrix.
 
 ## Chromaticity
 
@@ -49,7 +50,7 @@ $$
 *t* is limited to 0 … 1. If *lo* is 0 or negative, the smallest positive value of the image takes its place.
 
 - **Each channel**: *t* is calculated for red, green and blue and written to the screen as it is, without the sRGB encoding.
-- **Y, keep hue**: *t* is calculated from Y and taken as the encoded brightness. It is decoded with the inverse of the sRGB curve to linear light. The converted RGB is scaled to have this luminance and is then encoded as sRGB.
+- **Y, keep hue**: *t* is calculated from Y and taken as the encoded brightness. It is decoded with the inverse of the sRGB curve to linear light. The converted RGB is scaled to have this luminance, with the Y weights of the screen gamut (P3: 0.2290, 0.6917 and 0.0793), and is then encoded as sRGB.
 
 ## Linear mode
 

@@ -43,7 +43,7 @@ The decoded image takes 16 bytes per pixel. An image of 8192 × 4096 pixels need
 
 ## Display
 
-- The screen is assumed to be sRGB. There is no output for Display P3 or for HDR screens.
+- The picture is drawn in sRGB or [Display P3](../app/display.md#screen-gamut). There is no output for HDR screens.
 - There are no view transforms, OCIO configurations or lookup tables.
 - Zoomed out, pixels are skipped and not averaged.
 

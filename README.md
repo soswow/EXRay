@@ -13,11 +13,11 @@ Explore the full dynamic range of OpenEXR and camera RAW images in the browser. 
 - **[Histogram](https://soswow.github.io/EXRay/docs/app/histogram.html)** over the whole range of 32-bit floats, on a log₂, linear or square-root axis. Zoom in until each step is one half-float value or one raw number.
 - **[Linked views](https://soswow.github.io/EXRay/docs/app/histogram.html#hover-to-find-pixels).** Point at the histogram to see which pixels are there, or at a pixel to see where it falls.
 - **[Display modes](https://soswow.github.io/EXRay/docs/app/display.html)**: log₂, linear with a choice of encodings, and false color, all driven by one [window](https://soswow.github.io/EXRay/docs/app/window.html). There is no hidden tone curve.
-- **[Clipping marks](https://soswow.github.io/EXRay/docs/app/marks.html)** for values outside the window, NaN, Inf, negative values and colors outside Rec.709.
+- **[Clipping marks](https://soswow.github.io/EXRay/docs/app/marks.html)** for values outside the window, NaN, Inf, negative values and colors outside the screen gamut.
 - **[Pixel probe](https://soswow.github.io/EXRay/docs/app/probe.html)** with the stored values, and the color that is drawn from them.
 - **[Color picker](https://soswow.github.io/EXRay/docs/app/picker.html)** that measures areas, keeps samples and places them on a [gamut diagram](https://soswow.github.io/EXRay/docs/app/gamut.html).
 - **[Layers and parts](https://soswow.github.io/EXRay/docs/guides/layers.html).** Depth, normals, motion and IDs are treated as data and not as light.
-- **[Color conversion](https://soswow.github.io/EXRay/docs/guides/gamut.html)** for ACES, P3, XYZ and other primaries, for display only. The numbers stay those of the file.
+- **[Color conversion](https://soswow.github.io/EXRay/docs/guides/gamut.html)** for ACES, P3, XYZ and other primaries, drawn in sRGB or [Display P3](https://soswow.github.io/EXRay/docs/app/display.html#screen-gamut), for display only. The numbers stay those of the file.
 - **[Camera RAW](https://soswow.github.io/EXRay/docs/raw/index.html)** through LibRaw: every [photosite](https://soswow.github.io/EXRay/docs/raw/mosaic.html) with its raw number, black and white [levels](https://soswow.github.io/EXRay/docs/raw/levels.html) with their sources, and [noise](https://soswow.github.io/EXRay/docs/raw/noise.html) measured from the masked border.
 
 The documentation also has the [keyboard shortcuts](https://soswow.github.io/EXRay/docs/app/shortcuts.html), the [supported formats and limits](https://soswow.github.io/EXRay/docs/background/formats.html), the [formulas](https://soswow.github.io/EXRay/docs/background/formulas.html) and a page on [how EXRay works](https://soswow.github.io/EXRay/docs/background/internals.html).

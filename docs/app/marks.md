@@ -15,7 +15,7 @@ Desk.exr with a window of 0.01 … 20. The bright glass is above it, and the dar
 | **over** | Red | Above the window. In the color view, one channel is enough |
 | **NaN/Inf** | Magenta | [Not a number, or infinite](../guides/strange-pixels.md#nan-and-infinity) |
 | **negative** | Teal | Luminance, or the channel shown, is below 0. RAW files say **below black** |
-| **out of gamut** | Orange | A color that [Rec.709 can't show](../guides/gamut.md) |
+| **out of gamut** | Orange | A color outside the [screen gamut](display.md#screen-gamut), which is [Rec.709 or P3](../guides/gamut.md) |
 
 Values are compared with the window itself. One that is exactly at an edge is inside. This also holds with **Stop bands** on, where a mark follows the value and not its band.
 

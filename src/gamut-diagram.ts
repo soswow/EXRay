@@ -1,6 +1,6 @@
 /** The collapsible gamut diagram of the color picker: the spectral locus, gamut triangles, and a pixel or an area on them. */
-import { CLIP_COLORS, srgbEncode } from './display';
-import { chromaticity, DIAGRAMS, FRAMES, GAMUTS, holds, LOCUS_START, LOCUS_STEP, LOCUS_XY, nearestIn709, rgbOfXy, uvToXy, xyToUv, type Cloud, type Diagram, type Gamut, type GamutId } from './gamut';
+import { CLIP_COLORS, srgbEncode, type ScreenSpace } from './display';
+import { chromaticity, DIAGRAMS, FRAMES, GAMUTS, holds, LOCUS_START, LOCUS_STEP, LOCUS_XY, nearestIn, rgbOfXy, screenGamut, screenMatrix, uvToXy, xyToUv, type Cloud, type Diagram, type Gamut, type GamutId } from './gamut';
 
 export interface GamutContent {
   /** Why there is nothing to place on the diagram; it is then left out. */
@@ -10,53 +10,55 @@ export interface GamutContent {
   cloud?: Cloud | null;
   /** The file's own gamut: one of GAMUTS, or drawn as a fourth triangle. */
   file?: Gamut | null;
+  /** The canvas's color space. Its gamut is the main triangle: colors outside it are orange. */
+  space: ScreenSpace;
   /** HTML below the diagram: what it says, in words. */
   text: string;
   /** How the colors were converted. */
   source: string;
 }
 
-/** Told apart by dash as well as color, since they cross every hue of the diagram. */
-const LINES: Record<GamutId, { color: string; dash: number[]; width: number }> = {
-  '709': { color: '#ffffff', dash: [], width: 1.75 },
-  p3: { color: '#ffffff', dash: [6, 3], width: 1.25 },
-  '2020': { color: '#ffffff', dash: [1.5, 2.5], width: 1.25 },
-  file: { color: '#c3b5ff', dash: [], width: 1.25 },
-};
+/** Told apart by dash as well as color, since they cross every hue of the diagram. The screen's gamut is the solid one. */
+const lineOf = (id: GamutId, screen: Gamut): { color: string; dash: number[]; width: number } =>
+  id === screen.id ? { color: '#ffffff', dash: [], width: 1.75 }
+  : id === 'file' ? { color: '#c3b5ff', dash: [], width: 1.25 }
+  : { color: '#ffffff', dash: id === '2020' ? [1.5, 2.5] : [6, 3], width: 1.25 };
 const OUT = `rgb(${CLIP_COLORS.gamut.map((v) => Math.round(v * 255)).join(' ')})`;
 const MUTED = '#a3a8b0';
 
 const at = (d: Diagram, xy: number[]) => (d === 'uv' ? xyToUv(xy) : (xy as [number, number]));
 
-/** The colors of the diagram as a square image, shared by all of them. Colors outside Rec.709 are clipped to it. */
-const fills = new Map<Diagram, HTMLCanvasElement>();
-function fill(d: Diagram): HTMLCanvasElement {
-  let canvas = fills.get(d);
+/** The colors of the diagram as a square image, shared by all of them. Colors outside the screen's gamut are clipped to it. */
+const fills = new Map<string, HTMLCanvasElement>();
+function fill(d: Diagram, space: ScreenSpace): HTMLCanvasElement {
+  let canvas = fills.get(d + space);
   if (canvas) return canvas;
   const n = 400, [left, right, bottom, top] = FRAMES[d];
   canvas = document.createElement('canvas');
   canvas.width = canvas.height = n;
-  const ctx = canvas.getContext('2d')!, px = ctx.createImageData(n, n);
+  const ctx = canvas.getContext('2d', { colorSpace: space === 'p3' ? 'display-p3' : 'srgb' })!, px = ctx.createImageData(n, n);
+  const m = screenMatrix(null, space) ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const p = [left + ((i + 0.5) / n) * (right - left), top - ((j + 0.5) / n) * (top - bottom)];
       const xy = d === 'uv' ? uvToXy(p) : p;
       if (!(xy[1] > 1e-4)) xy[1] = 1e-4;
-      const rgb = rgbOfXy(xy).map((v) => Math.max(0, v)), max = Math.max(...rgb);
+      const [R, G, B] = rgbOfXy(xy);
+      const rgb = [0, 3, 6].map((k) => Math.max(0, m[k] * R + m[k + 1] * G + m[k + 2] * B)), max = Math.max(...rgb);
       px.data.set([...rgb.map((v) => 255 * srgbEncode(v / max)), 255], (j * n + i) * 4);
     }
   }
   ctx.putImageData(px, 0, 0);
-  fills.set(d, canvas);
+  fills.set(d + space, canvas);
   return canvas;
 }
 
-/** A cloud as an image, one pixel per cell: white inside Rec.709 and orange outside, denser is more opaque (log). */
-const clouds = new WeakMap<Cloud, HTMLCanvasElement>();
-function cloudImage(c: Cloud): HTMLCanvasElement {
-  let canvas = clouds.get(c);
-  if (canvas) return canvas;
-  canvas = document.createElement('canvas');
+/** A cloud as an image, one pixel per cell: white inside the screen's gamut and orange outside, denser is more opaque (log). */
+const clouds = new WeakMap<Cloud, { screen: Gamut; canvas: HTMLCanvasElement }>();
+function cloudImage(c: Cloud, screen: Gamut): HTMLCanvasElement {
+  const known = clouds.get(c);
+  if (known?.screen === screen) return known.canvas;
+  const canvas = document.createElement('canvas');
   canvas.width = c.cols;
   canvas.height = c.rows;
   const ctx = canvas.getContext('2d')!, px = ctx.createImageData(c.cols, c.rows);
@@ -67,18 +69,18 @@ function cloudImage(c: Cloud): HTMLCanvasElement {
       const n = c.cells[j * c.cols + i];
       if (!n) continue;
       const p = [left + (i + 0.5) * size, bottom + (j + 0.5) * size];
-      const inside = holds(GAMUTS[0], rgbOfXy(c.diagram === 'uv' ? uvToXy(p) : p));
+      const inside = holds(screen, rgbOfXy(c.diagram === 'uv' ? uvToXy(p) : p));
       const alpha = Math.min(1, n) * (0.35 + 0.65 * (Math.log1p(n) / Math.log1p(c.max)));
       px.data.set([...(inside ? [255, 255, 255] : out), 255 * alpha], ((c.rows - 1 - j) * c.cols + i) * 4);
     }
   }
   ctx.putImageData(px, 0, 0);
-  clouds.set(c, canvas);
+  clouds.set(c, { screen, canvas });
   return canvas;
 }
 
-const swatch = (id: GamutId) => {
-  const l = LINES[id];
+const swatch = (id: GamutId, screen: Gamut) => {
+  const l = lineOf(id, screen);
   return `<svg width="22" height="8" aria-hidden="true"><line x1="0" y1="4" x2="22" y2="4" stroke="${l.color}" stroke-width="${l.width}" stroke-dasharray="${l.dash.join(' ')}"/></svg>`;
 };
 
@@ -117,11 +119,14 @@ export class GamutDiagram {
     this.diagram = diagram;
     this.content = content;
     for (const b of this.buttons) b.setAttribute('aria-pressed', String(b.dataset.v === diagram));
-    const { file, none } = content;
+    const { file, none } = content, screen = screenGamut(content.space);
     this.canvas.parentElement!.hidden = !!none;
     this.html('.gamut-text', none ? '' : content.text);
     const shown = [...GAMUTS, ...(file?.id === 'file' ? [file] : [])];
-    this.html('.gamut-legend', none ? '' : shown.map((g) => `<span>${swatch(g.id)} ${g.label}${file === g ? (g.id === 'file' ? '' : " (the file's)") : ''}</span>`).join(''));
+    this.html('.gamut-legend', none ? '' : shown.map((g) => {
+      const tags = [g === screen ? 'screen' : '', file === g && g.id !== 'file' ? 'file' : ''].filter(Boolean).join(', ');
+      return `<span>${swatch(g.id, screen)} ${g.label}${tags && ` (${tags})`}</span>`;
+    }).join(''));
     this.html('.note', none || content.source);
     this.draw();
   }
@@ -136,17 +141,19 @@ export class GamutDiagram {
   private draw() {
     const c = this.content, d = this.diagram, w = this.canvas.clientWidth;
     if (!c || c.none || !w) return;
+    const screen = screenGamut(c.space);
     const [left, right, bottom, top] = FRAMES[d];
     const s = w / (right - left), h = Math.round((top - bottom) * s), dpr = window.devicePixelRatio || 1;
     // Called on every move of the pointer over the image: only redraw what changed.
-    const key = JSON.stringify([d, w, dpr, c.color, c.file?.id === 'file' && c.file.primaries, this.hover]);
+    const key = JSON.stringify([d, w, dpr, c.space, c.color, c.file?.id === 'file' && c.file.primaries, this.hover]);
     if (key === this.drawn && c.cloud === this.cloud) return;
     this.drawn = key;
     this.cloud = c.cloud;
     this.canvas.style.height = `${h}px`;
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
-    const ctx = this.canvas.getContext('2d')!;
+    // Always P3 where the browser has it: a canvas can't change its space, and sRGB colors look the same on it.
+    const ctx = this.canvas.getContext('2d', { colorSpace: 'display-p3' })!;
     ctx.scale(dpr, dpr);
     const X = (v: number) => (v - left) * s, Y = (v: number) => (top - v) * s;
     const path = (points: number[][]) => {
@@ -174,7 +181,7 @@ export class GamutDiagram {
     ctx.globalAlpha = 0.45;
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(fill(d), 0, 0, w, h);
+    ctx.drawImage(fill(d, c.space), 0, 0, w, h);
     ctx.restore();
     path(locus);
     ctx.strokeStyle = '#8b9099';
@@ -207,15 +214,15 @@ export class GamutDiagram {
     if (c.cloud?.diagram === d) {
       const size = w / c.cloud.cols;
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(cloudImage(c.cloud), 0, Y(bottom) - c.cloud.rows * size, w, c.cloud.rows * size);
+      ctx.drawImage(cloudImage(c.cloud, screen), 0, Y(bottom) - c.cloud.rows * size, w, c.cloud.rows * size);
       ctx.imageSmoothingEnabled = true;
     }
 
-    // Triangles, largest first so Rec.709 ends up on top.
-    for (const g of [...(c.file?.id === 'file' ? [c.file] : []), ...[...GAMUTS].reverse()]) {
+    // Triangles, largest first, and the screen's on top.
+    for (const g of [...(c.file?.id === 'file' ? [c.file] : []), ...[...GAMUTS].reverse().filter((o) => o !== screen), screen]) {
       const corners = g.primaries.map((p) => chromaticity(p, d));
       if (!corners.every((p) => p !== null)) continue;
-      const l = LINES[g.id];
+      const l = lineOf(g.id, screen);
       path(corners);
       ctx.setLineDash([]);
       ctx.strokeStyle = 'rgb(0 0 0 / 0.35)';
@@ -238,14 +245,14 @@ export class GamutDiagram {
 
     const p = c.color ? chromaticity(c.color, d) : null;
     if (p) {
-      const inside = holds(GAMUTS[0], c.color!);
+      const inside = holds(screen, c.color!);
       let x = X(p[0]), y = Y(p[1]);
       const uv = chromaticity(c.color!, 'uv');
       // Where the line to the color starts.
       let fx = wx, fy = wy;
       if (!inside && uv) {
-        // To the nearest color of Rec.709, measured in u′v′ on either diagram.
-        const near = nearestIn709(uv).at, q = d === 'uv' ? near : uvToXy(near);
+        // To the nearest color of the screen's gamut, measured in u′v′ on either diagram.
+        const near = nearestIn(screen, uv).at, q = d === 'uv' ? near : uvToXy(near);
         ctx.beginPath();
         fx = X(q[0]), fy = Y(q[1]);
         ctx.moveTo(fx, fy);

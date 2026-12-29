@@ -18,14 +18,14 @@ Hold the cursor over the image to read the pixel under it. When the [color picke
 **Y**
 : The luminance, calculated by EXRay and rounded to five digits.
 
-**Rec.709**
-: The second column shows the color after conversion to the screen's primaries. It appears when the file has other primaries.
+**Rec.709** or **P3-D65**
+: The second column shows the color after conversion to the primaries of the [screen gamut](display.md#screen-gamut). It appears when the file has other primaries. RAW files in the Rec.709 mode have a line for this when the picture is drawn in P3.
 
 **gamut**
 : Whether the color can be shown with those primaries. If it can't, the line names the channels that are below 0.
 
 **screen**
-: The 8-bit color that is drawn, with a short description of how it was calculated. `÷ 0.9726, sRGB` means that the value was divided by the high end of the window and encoded as sRGB. Clipping marks aren't included.
+: The 8-bit color that is drawn, with a short description of how it was calculated. `÷ 0.9726, sRGB` means that the value was divided by the high end of the window and encoded as sRGB. Clipping marks aren't included. `8-bit P3` means that the numbers are for Display P3.
 
 The last two appear in the color view of the modes Log₂ and Linear.
 

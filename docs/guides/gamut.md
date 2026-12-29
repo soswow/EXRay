@@ -1,6 +1,8 @@
 # Which colors can't my screen show?
 
-EXRay treats your screen as [sRGB](https://en.wikipedia.org/wiki/SRGB). Its primaries, the same as those of Rec.709, span only a part of the colors that people can see. Files made for film or measurement can hold more.
+EXRay draws for [sRGB](https://en.wikipedia.org/wiki/SRGB) or, if your screen can show it, for the larger [Display P3](https://en.wikipedia.org/wiki/DCI-P3). Both span only a part of the colors that people can see. Files made for film or measurement can hold more.
+
+The [screen gamut](../app/display.md#screen-gamut) menu picks between the two. The examples on this page use **sRGB**, which has the primaries of Rec.709. Choose it to see the same marks and numbers.
 
 ## Find colors outside the gamut
 
@@ -18,7 +20,7 @@ Orange marks the colors outside Rec.709. Those inside form the triangle that sRG
 
 The pixel under the cursor holds R −0.707, G 1.568 and B 0.398. No screen can emit a negative amount of red. EXRay draws such a pixel with red at 0, which makes it less saturated than it should be, and marks it orange when **Clipping** is on. The probe says `outside Rec.709: R < 0`.
 
-A pixel counts as out of gamut when a channel is below 0 after conversion to Rec.709 and its luminance isn't. The test runs in the color view of the **Log₂** and **Linear** modes. False color shows only luminance, so there is nothing to test there.
+A pixel counts as out of gamut when a channel is below 0 after conversion to the screen gamut and its luminance isn't. The test runs in the color view of the **Log₂** and **Linear** modes. False color shows only luminance, so there is nothing to test there.
 
 A color can also be too bright for the window rather than outside the gamut. That is a matter of exposure, and it is marked red.
 
@@ -31,7 +33,7 @@ The [color picker](../app/picker.md) has a diagram for this. Press the pipette n
 :class: panel
 ```
 
-The solid triangle is Rec.709. The dot for this green pixel is outside the dashed triangle of P3 too, but inside the dotted one of Rec.2020. A display with the primaries of Rec.2020 could show it.
+The solid triangle is the screen gamut, here Rec.709. The dot for this green pixel is outside the dashed triangle of P3 too, but inside the dotted one of Rec.2020. A display with the primaries of Rec.2020 could show it.
 
 Real objects are usually less extreme. Drag across the slice of carrot in [Carrots.exr](try:ScanLines/Carrots.exr), left of the color chart, and the diagram shows all its pixels:
 
@@ -42,13 +44,13 @@ Real objects are usually less extreme. Drag across the slice of carrot in [Carro
 The two kinds of diagram, u′v′ and xy. **pixels outside** has the share outside each gamut.
 ```
 
-44.1% of these pixels are outside Rec.709, and none are outside P3. An sRGB screen shows this carrot less saturated than it was, while a P3 display has primaries that can reproduce it. EXRay always draws for sRGB, so the picture looks the same on both.
+44.1% of these pixels are outside Rec.709, and none are outside P3. An sRGB screen shows this carrot less saturated than it was, while a P3 display has primaries that can reproduce it. Choose **Display P3** in the screen gamut menu, and the orange marks on the carrot disappear.
 
 [The gamut diagram](../app/gamut.md) explains everything on it, and which of the two kinds to use.
 
 ## Files with other primaries
 
-An EXR can say what its red, green, blue and white are in the attribute [`chromaticities`](https://openexr.com/en/latest/TechnicalIntroduction.html). EXRay uses it to convert the picture to Rec.709 for display.
+An EXR can say what its red, green, blue and white are in the attribute [`chromaticities`](https://openexr.com/en/latest/TechnicalIntroduction.html). EXRay uses it to convert the picture to the screen gamut for display.
 
 ```{admonition} Try it
 :class: tip

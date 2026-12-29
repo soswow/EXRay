@@ -123,7 +123,7 @@ export interface DecodedImage {
   /** Weights for computing luminance from RGB, derived from chromaticities. */
   lumaWeights: [number, number, number];
   /**
-   * EXR: file RGB → linear Rec.709 for the screen (row-major 3×3), from the file's
+   * EXR: file RGB → linear Rec.709 (row-major 3×3), from which the screen's RGB follows; from the file's
    * chromaticities; null when the file is already Rec.709 or has none, and for RAW files.
    */
   displayMatrix: number[] | null;

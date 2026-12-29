@@ -14,13 +14,27 @@ import { gridFloor } from './format';
  *  - false:  log t of the selected channel (luminance for RGB) through a colormap.
  * Log maps the window low to black and false color to the colormap's first color; linear mode
  * without the black point only uses it to mark values as under.
- * The canvas is treated as an sRGB display. There is no tone curve or view transform: values
- * above the window clip, each channel on its own.
+ * The canvas is sRGB or Display P3 (see ScreenSpace), which share a transfer curve. There is no tone
+ * curve or view transform: values above the window clip, each channel on its own.
  */
 export type DisplayMode = 'log' | 'linear' | 'false';
 
 /**
- * Encoding for linear mode. The browser always decodes the canvas as sRGB, so only `srgb` shows
+ * The canvas's color space: which primaries its R, G and B are. It only changes how the RGB view is
+ * drawn and what counts as out of gamut; stored values and histograms never depend on it.
+ */
+export type ScreenSpace = 'srgb' | 'p3';
+/** Y of each space's linear R, G and B, both with a D65 white. */
+export const SCREEN_Y: Record<ScreenSpace, readonly [number, number, number]> = {
+  srgb: [0.2126, 0.7152, 0.0722],
+  p3: [0.229, 0.6917, 0.0793],
+};
+/** Code values (0..255) as a CSS color in that space. */
+export const cssColor = (code: number[], space: ScreenSpace) =>
+  space === 'p3' ? `color(display-p3 ${code.map((c) => (c / 255).toFixed(4)).join(' ')})` : `rgb(${code.join(' ')})`;
+
+/**
+ * Encoding for linear mode. The browser always decodes the canvas with the sRGB curve (P3 has the same), so only `srgb` shows
  * linear light as linear light; the others show how values encoded another way would look on an
  * sRGB screen.
  *  - srgb:   IEC 61966-2-1 piecewise curve
@@ -30,7 +44,7 @@ export type DisplayMode = 'log' | 'linear' | 'false';
  */
 export type Transfer = 'srgb' | 'bt1886' | 'g22' | 'none';
 export const TRANSFERS: { id: Transfer; label: string; short?: string; note: string; title: string }[] = [
-  { id: 'srgb', label: 'sRGB', note: 'The right one for this canvas', title: 'IEC 61966-2-1 sRGB encoding: the right one for this canvas, which the browser shows as sRGB' },
+  { id: 'srgb', label: 'sRGB', note: 'The right one for this canvas', title: 'IEC 61966-2-1 sRGB encoding: the right one for this canvas, which the browser decodes with the sRGB curve, in Display P3 too' },
   {
     id: 'bt1886',
     label: 'x^(1/2.4)',
@@ -83,6 +97,8 @@ export interface DisplayParams {
   clip: boolean;
   /** Dim everything outside the window. */
   isolate: boolean;
+  /** The canvas's color space for this image and view: sRGB wherever there are no primaries to convert. */
+  space: ScreenSpace;
 }
 
 /**
@@ -177,19 +193,19 @@ export function valueToDisplay(v: number, p: DisplayParams): { mark: 'negative' 
   return { mark, level: clamp01((e - a) / (b - a)) };
 }
 
-const srgbDecode = (x: number) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
+export const srgbDecode = (x: number) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
 
 /**
- * The sRGB code values (0..255) the RGB view draws for a pixel, without any marks. Null for false
- * color, and for NaN / Inf, which are always drawn as a mark. `rgb` is the pixel in linear Rec.709
- * (the shader's `disp`), `y` its luminance from the stored values. The shader in renderer.ts does
+ * The code values (0..255, in p.space) the RGB view draws for a pixel, without any marks. Null for
+ * false color, and for NaN / Inf, which are always drawn as a mark. `rgb` is the pixel in the linear
+ * RGB of p.space (the shader's `disp`), `y` its luminance from the stored values. The shader in renderer.ts does
  * the same per pixel; out-of-range channels clip on their own, so a negative one becomes 0.
  */
 export function rgbToScreen(rgb: number[], y: number, p: DisplayParams): number[] | null {
   if (p.mode === 'false' || !rgb.every(Number.isFinite)) return null;
   let code: number[];
   if (p.mode === 'log' && p.logOf === 'luminance') {
-    const yd = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    const w = SCREEN_Y[p.space], yd = w[0] * rgb[0] + w[1] * rgb[1] + w[2] * rgb[2];
     const gain = y > 0 && yd > 0 ? srgbDecode(valueToDisplay(y, p).level) / yd : 0;
     code = rgb.map((v) => srgbEncode(Math.min(1, Math.max(0, v * gain))));
   } else {

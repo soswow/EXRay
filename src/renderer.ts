@@ -1,5 +1,6 @@
-import { CLIP_COLORS, logWindow, markLimits, negativeLimit, type DisplayParams } from './display';
+import { CLIP_COLORS, logWindow, markLimits, negativeLimit, SCREEN_Y, type DisplayParams } from './display';
 import { gridOrigin } from './format';
+import { onScreen } from './gamut';
 import type { ChannelKey } from './types';
 
 const VERT = /* glsl */ `#version 300 es
@@ -35,7 +36,8 @@ uniform vec2 u_hover[4];     // Y, R, G, B
 uniform bvec4 u_hoverOn;     // which of them the histogram shows
 uniform bool u_hoverSites;   // mosaic: the R, G, B curves count photosites, not demosaiced values
 uniform vec3 u_weights;
-uniform mat3 u_toDisplay;  // RGB as stored → linear Rec.709 for the screen (identity when it already is)
+uniform mat3 u_toDisplay;  // RGB as stored → the canvas's linear RGB, Rec.709 or P3 (identity when it already is)
+uniform vec3 u_screenY;    // luminance of the canvas's linear R, G and B
 
 // Mosaic view of RAW sensor data: one value per photosite, shown in its own color.
 uniform bool u_mosaic;
@@ -148,7 +150,7 @@ vec3 shade(ivec2 p) {
   else v = dot(px.rgb, u_weights);
 
   bool special = u_channel == 0 ? (isSpecial(px.r) || isSpecial(px.g) || isSpecial(px.b)) : isSpecial(v);
-  // What the screen gets in the RGB view: linear Rec.709, or the file's RGB when that already is.
+  // What the screen gets in the RGB view: the canvas's linear RGB, or the file's when that is the same.
   vec3 disp = u_toDisplay * px.rgb;
   // Marked negative or out of gamut: below 0, or below the window low when linear mode puts that
   // under 0 (the values between are then shown, not marked).
@@ -170,12 +172,12 @@ vec3 shade(ivec2 p) {
                         : vec3(toDisplay(v, t));
   } else if (u_mode == 0 && u_logY && site < 0) {
     // log2 of Y gives the code value a neutral of that Y would get. The screen RGB keeps its
-    // linear-light ratios and is scaled so its own Rec.709 luminance matches, then sRGB encoding.
+    // linear-light ratios and is scaled so its own luminance matches, then sRGB encoding.
     // (Scaling by the screen RGB's Y, not v, keeps that true for camera RGB too.) Mosaic photosites
     // have no Y: main.ts shows the demosaiced image in this mode.
     vec3 rgb = disp;
     float t = windowT(v);
-    float yd = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    float yd = dot(rgb, u_screenY);
     vec3 lin = v > 0.0 && yd > 0.0 ? rgb * (srgbDecode(clamp(t, 0.0, 1.0)) / yd) : vec3(0.0);
     under = isUnder(v);
     // Only the window decides over; colors too saturated for the screen at this brightness clip unmarked.
@@ -300,12 +302,15 @@ export class Renderer {
   private period: [number, number] = [0, 0];
   private size: [number, number] = [0, 0];
   readonly maxTextureSize: number;
+  /** Whether this browser can give the canvas P3 primaries. */
+  readonly canP3: boolean;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: false });
     if (!gl) throw new Error('WebGL2 is not available in this browser');
     this.gl = gl;
     this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    this.canP3 = 'drawingBufferColorSpace' in gl;
     this.program = link(gl, VERT, FRAG);
     this.imgTex = makeTexture(gl);
     this.lutTex = makeTexture(gl, gl.LINEAR);
@@ -368,6 +373,9 @@ export class Renderer {
   ) {
     const gl = this.gl;
     const { width, height } = this.canvas;
+    // Setting it clears the canvas, so only when it changes, and always right before drawing.
+    const space = p.space === 'p3' ? 'display-p3' : 'srgb';
+    if (this.canP3 && gl.drawingBufferColorSpace !== space) gl.drawingBufferColorSpace = space;
     gl.viewport(0, 0, width, height);
     gl.useProgram(this.program);
     gl.activeTexture(gl.TEXTURE0);
@@ -419,13 +427,16 @@ export class Renderer {
     // GLSL matrices are column-major; toDisplay is row-major.
     const m = toDisplay ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
     gl.uniformMatrix3fv(this.u('u_toDisplay'), false, [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
-    gl.uniform3fv(this.u('c_under'), CLIP_COLORS.under);
-    gl.uniform3fv(this.u('c_over'), CLIP_COLORS.over);
-    gl.uniform3fv(this.u('c_nan'), CLIP_COLORS.nan);
-    gl.uniform3fv(this.u('c_neg'), CLIP_COLORS.negative);
-    gl.uniform3fv(this.u('c_gamut'), CLIP_COLORS.gamut);
+    gl.uniform3fv(this.u('u_screenY'), SCREEN_Y[p.space]);
+    // The marks are sRGB colors. The colormaps are too, but false color always gets an sRGB canvas.
+    const mark = (k: keyof typeof CLIP_COLORS) => onScreen(CLIP_COLORS[k], p.space);
+    gl.uniform3fv(this.u('c_under'), mark('under'));
+    gl.uniform3fv(this.u('c_over'), mark('over'));
+    gl.uniform3fv(this.u('c_nan'), mark('nan'));
+    gl.uniform3fv(this.u('c_neg'), mark('negative'));
+    gl.uniform3fv(this.u('c_gamut'), mark('gamut'));
     gl.uniform1i(this.u('u_gamut'), gamutMarks ? 1 : 0);
-    gl.uniform3fv(this.u('c_hover'), CLIP_COLORS.hover);
+    gl.uniform3fv(this.u('c_hover'), mark('hover'));
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
