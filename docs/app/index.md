@@ -35,6 +35,7 @@ Hold the cursor over the image and the [pixel probe](probe.md) appears in the lo
 16. The [window](window.md) as numbers, with the buttons **Auto** and **Full**. **Fit view** zooms the histogram to the data.
 17. The overview of the entire range, with a frame around the part shown below it.
 18. The [histogram](histogram.md) itself. Drag its top edge to make it higher.
+19. Shows or hides the histogram, to leave more room for the image.
 
 Most controls have a tooltip that explains them. Hold the cursor over a button to read it.
 

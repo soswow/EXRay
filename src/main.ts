@@ -207,6 +207,7 @@ let panel: Panel = pick('panel', oneOf<Panel>(['info', 'picker']), 'info');
 $('sidebar').hidden = !pick('info', isBool, false);
 /** The color picker is on: the image is for picking samples, and dragging no longer pans it. */
 const picking = () => panel === 'picker' && !$('sidebar').hidden;
+$('hist-panel').classList.toggle('collapsed', !pick('hist', isBool, true));
 const savedHistH = pick('histHeight', (v): v is number => typeof v === 'number' && Number.isFinite(v), null);
 if (savedHistH) document.body.style.setProperty('--hist-h', `${Math.min(window.innerHeight * 0.8, Math.max(140, savedHistH))}px`);
 const MIN_INFO_W = 240;
@@ -239,6 +240,7 @@ function saveSettings() {
     panel,
     gamut: gamutNow.el.open,
     gamutDiagram: diagram,
+    hist: !$('hist-panel').classList.contains('collapsed'),
     histHeight: Number.isFinite(histH) ? histH : undefined,
     infoWidth: Number.isFinite(infoW) ? infoW : undefined,
   });
@@ -1989,6 +1991,7 @@ function syncControls() {
   syncScreen();
   for (const id of TOGGLES) $(id).setAttribute('aria-pressed', String(params[id]));
   $('toggle-sidebar').setAttribute('aria-pressed', String(!$('sidebar').hidden));
+  $('toggle-hist').setAttribute('aria-pressed', String(!$('hist-panel').classList.contains('collapsed')));
   syncPanel();
   $('info').hidden = panel !== 'info';
   $('color-picker').hidden = panel !== 'picker';
@@ -2001,6 +2004,12 @@ function syncControls() {
 
 $('toggle-sidebar').addEventListener('click', () => {
   $('sidebar').hidden = !$('sidebar').hidden;
+  syncControls();
+  requestRender();
+});
+
+$('toggle-hist').addEventListener('click', () => {
+  $('hist-panel').classList.toggle('collapsed');
   syncControls();
   requestRender();
 });

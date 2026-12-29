@@ -391,6 +391,7 @@ export class HistogramView {
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
+      if (!this.width) return; // collapsed: drawn again when it gets its size back
       this.drawMain();
       this.drawOverview();
     });

@@ -116,6 +116,7 @@
         <button id="hist-fit" title="Zoom histogram to data (H, or double-click)">Fit view</button>
         <div class="spacer"></div>
         <div class="hint">wheel: zoom · drag: pan · drag top bar or shift-drag: set window · drag edges: adjust</div>
+        <button id="toggle-hist" class="tool" aria-label="Histogram" title="Show or hide the histogram"><svg class="icon" aria-hidden="true"><use href="#i-hist"/></svg></button>
       </div>
       <canvas id="hist-overview" class="hist-overview" data-pan></canvas>
       <div class="hist-main">
@@ -154,6 +155,7 @@
       <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4.25v11.5M4.25 10h11.5"/></symbol>
       <symbol id="i-trash" viewBox="0 0 20 20"><path d="M3.5 5.5h13M8 5.5V3.75h4V5.5M5 5.5l.75 10.25a1.25 1.25 0 0 0 1.25 1.25h6a1.25 1.25 0 0 0 1.25-1.25L15 5.5M8.25 8.75v5M11.75 8.75v5"/></symbol>
       <symbol id="i-info" viewBox="0 0 20 20"><rect x="2.25" y="3.25" width="15.5" height="13.5" rx="2"/><path d="M11.5 3.25H15.75a2 2 0 0 1 2 2v9.5a2 2 0 0 1-2 2H11.5z" fill="currentColor" fill-opacity=".35"/></symbol>
+      <symbol id="i-hist" viewBox="0 0 20 20"><rect x="2.25" y="3.25" width="15.5" height="13.5" rx="2"/><path d="M2.25 10.75h15.5v4a2 2 0 0 1-2 2H4.25a2 2 0 0 1-2-2z" fill="currentColor" fill-opacity=".35"/></symbol>
     </svg>
     <script type="module" src="/src/main.ts"></script>
   </body>
