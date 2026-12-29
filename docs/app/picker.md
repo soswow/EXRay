@@ -1,0 +1,64 @@
+# The color picker
+
+The color picker measures single pixels and areas, and keeps a list of them. Press **Color picker**, the pipette near the right end of the toolbar, to open it in the sidebar. The button next to it goes back to the [file information](info.md).
+
+```{figure} ../img/picker.webp
+:alt: The color picker with samples on a color chart
+:width: 100%
+
+Six samples on the gray patches of a color chart.
+```
+
+[What is the color of this patch?](../guides/patches.md) is a worked example.
+
+## Take samples
+
+| Action on the image | Result |
+| --- | --- |
+| Move the cursor | Read the pixel under it in the sidebar |
+| Click | Add the pixel to the samples |
+| Drag | Measure an area |
+| Press **+** at the corner of the area | Add the area to the samples |
+| `Esc` | Drop the area |
+| Drag with the middle button, or with the space bar held | Pan |
+
+Double-clicking doesn't fit the image while the picker is open. Use `F` for that.
+
+## The numbers of an area
+
+**mean**, **min** and **max**
+: The average and the extremes of each channel. They are calculated from linear values. NaN and Inf are left out, and their number is shown.
+
+**Values**
+: The heading says which RGB the numbers are in. For files with other primaries than Rec.709, a second table has the same statistics after converting each pixel to Rec.709.
+
+**mean color**
+: The average as it is drawn on the screen, and whether it is inside the gamut.
+
+**Gamut**
+: A diagram of the colors in the area, with the share of pixels outside Rec.709, P3 and Rec.2020. See [The gamut diagram](gamut.md).
+
+## RAW files
+
+```{figure} ../img/picker-raw.webp
+:alt: A sample on a RAW file, with raw numbers for each color
+:width: 100%
+
+An area of 128 × 128 photosites. The table begins with their raw numbers, and **count** says how many there are of each color.
+```
+
+For a RAW file, the table has three parts:
+
+- **Photosites, raw DN** has the integers of each filter color, with G and G2 separate.
+- **Values** has the same photosites after the black level, scale and white balance were applied.
+- **Estimated luminance** has Y. It is calculated from the demosaiced image, because it needs all three colors.
+
+In the Rec.709 mode, the values also come from the demosaiced image, and their heading says so.
+
+The mean of the DN of a flat area minus the black level is proportional to the light on it. You can use this to compare exposures or lights without any color processing in between.
+
+## Keep and remove samples
+
+Samples have a frame and a name on the image while the picker is open. Click on a name in the list to change it. The trash button in the list or beside the frame removes a sample.
+
+They are saved in the browser's local storage under the name of the file, and appear again when you open a file with the same name. For RAW files, the positions refer to the full sensor readout, so samples stay on the same photosites when you choose another [sensor area](../raw/areas.md).

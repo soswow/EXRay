@@ -1,0 +1,52 @@
+# Supported formats and limits
+
+## OpenEXR
+
+| Feature | Support |
+| --- | --- |
+| Number formats | `half`, `float` and `uint`, also mixed in one file |
+| Channels | Any names, in layers or as single channels |
+| Parts | Any number |
+| Storage | Scan lines and tiles. For mipmaps and ripmaps, only the full size is shown |
+| Compression | NONE, RLE, ZIPS, ZIP, PIZ, PXR24, B44, B44A, DWAA, DWAB |
+| Deep images | Flattened: the samples of a pixel are composited from front to back |
+| Pixel aspect ratio | Reported, but shown with square pixels |
+
+These can't be opened yet:
+
+- HTJ2K compression
+- Files with color channels at reduced resolution (luminance/chroma), except with B44 compression
+- Deep images whose channels have different number formats
+- Ripmaps and channels with mixed number formats, in combination with B44 or DWA compression
+
+EXRay has its own decoder for the lossless methods and PXR24. The others and deep images are decoded with [three.js](https://threejs.org/). [How OpenEXR interprets deep pixels](https://openexr.com/en/latest/InterpretingDeepPixels.html) describes the flattening.
+
+## Camera RAW
+
+EXRay opens files that the bundled version of [LibRaw](https://www.libraw.org/supported-cameras) can unpack. They have different levels of detail:
+
+| | Canon | Other makers |
+| --- | --- | --- |
+| Raw integers and mosaic | yes | yes |
+| Black and white from LibRaw | yes | yes |
+| Black and white from the camera's metadata | yes | only LibRaw's linear_max, if present |
+| Camera's own crop | yes | no, LibRaw's visible area is shown |
+| Noise from the masked border | if the border is usable | if the file has a usable border |
+
+DNG crop tags aren't read. [The mosaic](../raw/mosaic.md#when-the-mosaic-isnt-available) lists the files that have no mosaic.
+
+## Size
+
+The graphics processor limits the width and height of an image, often to 16,384 pixels. A larger image is refused with a message that states the limit.
+
+The decoded image takes 16 bytes per pixel. An image of 8192 × 4096 pixels needs about 540 MB, and more for a moment while it is opened.
+
+## Display
+
+- The screen is assumed to be sRGB. There is no output for Display P3 or for HDR screens.
+- There are no view transforms, OCIO configurations or lookup tables.
+- Zoomed out, pixels are skipped and not averaged.
+
+## Browser
+
+EXRay needs [WebGL 2](https://get.webgl.org/webgl2/), WebAssembly and web workers, which current versions of Chrome, Edge, Firefox and Safari have.

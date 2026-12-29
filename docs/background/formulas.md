@@ -1,0 +1,94 @@
+# Formulas
+
+This page has the exact arithmetic between a file and the screen. The source code is the final reference: [display.ts](code:src/display.ts), [renderer.ts](code:src/renderer.ts), [gamut.ts](code:src/gamut.ts) and [raw-process.ts](code:src/raw-process.ts).
+
+In the formulas, *v* is a value, and *lo* and *hi* are the ends of the [window](../app/window.md).
+
+## Luminance
+
+$$
+Y = w_R R + w_G G + w_B B
+$$
+
+The weights are the second row of the matrix from the file's RGB to CIE XYZ, which follows from its [primaries and white](http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html). For Rec.709 they are 0.2126, 0.7152 and 0.0722.
+
+## Conversion to the screen's primaries
+
+The RGB view of an EXR with other primaries than Rec.709 is multiplied by one matrix, made of three steps:
+
+1. From the file's RGB to XYZ, using its `chromaticities`.
+2. From the file's white to D65 with the [Bradford](http://www.brucelindbloom.com/index.html?Eqn_ChromAdapt.html) method, unless the white is D65 already.
+3. From XYZ to linear Rec.709.
+
+Files that store XYZ directly get only the third step. The info panel prints the combined matrix.
+
+## Chromaticity
+
+The [gamut diagram](../app/gamut.md) converts linear Rec.709 to CIE XYZ, and from there to
+
+$$
+x = \frac{X}{X + Y + Z},\quad
+y = \frac{Y}{X + Y + Z}
+$$
+
+or
+
+$$
+u' = \frac{4X}{X + 15Y + 3Z},\quad
+v' = \frac{9Y}{X + 15Y + 3Z}.
+$$
+
+Δu′v′ is the length of the straight line between two places on the u′v′ diagram. A color is inside a gamut when none of its channels is below 0 in the primaries of that gamut. For P3 and Rec.2020, up to 0.001% of the largest channel is allowed for rounding.
+
+## Log₂ mode
+
+$$
+t = \frac{\log_2 v - \log_2 \mathit{lo}}{\log_2 \mathit{hi} - \log_2 \mathit{lo}}
+$$
+
+*t* is limited to 0 … 1. If *lo* is 0 or negative, the smallest positive value of the image takes its place.
+
+- **Each channel**: *t* is calculated for red, green and blue and written to the screen as it is, without the sRGB encoding.
+- **Y, keep hue**: *t* is calculated from Y and taken as the encoded brightness. It is decoded with the inverse of the sRGB curve to linear light. The converted RGB is scaled to have this luminance and is then encoded as sRGB.
+
+## Linear mode
+
+$$
+t = \frac{v}{\mathit{hi}}
+\qquad\text{or, with the black point,}\qquad
+t = \frac{v - \mathit{lo}}{\mathit{hi} - \mathit{lo}}
+$$
+
+*t* is limited to 0 … 1 for each channel, and then encoded. The sRGB encoding is
+
+$$
+\text{sRGB}(t) =
+\begin{cases}
+12.92\,t & t \le 0.0031308\\
+1.055\,t^{1/2.4} - 0.055 & \text{otherwise.}
+\end{cases}
+$$
+
+## False color
+
+*t* is calculated as in the Log₂ mode, from Y or from the channel shown, and selects one of 256 colors. With **stop bands**, log₂ *v* is first set to the middle of its stop.
+
+## RAW values
+
+$$
+\text{value} = \frac{\text{DN} - \text{black}_c}{\text{range}} \times \text{WB}_c
+$$
+
+*range* is the white level minus the black level of green. If G and G2 differ, it is the smaller of the two. WB is 1 in the mode Camera RGB. In the Rec.709 mode, the demosaiced values are multiplied by `rgb_cam`. Each row of this matrix adds up to 1, so a gray that is balanced stays gray.
+
+$$
+\text{Engineering DR} = \log_2 \frac{\text{white} - \text{black}}{\sigma}
+$$
+
+## Precision
+
+EXRay calculates with 32-bit floats. These hold every half and float value exactly, and all RAW integers. Integer channels (UINT) are exact up to 2²⁴ = 16,777,216.
+
+Pixels are read one by one and never averaged for the image, except at the borders between photosites in the mosaic at small sizes.
+
+The histogram for EXR files has 1,024 bins per stop, one for each half-float value. Percentiles are therefore given as one of these values. The curves R, G and B for RAW files count integers and have no bins.

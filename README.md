@@ -4,6 +4,10 @@ Explore the full dynamic range of HDR OpenEXR images — entirely in the browser
 
 **Open it: https://soswow.github.io/EXRay/**
 
+**[Documentation](https://soswow.github.io/EXRay/docs/)**: a first look, guides with example images, and a description of every control.
+
+![EXRay with a photo of vegetables and a color chart, the color picker with a gamut diagram beside it, and the histogram below](docs/img/hero.webp)
+
 ## Features
 
 - **Zoomable log₂ histogram.** On its default log₂ axis (labelled with linear values) it spans the whole float32 range, denormals included, with one bin per half-float code: 1024 per stop, equal in value, so from 1/710 stop wide at the bottom of a stop to 1/1419 at the top. Each pixel column sums the bins it covers, so zoomed out nothing is skipped, and zoomed in one code is one flat step. It pans and zooms like a timeline, and an overview strip shows the full data extent. The count axis can be linear, sqrt or log, with Y (luminance) and R/G/B curves (a single-channel image has just its own). Log is log₁₀(1 + n), where n counts single values per pixel column, or per code or DN where one is wider, so even one value stands just above the baseline on every x axis. On Log₂ and Lin the count is per unit of the x axis (per stop on Log₂), so the area under the curve is the number of values. On Sqrt it is per unit of value (dN/dv) by default, which keeps the Lin shape, only stretched sideways; per unit of the axis is the other choice there, keeping area as count, but the curve dips to 0 at 0, where the axis stretches values apart.
@@ -59,6 +63,16 @@ npm run build    # static site in dist/ (host anywhere)
 ```
 
 Every push to `main` builds and deploys to GitHub Pages via `.github/workflows/pages.yml`.
+
+The documentation is in `docs/`. To build it in `build-docs/`:
+
+```bash
+pip install -r docs/requirements.txt
+python3 docs/check.py                               # compares it with the source
+sphinx-build -W --keep-going docs build-docs
+```
+
+`docs/shot-list.mjs` describes its pictures and `docs/shots.mjs` takes them in Chrome, from the development server.
 
 Open a file with the button or drag and drop. `?url=<exr url>` loads a file on startup (the server must allow CORS).
 

@@ -1,0 +1,51 @@
+# The pixel probe
+
+Hold the cursor over the image to read the pixel under it. When the [color picker](picker.md) is open, the same reading appears in the sidebar.
+
+## EXR files
+
+```{image} ../img/probe-exr.webp
+:alt: The probe for a red patch, with the columns file and Rec.709
+:class: panel
+```
+
+**x** and **y**
+: The position in the file's own coordinates. They start at the corner of its [data window](https://openexr.com/en/latest/TechnicalIntroduction.html), which doesn't have to be 0, 0.
+
+**R**, **G**, **B**, **A**
+: The stored values, with as many digits as it takes to tell each number from its neighbors in the file's number format. `0.0954` is therefore an exact reading, although a longer number would be stored internally.
+
+**Y**
+: The luminance, calculated by EXRay and rounded to five digits.
+
+**Rec.709**
+: The second column shows the color after conversion to the screen's primaries. It appears when the file has other primaries.
+
+**gamut**
+: Whether the color can be shown with those primaries. If it can't, the line names the channels that are below 0.
+
+**screen**
+: The 8-bit color that is drawn, with a short description of how it was calculated. `÷ 0.9726, sRGB` means that the value was divided by the high end of the window and encoded as sRGB. Clipping marks aren't included.
+
+The last two appear in the color view of the modes Log₂ and Linear.
+
+## RAW files
+
+```{image} ../img/probe-demosaiced.webp
+:alt: The probe for a RAW file, with nine raw numbers, a formula and three demosaiced values
+:class: panel
+```
+
+**photosites (raw DN)**
+: The integers of the photosite under the cursor and of its eight neighbors, as they are in the file. `G2` is the second kind of green photosite, the one that shares its rows on the sensor with blue.
+
+**The formula**
+: How the photosite in the middle becomes a value. Here 2351 is reduced by the black level of its color, divided by the range of green, and multiplied by the white balance for red.
+
+**demosaiced**
+: The three values of the finished pixel. Each one says whether it is the **photosite** itself or **interpolated** from its neighbors. After conversion to Rec.709, they are all **mixed**. Interpolated values are never given as DN, because no photosite recorded them.
+
+**Y … est. luminance**
+: An estimate. [Turning sensor values into RGB](../raw/color.md) explains why it can't be more than that.
+
+When the mosaic is shown, the probe leaves out the demosaiced values, because they aren't on the screen.

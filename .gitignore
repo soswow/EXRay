@@ -1,5 +1,8 @@
 node_modules
 dist
+# documentation built by hand
+build-docs
+__pycache__
 .DS_Store
 # local symlink to sample images, not part of the repo
 samples

@@ -1,0 +1,69 @@
+# Troubleshooting
+
+## A file doesn't open
+
+**"Couldn't open … Failed to fetch"** or a similar message for a web address
+: The server doesn't allow other websites to read the file, or the address is wrong. Download the file and [open it from your computer](../app/opening.md).
+
+**"… compression isn't supported by the decoder yet"**
+: See the list of [supported formats](../background/formats.md). Saving the image again with ZIP or PIZ compression solves this without any loss.
+
+**"… but this GPU's texture limit is …"**
+: The image is larger than your graphics processor can show in one piece. Scale it down or cut it into parts.
+
+**"No readable pixel data"**
+: The header of the file is intact, but none of its image blocks can be decoded. The file is probably incomplete.
+
+**A message about WebGL2**
+: The browser can't use the graphics processor. Check that hardware acceleration is turned on in its settings.
+
+**A RAW file fails, or shows wrong colors**
+: The camera may be newer than the bundled LibRaw. Converting the file to [DNG](https://en.wikipedia.org/wiki/Digital_Negative) usually helps, though the converter may change some of the metadata.
+
+## The picture looks wrong
+
+**It is gray and flat**
+: This is how the Log₂ mode looks. Press `2` for **Linear**, or choose **Y, keep hue** in the menu beside the modes.
+
+**It is all white or all black**
+: Press `A` for the automatic window. A few extreme pixels can make **Full** useless.
+
+**It has areas in bright blue, red, teal, orange or magenta**
+: These are [marks](../app/marks.md) for values that the window can't show or that are special. Press `C` to turn them off.
+
+**It is dark except for a few spots, or partly dimmed**
+: **Isolate** is on, or the cursor is over the histogram. Press `I`.
+
+**The colors are too dull or too strong**
+: The file may have been written with other primaries than its header says. See [Files with other primaries](../guides/gamut.md#files-with-other-primaries).
+
+**A RAW photo is dull**
+: Camera colors aren't converted by default. Choose [Linear Rec.709 primaries](../raw/color.md) in the first menu.
+
+**A RAW photo is dark green when zoomed in**
+: This is the [mosaic](../raw/mosaic.md). Press `M` until the label in the corner of the image says `demosaiced`.
+
+**White clouds are pink in a RAW photo**
+: Green is [clipped](../guides/raw-exposure.md#read-the-histogram), while red and blue continue to rise after white balance.
+
+**It looks different from the same image in another program**
+: The other program probably applies a view transform or a tone curve, or takes the file to have other primaries. EXRay does neither.
+
+## The numbers look wrong
+
+**The probe differs from another program's**
+: Check whether the other program converts the color, divides by alpha or shows encoded values. EXRay's R, G, B and A are the numbers stored in the file.
+
+**Values from two files don't agree**
+: Linear values have no absolute unit. Compare ratios, for example to a white patch.
+
+**The RAW numbers differ from another tool's**
+: Compare the [levels](../raw/levels.md) in both. Some tools subtract black first, scale to 16 bits or count from a different corner of the sensor.
+
+## Reset the app
+
+EXRay stores its settings and your color samples in the browser. To delete them, clear the site data of `soswow.github.io` in the browser's settings. This also deletes the samples.
+
+## Report a problem
+
+Open an [issue on GitHub](https://github.com/soswow/EXRay/issues) and say which browser you use and what the file is. A small file that shows the problem is the most helpful thing you can attach. Issues are public, so don't attach pictures that you wouldn't publish.

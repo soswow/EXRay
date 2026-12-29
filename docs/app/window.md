@@ -1,0 +1,43 @@
+# The display window
+
+The window is the range of values spread over the screen. In the histogram it is the area between the two orange lines, and the bar above it shows what each value turns into.
+
+## Set it with the mouse
+
+| Action in the histogram | Result |
+| --- | --- |
+| Drag an orange line | Move one end |
+| Drag the bar between the lines | Move the whole window and keep its width |
+| Drag outside the window in the bar | Select a new window |
+| Hold `Shift` and drag anywhere | Select a new window |
+
+```{figure} ../img/hist-select.webp
+:alt: A window selected around the bright parts of a still life
+:width: 100%
+
+A window selected by dragging with `Shift` in [StillLife.exr](try:ScanLines/StillLife.exr). The values below it are marked in blue.
+```
+
+## Set it with the keyboard
+
+| Key | Result |
+| --- | --- |
+| `[` and `]` | Move the window down or up by half a stop |
+| `A` | Automatic window |
+
+## Type numbers
+
+The two **Window** fields hold the ends as values. For RAW files in a camera mode, they are in green [DN](../start/ideas.md#photosites-and-raw-numbers), which you can compare directly with the levels in the info panel.
+
+The window stays within the smallest and the largest value of the image. If you type a number outside that range, the end stops at the limit.
+
+## Auto and Full
+
+**Auto** ignores the extremes:
+
+- For EXR files, it covers the [percentiles](https://en.wikipedia.org/wiki/Percentile) from 0.5% to 99.9% of the positive luminance values. Each end is moved outward to the next quarter of a stop.
+- For RAW files, it covers 0.001% to 99.999%, without rounding.
+
+**Full** covers all positive values, from the smallest to the largest in any channel. In an image with noise around zero, the smallest positive value can be extremely small, and the image then looks washed out in the Log₂ mode.
+
+The one that you pressed last is used for the next file.

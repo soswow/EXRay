@@ -1,0 +1,101 @@
+# Display modes
+
+A display mode is the rule that turns a value into a color on the screen. All three use the [window](window.md), and none of them changes the numbers that EXRay reports.
+
+```{figure} ../img/modes.webp
+:alt: The same photo in the three display modes
+:width: 100%
+
+Log₂, Linear and False color with the same window.
+```
+
+None of the modes is a view transform like the ones of [ACES](https://en.wikipedia.org/wiki/Academy_Color_Encoding_System) or [OpenColorIO](https://opencolorio.org/). There is no tone curve, and values above the window clip separately in each channel. A bright, saturated color therefore changes its hue when one of its channels reaches the limit before the others.
+
+[Formulas](../background/formulas.md) has the exact arithmetic.
+
+## Log₂
+
+*Key `1`.* The logarithm of the value is spread evenly over the brightness levels of the screen, from the low end of the window to the high end. Every stop gets the same share.
+
+Use it to get an overview of an image with a large range, and to look into shadows and highlights together. It is a plain base-2 logarithm, not one of the log curves used by film cameras.
+
+The menu beside the modes sets what the logarithm is taken of:
+
+**Each channel**
+: Red, green and blue separately. This shows every channel over its whole range, but colors lose saturation and shift in hue, as in log footage without a [lookup table](https://en.wikipedia.org/wiki/3D_lookup_table).
+
+**Y, keep hue**
+: Only the luminance. It sets the brightness on the screen, and the ratios between red, green and blue stay as they are. Pictures look more natural this way. Very saturated colors may be too strong for the screen at their brightness, and then clip without a mark.
+
+```{figure} ../img/log-of.webp
+:alt: A still life in both variants of the Log₂ mode
+:width: 100%
+
+**Each channel** on the left and **Y, keep hue** on the right. The noisy red wall in the background is far below the brightness of the rest, but gets as many levels per stop.
+```
+
+RAW files are always shown demosaiced with **Y, keep hue**, since a single photosite has no luminance.
+
+## Linear
+
+*Key `2`.* Values are shown in proportion to light, as in a photograph. The high end of the window becomes white, so moving it has the effect of an exposure setting.
+
+Use it to judge how an image looks at a certain exposure, and for anything that is about color.
+
+### Display encoding
+
+A screen expects encoded values. The menu offers four ways to do it:
+
+| Choice | Meaning |
+| --- | --- |
+| **sRGB** | The [sRGB](https://en.wikipedia.org/wiki/SRGB) encoding. The browser shows the picture as sRGB, so this is the correct choice. |
+| **x^(1/2.4)** | The inverse of a 2.4 power, which is the [BT.1886](https://www.itu.int/rec/R-REC-BT.1886) curve of video displays with a black of zero. Middle tones look lighter than they should here. |
+| **x^(1/2.2)** | The inverse of a 2.2 power. It is close to sRGB, except near black. |
+| **None** | Linear values sent directly to the screen. Middle tones look much too dark. |
+
+```{figure} ../img/encodings.webp
+:alt: The same photo with the encodings sRGB, 2.2, 2.4 and none
+:width: 100%
+
+sRGB, x^(1/2.2), x^(1/2.4) and None.
+```
+
+The last three aren't alternatives for viewing. They show how an image looks when it was encoded for one kind of display and shown on another, which helps to recognize that mistake.
+
+(black-point)=
+### Black point
+
+By default the low end of the window has no influence on the picture in this mode. It only decides which pixels are marked as under. Turn on **Black point** to subtract it from every channel, so that it becomes black.
+
+This increases the contrast of hazy pictures, and it also makes dark colors more saturated, since the same amount is taken from each channel.
+
+```{figure} ../img/black-point.webp
+:alt: A landscape with and without the black point
+:width: 100%
+
+[Kapaa.exr](try:MultiResolution/Kapaa.exr) with a window of 0.08 … 1.2. The black point is off on the left and on on the right.
+```
+
+With the black point on, the low end of the window can also go below zero, down to the lowest value in the image. Negative values then show up as dark tones instead of marks. This helps with normals and motion vectors, and with the noise around black in RAW files.
+
+## False color
+
+*Key `3`.* The logarithm of the luminance, or of a single channel, selects a color from a colormap. Differences that look the same in gray become easy to see, and the bar above the histogram is the key.
+
+```{figure} ../img/colormaps.webp
+:alt: A candle and a glass in four colormaps
+:width: 100%
+
+Turbo, Viridis, Inferno and Gray.
+```
+
+**Turbo**
+: Google's [improved rainbow](https://research.google/blog/turbo-an-improved-rainbow-colormap-for-visualization/). It separates the most levels, but its brightness goes up and down again.
+
+**Viridis** and **Inferno**
+: They get steadily lighter, by [equal steps for the eye](https://matplotlib.org/stable/users/explain/colors/colormaps.html). They also work for people with common kinds of color blindness, and in a gray print.
+
+**Gray**
+: The same mapping without color.
+
+**Stop bands** (`B`) replaces the smooth scale by one flat color per stop. The bands start at powers of two, such as 0.5, 1 and 2. For RAW files in a camera mode they start at 1, 2, 4 … DN above black.
