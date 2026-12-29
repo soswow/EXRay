@@ -49,13 +49,15 @@ When Data max is lower than the other levels and only a few photosites have it, 
 
 ## Change the levels
 
-Use the menus **Black** and **White** below the table. All values, the histogram and the statistics are recalculated.
+Open the **Levels** menu in the toolbar. It has the black levels, the white levels and the [sensor areas](areas.md) of the file with their numbers, and marks the defaults. All values, the histogram and the statistics are recalculated when you choose one.
 
 ```{image} ../img/raw-chip.webp
-:alt: The toolbar with a highlighted button that reads white Canon specular
+:alt: The open Levels menu with the sensor areas, black levels and white levels. Canon specular is chosen, and the button above the menu reads white Canon specular
 ```
 
-The button in the toolbar names every setting that isn't the default, so that you don't overlook it later.
+The menu stays open, so you can go from one level to another and compare the image and the histogram. Hold the cursor over a level to read where it comes from.
+
+The button names every setting that isn't the default, so that you don't overlook it later. Its tooltip lists all three settings.
 
 (marks-in-the-histogram)=
 ## Marks in the histogram

@@ -223,10 +223,10 @@ export const shots = [
   { name: 'raw-areas', file: MOON, ...info('Sensor area', 'Levels') },
   { name: 'raw-processing', file: MOON, ...info('Processing', 'Luminance') },
   { name: 'raw-photosites', file: MOON, ...info('Photosites') },
-  { name: 'raw-chip', file: MOON, size: WIDE, settings: PANEL, run: async (p) => { await p.choose('[data-opt="white"]', 'linear'); await p.settle(600); await p.loaded(); }, clip: { x: 0, y: 0, width: 620, height: 44 } },
+  { name: 'raw-chip', file: MOON, size: WIDE, ...menu('raw-levels', 620, 470), run: async (p) => { await level(p, 'white', 'linear'); await p.eval('document.activeElement.blur()'); } },
   {
     name: 'raw-border', file: MOON, size: WIDE, settings: { ...PANEL, logOf: 'channel' },
-    run: async (p) => { await p.choose('[data-opt="crop"]', 'full'); await p.settle(600); await p.loaded(); await p.zoom(150, 110, 2.6); await p.move(700, 20); },
+    run: async (p) => { await level(p, 'crop', 'full'); await p.press('#raw-levels .picker-button'); await p.zoom(150, 110, 2.6); await p.move(700, 20); },
   },
   {
     name: 'moon-exposures', file: MOON, size: [1000, 900], settings: { mode: 'linear', histHeight: 140, clip: false },
@@ -243,6 +243,13 @@ async function choose(p, id, value) {
   await p.settle(300);
   // The view stays where it was, for a part that can have another size.
   await p.key('f');
+  await p.loaded();
+}
+/** Chooses a sensor area (`crop`), black or white level. The menu stays open. */
+async function level(p, group, id) {
+  await p.press('#raw-levels .picker-button');
+  await p.press(`#raw-levels [data-group="${group}"][data-id="${id}"]`);
+  await p.settle(600);
   await p.loaded();
 }
 const part = (p, i) => choose(p, 'part', i);

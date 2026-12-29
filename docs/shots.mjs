@@ -89,7 +89,6 @@ class Page {
   async key(key) {
     await this.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true })); 0`);
   }
-  choose = (selector, value) => this.eval(`(() => { const s = document.querySelector(${JSON.stringify(selector)}); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   /** Types a display window; null leaves a side as it is. */
   window = async (lo, hi) => {
     for (const [id, v] of [['win-lo', lo], ['win-hi', hi]]) {

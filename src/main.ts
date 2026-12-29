@@ -9,7 +9,7 @@ import { GamutDiagram, type GamutContent } from './gamut-diagram';
 import { HdrOutput } from './hdr-output';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { isPanPress } from './pan-input';
-import { iconSvg, Picker, moveInMenu, placeMenu } from './picker';
+import { GroupPicker, iconSvg, moveInMenu, Picker, placeMenu, type PickItem } from './picker';
 import { Renderer, type HoverRanges } from './renderer';
 import { SampleOverlay, type PlacedSample } from './sample-overlay';
 import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
@@ -404,6 +404,7 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
       rawOptions = { ...image.raw?.options };
       if (image.raw) {
         rawMode = image.layer as RawModeId;
+        showRawLevels(image.raw);
         renderInfo();
       }
     }
@@ -1300,40 +1301,58 @@ function syncSamples(img: DecodedImage) {
 /** A black or white level: integers as is, measured means with two decimals. */
 const fmtDnLevel = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2));
 
+/** CFA colors in the order they are listed: R, G, G2 (when the sensor has one), B. */
+const levelOrder = (raw: RawImage) => (raw.cellColor.includes(3) ? [0, 1, 3, 2] : [0, 1, 2]);
+const LEVEL_NAMES = ['R', 'G', 'B', 'G2'];
+const levelCell = (v: number | null) => (v === null ? '·' : fmtDnLevel(Math.round(v * 100) / 100));
+
+/** A candidate's level on one line: a single number when every channel has the same. */
+function levelText(raw: RawImage, c: LevelCandidate<string>) {
+  const order = levelOrder(raw).filter((k) => c.values[k] !== null);
+  const text = order.map((k) => levelCell(c.values[k]));
+  return text.every((t) => t === text[0]) ? `${text[0]} DN` : `${order.map((k, i) => `${LEVEL_NAMES[k]} ${text[i]}`).join(' · ')} DN`;
+}
+
 /**
- * The toolbar summary of the black level, white level and sensor area in use. They set every
- * number shown, and their pickers live in the info panel, so a changed one is highlighted here.
+ * The toolbar menu for the sensor area, black level and white level. They set every number shown,
+ * so the button names whichever is not at its default.
  */
 function showRawLevels(raw: RawImage | undefined) {
-  const el = $('raw-levels');
-  el.hidden = !raw;
+  levelsPick.hidden = !raw;
   if (!raw) return;
-  const area = raw.areas.find((a) => a.id === raw.options.crop);
+  const { options } = raw;
+  const area = raw.areas.find((a) => a.id === options.crop);
   const def = raw.areas[0];
   const sameRect = !!area && !!def && area.x === def.x && area.y === def.y && area.w === def.w && area.h === def.h;
+  const item = (c: { id: string; label: string; source: string }, value: string, defaultId: string | undefined): PickItem => ({
+    id: c.id,
+    label: c.label,
+    note: `${c.id === defaultId ? 'default · ' : ''}${value}`,
+    title: c.source,
+  });
+  levelsPick.setGroups([
+    { key: 'crop', label: 'Sensor area, shown and measured', value: options.crop, items: raw.areas.map((a) => item(a, `${a.w} × ${a.h} at ${a.x}, ${a.y}`, def?.id)) },
+    { key: 'black', label: 'Black level', value: options.black, items: raw.blacks.map((c) => item(c, levelText(raw, c), raw.defaultBlack)) },
+    { key: 'white', label: 'White level', value: options.white, items: raw.whites.map((c) => item(c, levelText(raw, c), 'libraw')) },
+  ]);
   const parts: [string, string, boolean][] = [
-    ['area', area?.label ?? raw.options.crop, !sameRect],
-    ['black', usedLabel(raw.blacks, raw.options.black), raw.options.black !== raw.defaultBlack],
-    ['white', usedLabel(raw.whites, raw.options.white), raw.options.white !== 'libraw'],
+    ['area', area?.label ?? options.crop, !sameRect],
+    ['black', usedLabel(raw.blacks, options.black), options.black !== raw.defaultBlack],
+    ['white', usedLabel(raw.whites, options.white), options.white !== 'libraw'],
   ];
-  // Short on purpose: only what differs from the defaults; the tooltip has all three.
+  // Short on purpose, so a pick rarely wraps the toolbar: one change is named with its value,
+  // several by name only. The tooltip has all three values.
   const changed = parts.filter((p) => p[2]);
-  $('raw-levels-text').innerHTML = changed.length
-    ? changed.map(([k, v]) => `${k} <b class="changed">${escapeHtml(v)}</b>`).join(' · ')
-    : 'Default';
-  el.title =
-    'RAW levels and area\n' +
-    parts.map(([k, v]) => `${k}: ${v}`).join('\n') +
-    '\n\nThe sensor area, black level and white level in use. Values, histograms and most statistics depend on them ' +
-    '(the masked-border noise does not). Highlighted: not the default. Click to change them in the info panel.';
+  const all = parts.map(([k, v]) => `${k}: ${v}`);
+  levelsPick.setButton(
+    changed.length === 1 ? `${changed[0][0]} <b class="changed">${escapeHtml(changed[0][1])}</b>`
+      : changed.length ? `<b class="changed">${changed.map(([k]) => k).join(' · ')}</b>`
+      : 'Levels',
+    `RAW levels and area${changed.length ? '' : ' (all at their defaults)'}\n${all.join('\n')}\n\n` +
+      'Values, histograms and most statistics depend on them (the masked-border noise does not).',
+    `RAW levels and area, ${all.join(', ')}`,
+  );
 }
-$('raw-levels').addEventListener('click', () => {
-  panel = 'info';
-  $('sidebar').hidden = false;
-  syncControls();
-  requestRender();
-  document.getElementById('raw-area-section')?.scrollIntoView({ block: 'start' });
-});
 
 /** Black level and range (white − black) of the green channel: the scale every photosite shares. */
 function greenLevels(raw: RawImage) {
@@ -1681,10 +1700,6 @@ function lumaSource(img: DecodedImage) {
 function rawInfo(raw: RawImage): string[] {
   const out: string[] = [];
   const esc = escapeHtml;
-  const opt = (name: keyof RawOptions, items: { id: string; label: string }[], value: string) =>
-    items.length < 2
-      ? ''
-      : `<select data-opt="${name}">${items.map((i) => `<option value="${esc(i.id)}"${i.id === value ? ' selected' : ''}>${esc(i.label)}</option>`).join('')}</select>`;
 
   // Metadata.
   const meta: [string, string][] = raw.attributes.map((a) => [a.name, a.display]);
@@ -1692,7 +1707,7 @@ function rawInfo(raw: RawImage): string[] {
   out.push('<h2>RAW</h2>', dlHtml(meta.map(([k, v]) => [esc(k), esc(v)])));
 
   // Sensor areas.
-  out.push('<h2 id="raw-area-section">Sensor area</h2>', `<table class="src"><tr><th></th><th>size</th><th>origin</th></tr>${raw.areas
+  out.push('<h2>Sensor area</h2>', `<table class="src"><tr><th></th><th>size</th><th>origin</th></tr>${raw.areas
     .map((a) => `<tr class="${a.id === raw.options.crop ? 'used' : ''}" title="${esc(a.source)}"><td>${esc(a.label)}</td><td>${a.w} × ${a.h}</td><td>${a.x}, ${a.y}</td></tr>`)
     .join('')}</table>`);
   const flipNote = raw.attributes.some((a) => a.name === 'Orientation') ? ' Sizes are in sensor orientation, before rotation.' : '';
@@ -1706,23 +1721,18 @@ function rawInfo(raw: RawImage): string[] {
       `The area shown is also the area measured: the histogram, photosite statistics, Y range, Auto window and Data max all cover ${esc(area?.label ?? '')}.${border} ` +
       `${raw.noise ? 'The masked-border noise and the masked black come from the masked border, whatever the area.' : ''}</p>`,
   );
-  const crop = opt('crop', raw.areas, raw.options.crop);
-  if (crop) out.push(`<label class="pick">Show and measure ${crop}</label>`);
 
   // Levels: every candidate, per CFA color, with the one in use highlighted.
-  const order = raw.cellColor.includes(3) ? [0, 1, 3, 2] : [0, 1, 2];
-  const names = ['R', 'G', 'B', 'G2'], cls = ['kR', 'kG', 'kB', 'kG'];
-  const lvl = (v: number | null) => (v === null ? '·' : fmtDnLevel(Math.round(v * 100) / 100));
+  const order = levelOrder(raw);
+  const cls = ['kR', 'kG', 'kB', 'kG'];
   const candRows = <T extends string>(list: LevelCandidate<T>[], used: T) =>
-    list.map((c) => `<tr class="${c.id === used ? 'used' : ''}" title="${esc(c.source)}"><td>${esc(c.label)}</td>${order.map((k) => `<td>${lvl(c.values[k])}</td>`).join('')}</tr>` +
+    list.map((c) => `<tr class="${c.id === used ? 'used' : ''}" title="${esc(c.source)}"><td>${esc(c.label)}</td>${order.map((k) => `<td>${levelCell(c.values[k])}</td>`).join('')}</tr>` +
       (c.detail ? `<tr class="detail"><td></td>${order.map((k) => `<td>${esc(c.detail![k] ?? '')}</td>`).join('')}</tr>` : '')).join('');
   out.push('<h2>Levels (DN)</h2>',
-    `<table class="src"><tr><th></th>${order.map((k) => `<th class="${cls[k]}">${names[k]}</th>`).join('')}</tr>` +
+    `<table class="src"><tr><th></th>${order.map((k) => `<th class="${cls[k]}">${LEVEL_NAMES[k]}</th>`).join('')}</tr>` +
       `<tr class="group"><td colspan="${order.length + 1}">Black</td></tr>${candRows(raw.blacks, raw.options.black)}` +
       `<tr class="group"><td colspan="${order.length + 1}">White</td></tr>${candRows(raw.whites, raw.options.white)}</table>`);
-  const pickB = opt('black', raw.blacks, raw.options.black), pickW = opt('white', raw.whites, raw.options.white);
-  if (pickB || pickW) out.push(`<div class="pick">${pickB ? `<label>Black ${pickB}</label>` : ''}${pickW ? `<label>White ${pickW}</label>` : ''}</div>`);
-  out.push('<p class="note">Highlighted rows are applied. Hover a row for where the numbers come from.</p>');
+  out.push('<p class="note">Highlighted rows are applied. Hover a row for where the numbers come from. Change the area and levels in the toolbar.</p>');
 
   // Processing.
   const proc: [string, string][] = [];
@@ -1775,14 +1785,6 @@ function rawInfo(raw: RawImage): string[] {
 
 const dlHtml = (pairs: [string, string][]) => `<dl>${pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
 const dl2 = (pairs: [string, string][]) => dlHtml(pairs.map(([k, v]) => [escapeHtml(k), escapeHtml(v)]));
-
-// Level and area pickers in the info panel re-develop the RAW file.
-$('info').addEventListener('change', (e) => {
-  const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('select[data-opt]');
-  if (!sel || !image?.raw) return;
-  rawOptions = { ...rawOptions, [sel.dataset.opt!]: sel.value };
-  reload?.(image.part, image.layer);
-});
 
 // ---------- controls ----------
 
@@ -1943,6 +1945,12 @@ function syncHdr() {
     params.transfer,
   );
 }
+// The sensor area and levels re-develop the RAW file.
+const levelsPick = new GroupPicker<keyof RawOptions>($('raw-levels'), (key, id) => {
+  if (!image?.raw) return;
+  rawOptions = { ...rawOptions, [key]: id };
+  reload?.(image.part, image.layer);
+});
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
 const layerPick = new Picker($('layer'), (v) => reload?.(image?.part ?? 0, v));
 // Either one opens the sidebar. With the sidebar closed neither is lit, since neither is shown.
