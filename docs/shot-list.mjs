@@ -72,7 +72,7 @@ export const shots = [
     name: 'tour', file: MOON, size: WIDE, settings: { info: true, infoWidth: 320 },
     run: (p) => p.badges([
       ['#open', 1], ['#layer', 2], ['#sensor', 3], ['#raw-levels', 4], ['#mode', 5], ['#log-of', 6], ['#channel', 7], ['#clip', 8, 14],
-      ['#panel', 9], ['#legend', 10], ['#zoom-label', 11, 0, -40], ['#sidebar', 12, 0, -150], ['#xscale', 13], ['#yscale', 14], ['#hist-channels', 15], ['#win-label', 16], ['#hist-overview', 17, 0, -14], ['#hist', 18, 0, -30], ['#toggle-hist', 19],
+      ['#panel', 9], ['#help', 10], ['#legend', 11], ['#zoom-label', 12, 0, -40], ['#sidebar', 13, 0, -150], ['#xscale', 14], ['#yscale', 15], ['#hist-channels', 16], ['#win-label', 17], ['#hist-overview', 18, 0, -14], ['#hist', 19, 0, -30], ['#toggle-hist', 20],
     ]),
   },
 

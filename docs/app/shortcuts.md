@@ -17,6 +17,7 @@
 | `H` | Fit the histogram. Again for the entire range |
 | `O` | Open a file |
 | `M` | RAW: mosaic when zoomed in, always, or never |
+| `?` | Open this page in a new tab |
 | `Esc` | Color picker: drop the area just dragged |
 
 The keys don't work while a text field is active. Press `Tab` or click elsewhere to leave it.

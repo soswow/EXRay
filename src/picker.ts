@@ -25,6 +25,27 @@ const visual = (it: PickItem, fallback?: string) =>
 const MENU_W = 340;
 const GAP = 4;
 
+/** Puts an open menu under its button, inside the window. */
+export function placeMenu(button: HTMLElement, menu: HTMLElement, width = MENU_W) {
+  const r = button.getBoundingClientRect();
+  const s = menu.style;
+  s.width = `${Math.min(width, window.innerWidth - 16)}px`;
+  s.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`;
+  s.top = `${r.bottom + GAP}px`;
+  s.maxHeight = `${window.innerHeight - r.bottom - GAP - 8}px`;
+}
+
+/** Arrows, Home and End move the focus between the items of a menu. False for any other key. */
+export function moveInMenu(e: KeyboardEvent, els: HTMLElement[]) {
+  const at = els.indexOf(document.activeElement as HTMLElement);
+  const last = els.length - 1;
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: last }[e.key];
+  if (to === undefined) return false;
+  e.preventDefault();
+  els[Math.max(0, Math.min(last, to))]?.focus();
+  return true;
+}
+
 /**
  * A toolbar dropdown: a button with the current item's icon and short name, and a menu that spells
  * every item out. Works like a native select: arrows, Home / End and typing move, Enter picks,
@@ -56,7 +77,7 @@ export class Picker {
     root.append(button, menu);
 
     menu.addEventListener('beforetoggle', (e) => {
-      if ((e as ToggleEvent).newState === 'open') this.place();
+      if ((e as ToggleEvent).newState === 'open') placeMenu(button, menu);
     });
     menu.addEventListener('toggle', (e) => {
       const open = (e as ToggleEvent).newState === 'open';
@@ -123,35 +144,20 @@ export class Picker {
     this.button.setAttribute('aria-label', `${name}: ${it.label}`);
   }
 
-  private place() {
-    const r = this.button.getBoundingClientRect();
-    const s = this.menu.style;
-    s.width = `${Math.min(MENU_W, window.innerWidth - 16)}px`;
-    s.left = `${Math.max(8, Math.min(r.left, window.innerWidth - MENU_W - 8))}px`;
-    s.top = `${r.bottom + GAP}px`;
-    s.maxHeight = `${window.innerHeight - r.bottom - GAP - 8}px`;
-  }
-
   private onKey(e: KeyboardEvent) {
     // The page's one-key shortcuts must not fire while a menu is open.
     e.stopPropagation();
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const els = this.options();
-    const at = els.indexOf(document.activeElement as HTMLElement);
-    const go = (i: number) => {
-      e.preventDefault();
-      els[Math.max(0, Math.min(els.length - 1, i))]?.focus();
-    };
-    if (e.key === 'ArrowDown') go(at + 1);
-    else if (e.key === 'ArrowUp') go(at - 1);
-    else if (e.key === 'Home') go(0);
-    else if (e.key === 'End') go(els.length - 1);
-    else if (e.key === 'Tab') this.menu.hidePopover();
+    if (moveInMenu(e, els)) return;
+    if (e.key === 'Tab') this.menu.hidePopover();
     else if (e.key.length === 1 && e.key !== ' ') {
       this.typed = e.timeStamp - this.typedAt > 800 ? e.key : this.typed + e.key;
       this.typedAt = e.timeStamp;
       const i = this.items.findIndex((it) => it.label.toLowerCase().startsWith(this.typed.toLowerCase()));
-      if (i >= 0) go(i);
+      if (i < 0) return;
+      e.preventDefault();
+      els[i].focus();
     }
   }
 }

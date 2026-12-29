@@ -9,7 +9,7 @@ import { GamutDiagram, type GamutContent } from './gamut-diagram';
 import { HdrOutput } from './hdr-output';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { isPanPress } from './pan-input';
-import { iconSvg, Picker } from './picker';
+import { iconSvg, Picker, moveInMenu, placeMenu } from './picker';
 import { Renderer, type HoverRanges } from './renderer';
 import { SampleOverlay, type PlacedSample } from './sample-overlay';
 import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
@@ -2117,6 +2117,33 @@ $('toggle-sidebar').addEventListener('click', () => {
   requestRender();
 });
 
+// The help menu: links, which open in new tabs.
+const helpMenu = $('help-menu');
+const helpLinks = [...helpMenu.querySelectorAll('a')];
+helpMenu.addEventListener('beforetoggle', (e) => {
+  if ((e as ToggleEvent).newState === 'open') placeMenu($('help'), helpMenu, 230);
+});
+helpMenu.addEventListener('toggle', (e) => {
+  if ((e as ToggleEvent).newState === 'open') helpLinks[0].focus();
+});
+helpMenu.addEventListener('click', () => helpMenu.hidePopover());
+helpMenu.addEventListener('keydown', (e) => {
+  if (e.key === '?') return; // on to the shortcut
+  e.stopPropagation();
+  if (e.metaKey || e.ctrlKey || e.altKey || moveInMenu(e, helpLinks)) return;
+  if (e.key === 'Tab') helpMenu.hidePopover();
+  else if (e.key === ' ') {
+    e.preventDefault();
+    (document.activeElement as HTMLElement).click();
+  }
+});
+$('help').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  helpMenu.showPopover();
+});
+window.addEventListener('resize', () => helpMenu.hidePopover());
+
 $('toggle-hist').addEventListener('click', () => {
   $('hist-panel').classList.toggle('collapsed');
   syncControls();
@@ -2210,6 +2237,7 @@ window.addEventListener('keydown', (e) => {
       const order: SensorView[] = ['auto', 'mosaic', 'demosaic'];
       sensorView = order[(order.indexOf(sensorView) + 1) % order.length];
     },
+    '?': () => $('help-keys').click(),
     // Drops the area being dragged, or dragged last and not added.
     Escape: () => {
       draft = press = null;

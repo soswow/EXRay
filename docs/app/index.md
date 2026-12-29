@@ -17,25 +17,26 @@ EXRay with a RAW file open. Some controls appear only for files that need them.
 6. The options of the display mode, which change with it, the [Gamut](display.md#screen-gamut) menu and [HDR](display.md#hdr).
 7. The [channel](viewing.md#channels) shown: all colors, luminance or one channel.
 8. **Clipping** and **Isolate**, which [mark or dim](marks.md) pixels outside the window.
-9. **Color picker** and **Info** open the sidebar with the [color picker](picker.md) or the [file information](info.md). The last button shows or hides it.
+9. **Color picker** and **Info** open the sidebar with the [color picker](picker.md) or the [file information](info.md). The last button of the group shows or hides it.
+10. **Help**, the question mark, has links to this documentation, the [keyboard and mouse](shortcuts.md) page, [troubleshooting](../help/troubleshooting.md) and the source code. They open in a new tab, so your file stays open. Press `?` to go straight to the keyboard shortcuts.
 
 **Image**
 
-10. The legend of the colors used for marks.
-11. The zoom, the size of the image and, for RAW files, whether the mosaic or the demosaiced image is shown.
-12. The sidebar. Drag its left edge to make it wider, and double-click the edge to reset it.
+11. The legend of the colors used for marks.
+12. The zoom, the size of the image and, for RAW files, whether the mosaic or the demosaiced image is shown.
+13. The sidebar. Drag its left edge to make it wider, and double-click the edge to reset it.
 
 Hold the cursor over the image and the [pixel probe](probe.md) appears in the lower left corner.
 
 **Histogram**
 
-13. The scale of the [value axis](histogram.md#the-value-axis).
-14. The scale of the [count axis](histogram.md#the-count-axis).
-15. The curves to show.
-16. The [window](window.md) as numbers, with the buttons **Auto** and **Full**. **Fit view** zooms the histogram to the data.
-17. The overview of the entire range, with a frame around the part shown below it.
-18. The [histogram](histogram.md) itself. Drag its top edge to make it higher.
-19. Shows or hides the histogram, to leave more room for the image.
+14. The scale of the [value axis](histogram.md#the-value-axis).
+15. The scale of the [count axis](histogram.md#the-count-axis).
+16. The curves to show.
+17. The [window](window.md) as numbers, with the buttons **Auto** and **Full**. **Fit view** zooms the histogram to the data.
+18. The overview of the entire range, with a frame around the part shown below it.
+19. The [histogram](histogram.md) itself. Drag its top edge to make it higher.
+20. Shows or hides the histogram, to leave more room for the image.
 
 Most controls have a tooltip that explains them. Hold the cursor over a button to read it.
 

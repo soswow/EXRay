@@ -37,6 +37,11 @@ for label in re.findall(r"<button [^>]*>([A-Z][\w₂ ]+)</button>", read("index.
     if f"**{label}**" not in text:
         problems.append(f"The button '{label}' is not described")
 
+# Links from the app to the documentation
+for page in re.findall(r'href="https://soswow\.github\.io/EXRay/docs/([\w/-]+)\.html', read("index.html")):
+    if Path(f"{page}.md") not in pages:
+        problems.append(f"index.html links to {page}.html, which does not exist")
+
 # Pictures: each one is used, exists and can be taken again.
 used = set(re.findall(r"\bimg/([\w-]+)\.webp", text))
 files = {p.stem for p in (root / "docs/img").glob("*")}

@@ -111,6 +111,10 @@ button.tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color
 .toolbar .picker-menu button:hover, .toolbar .picker-menu button:focus { background: #2b3038; outline: none; }
 .toolbar .picker-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .toolbar .picker-menu button[aria-checked='true'] { background: var(--accent-bg); }
+.toolbar .picker-menu a { display: flex; justify-content: space-between; padding: 7px 10px; border-radius: 6px; color: inherit; text-decoration: none; }
+.toolbar .picker-menu a:hover, .toolbar .picker-menu a:focus { background: #2b3038; outline: none; }
+.toolbar .picker-menu a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.picker-menu kbd { font: inherit; color: var(--muted); }
 .picker-menu .icon { width: 24px; height: 24px; }
 .picker-menu .swatch { width: 60px; height: 16px; }
 .picker-menu b { display: block; font-weight: 600; overflow-wrap: anywhere; }
@@ -300,6 +304,11 @@ body:has(> .hist.collapsed) { grid-template-rows: auto 1fr auto; }
 
 [hidden] { display: none !important; }
 
+/* Keeps the longest toolbar, of a RAW file in the linear mode, on one line on a 1440 px screen. */
+@media (max-width: 1500px) {
+  .toolbar { gap: 4px; }
+  .group { margin-left: 0; padding-left: 6px; }
+}
 @media (max-width: 900px) {
   .hint { display: none; }
   .info { position: absolute; right: 0; top: 0; bottom: 0; z-index: 4; width: min(var(--info-w, 320px), 90vw); }
