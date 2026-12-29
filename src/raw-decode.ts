@@ -88,6 +88,13 @@ interface Unpacked {
 }
 
 let cache: Unpacked | null = null;
+let releases = 0;
+
+/** Frees the unpacked file, and keeps a file still being unpacked from taking its place. */
+export function releaseRaw() {
+  cache = null;
+  releases++;
+}
 
 export interface RawDecoded {
   width: number;
@@ -110,14 +117,16 @@ export function isExr(buffer: ArrayBuffer): boolean {
 
 export async function decodeRaw(buffer: ArrayBuffer, fileId: number, mode: RawModeId, options: Partial<RawOptions> = {}): Promise<RawDecoded> {
   let unpackMs = 0;
-  if (cache?.fileId !== fileId) {
-    cache = null; // free the previous file before unpacking the next
-    const t0 = performance.now();
-    cache = await unpack(buffer, fileId);
+  let file = cache;
+  if (file?.fileId !== fileId) {
+    file = cache = null; // free the previous file before unpacking the next
+    const t0 = performance.now(), before = releases;
+    file = await unpack(buffer, fileId);
+    if (releases === before) cache = file;
     unpackMs = performance.now() - t0;
   }
   const t1 = performance.now();
-  const r = develop(cache, mode, options);
+  const r = develop(file, mode, options);
   r.raw.timings = { unpackMs, developMs: performance.now() - t1 };
   return r;
 }

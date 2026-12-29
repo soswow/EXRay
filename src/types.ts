@@ -265,6 +265,9 @@ export type WorkerRequest = {
   rawOptions?: Partial<RawOptions>;
 };
 
+/** Sent once an image that isn't RAW is on screen: the unpacked sensor data won't be asked for again. */
+export type ReleaseRaw = { type: 'releaseRaw' };
+
 export type WorkerResponse =
   | { type: 'result'; id: number; image: DecodedImage }
   | { type: 'error'; id: number; message: string };

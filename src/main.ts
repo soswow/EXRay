@@ -10,7 +10,7 @@ import { iconSvg, Picker } from './picker';
 import { Renderer, type HoverRanges } from './renderer';
 import { SampleOverlay, type PlacedSample } from './sample-overlay';
 import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
-import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type WorkerRequest, type WorkerResponse } from './types';
+import { RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -342,6 +342,8 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
     if (id !== loads) return;
     setImage(img, keepView);
     reload = (p, l) => load(name, getBuffer, p, l, fileId);
+    // Only now: had this failed, the RAW image would still be on screen, its modes a click away.
+    if (!img.raw) worker.postMessage({ type: 'releaseRaw' } satisfies ReleaseRaw);
   } catch (e) {
     if (id !== loads) return;
     showError(`Couldn't open ${name}: ${e instanceof Error ? e.message : String(e)}`);

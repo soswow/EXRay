@@ -309,11 +309,9 @@ export class Renderer {
     this.program = link(gl, VERT, FRAG);
     this.imgTex = makeTexture(gl);
     this.lutTex = makeTexture(gl, gl.LINEAR);
-    // Placeholders, so the integer sampler always has a matching texture bound.
     this.cfaTex = makeTexture(gl);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, new Uint16Array(1));
     this.cellTex = makeTexture(gl);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array(4));
+    this.setMosaic(null);
     gl.bindVertexArray(gl.createVertexArray());
   }
 
@@ -333,11 +331,12 @@ export class Renderer {
     this.size = [width, height];
   }
 
-  /** Raw CFA integers (rows top-down) and the per-cell table, for the mosaic view. Null clears it. */
+  /** Raw CFA integers (rows top-down) and the per-cell table, for the mosaic view. Null frees them. */
   setMosaic(m: { width: number; height: number; dn: Uint16Array; cellW: number; cellH: number; cell: Float32Array } | null) {
     const gl = this.gl;
     this.period = m ? [m.cellW, m.cellH] : [0, 0];
-    if (!m) return;
+    // 1 × 1 placeholders, so the integer sampler always has a matching texture bound.
+    m ??= { width: 1, height: 1, dn: new Uint16Array(1), cellW: 1, cellH: 1, cell: new Float32Array(4) };
     gl.bindTexture(gl.TEXTURE_2D, this.cfaTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, m.width, m.height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, m.dn);

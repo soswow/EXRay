@@ -3,27 +3,29 @@ import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { displayMatrix, lumaWeights, parseExrLayout, pixelTypeName, remapLayer } from './exr-header';
 import { canDecodeNatively, decodeNative } from './exr-decode';
 import { HistogramAccumulator } from './histogram';
-import { decodeRaw, isExr } from './raw-decode';
-import type { ChannelHistogram, ChannelKey, DecodedImage, ExrPart, RawModeId, WorkerRequest, WorkerResponse } from './types';
+import { decodeRaw, isExr, releaseRaw } from './raw-decode';
+import type { ChannelHistogram, ChannelKey, DecodedImage, ExrPart, RawModeId, ReleaseRaw, WorkerRequest, WorkerResponse } from './types';
 
 // Typed view of the worker global, without pulling the WebWorker lib into the DOM build.
 const ctx = self as unknown as {
   postMessage(message: WorkerResponse, transfer?: Transferable[]): void;
-  onmessage: ((e: MessageEvent<WorkerRequest>) => void) | null;
+  onmessage: ((e: MessageEvent<WorkerRequest | ReleaseRaw>) => void) | null;
 };
 
 ctx.onmessage = async (e) => {
+  const req = e.data;
+  if (req.type === 'releaseRaw') return releaseRaw();
   try {
-    const image = await decode(e.data);
+    const image = await decode(req);
     const transfer: Transferable[] = [image.data.buffer];
     if (image.raw) transfer.push(image.raw.dn.buffer);
     for (const h of Object.values(image.histograms)) {
       transfer.push(h.bins.buffer);
       if (h.negBins) transfer.push(h.negBins.buffer);
     }
-    ctx.postMessage({ type: 'result', id: e.data.id, image }, transfer);
+    ctx.postMessage({ type: 'result', id: req.id, image }, transfer);
   } catch (err) {
-    ctx.postMessage({ type: 'error', id: e.data.id, message: err instanceof Error ? err.message : String(err) });
+    ctx.postMessage({ type: 'error', id: req.id, message: err instanceof Error ? err.message : String(err) });
   }
 };
 
