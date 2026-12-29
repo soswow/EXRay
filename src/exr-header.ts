@@ -420,7 +420,7 @@ export const isXyz = (c: number[]) => c[0] === 1 && c[1] === 0 && c[2] === 0 && 
  * RGB → XYZ (rows X, Y, Z) for the given chromaticities, scaled so RGB (1, 1, 1) is the white
  * point with Y = 1. Null when the primaries are degenerate.
  */
-function rgbToXyz(chroma: number[]): number[][] | null {
+export function rgbToXyz(chroma: number[]): number[][] | null {
   const [rx, ry, gx, gy, bx, by, wx, wy] = chroma;
   // Columns: XYZ of each primary with Y = 1.
   const m = [
@@ -448,7 +448,7 @@ export function lumaWeights(chroma: number[] = REC709_CHROMATICITIES): [number, 
   return m ? [m[1][0], m[1][1], m[1][2]] : [0.2126, 0.7152, 0.0722];
 }
 
-const mul3 = (a: number[][], b: number[][]) => a.map((row) => [0, 1, 2].map((j) => row[0] * b[0][j] + row[1] * b[1][j] + row[2] * b[2][j]));
+export const mul3 = (a: number[][], b: number[][]) => a.map((row) => [0, 1, 2].map((j) => row[0] * b[0][j] + row[1] * b[1][j] + row[2] * b[2][j]));
 const IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 /** Bradford cone-response matrix (XYZ → sharpened LMS). */
 const BRADFORD = [
@@ -493,7 +493,7 @@ export function displayMatrix(chroma?: number[]): number[] | null {
   return m.flat();
 }
 
-function invert3(m: number[][]): number[][] | null {
+export function invert3(m: number[][]): number[][] | null {
   const [a, b, c] = m[0], [d, e, f] = m[1], [g, h, i] = m[2];
   const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
   const det = a * A + b * B + c * C;

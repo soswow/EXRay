@@ -116,6 +116,7 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 .seg button[aria-pressed='true'] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
 .seg.icons button { min-width: 32px; height: 28px; padding: 0 6px; font-weight: 600; color: #c9cdd3; }
 .seg.icons button + button { border-left: 0; }
+.seg.divided button + button { border-left: 1px solid var(--border); }
 .seg.icons .kR { color: #ff7a7a; } .seg.icons .kG { color: #7ae68a; } .seg.icons .kB { color: #85a8ff; }
 .seg.small button, .chan-toggles button { height: 24px; padding: 2px 8px; font-size: 12px; }
 
@@ -327,10 +328,19 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
 .samples .chip.none { visibility: hidden; }
 .samples input { flex: 1; min-width: 0; height: 24px; padding: 1px 5px; font-weight: 600; background: none; border-color: transparent; }
 .samples input:hover, .samples input:focus { background: var(--bg); border-color: var(--border); }
-.samples button { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--muted); background: none; border-color: transparent; }
-.samples button:hover { color: var(--danger); }
-.samples button .icon { width: 16px; height: 16px; }
+.samples .head button { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--muted); background: none; border-color: transparent; }
+.samples .head button:hover { color: var(--danger); }
+.samples .head button .icon { width: 16px; height: 16px; }
 .samples .where { color: var(--muted); font: 12px/1.5 var(--mono); }
+
+/* Gamut diagram: one for the pixel or area being read, and one per sample. */
+.gamut-plot { position: relative; margin: 6px 0; }
+.gamut canvas { display: block; width: 100%; border-radius: 4px; background: var(--bg); font-family: var(--sans); }
+/* In the corner no real color reaches. */
+.gamut-plot .seg { position: absolute; top: 6px; right: 6px; }
+.gamut-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; }
+.gamut-legend svg { vertical-align: 1px; }
+.gamut-text { margin-top: 6px; font: 12px/1.5 var(--mono); white-space: pre-wrap; }
 
 /* Samples on the image. */
 .samples-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }

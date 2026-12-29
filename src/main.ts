@@ -4,6 +4,8 @@ import { CLIP_COLORS, clampWindow, LOG_OF, rgbToScreen, TRANSFERS, type DisplayM
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, rawReadout, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { percentile } from './histogram';
+import { areaCloud, chromaticity, DIAGRAMS, fileGamut, GAMUTS, holds, insideLocus, nearestIn709, type Cloud, type Diagram, type Gamut } from './gamut';
+import { GamutDiagram, type GamutContent } from './gamut-diagram';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { isPanPress } from './pan-input';
 import { iconSvg, Picker } from './picker';
@@ -224,6 +226,8 @@ function saveSettings() {
     histChannels: [...hist.channels],
     info: !$('sidebar').hidden,
     panel,
+    gamut: gamutNow.el.open,
+    gamutDiagram: diagram,
     histHeight: Number.isFinite(histH) ? histH : undefined,
     infoWidth: Number.isFinite(infoW) ? infoW : undefined,
   });
@@ -628,7 +632,7 @@ function updateProbe() {
   const probe = $('probe');
   probe.hidden = !pixel || picking();
   if (!probe.hidden) probe.innerHTML = pixel!.lines.join('\n');
-  if (picking()) updatePicker(pixel?.lines ?? null);
+  if (picking()) updatePicker(pixel && { lines: pixel.lines, rect: { x0: x, y0: y, x1: x, y1: y } });
   else overlay.hide();
 }
 
@@ -984,6 +988,122 @@ function pixelSummary(img: DecodedImage, x: number, y: number): string {
   return `<span class="k${['R', 'G', 'B', 'G'][c]}">${['R', 'G', 'B', 'G2'][c]}</span> ${dn} DN → ${fmtRaw((dn - raw.cellBlack[cell]) * raw.cellScale[cell])}  <span class="ev">photosite</span>\n${all}  <span class="ev">demosaiced</span>`;
 }
 
+// ---------- color picker: gamut diagram ----------
+
+/** The diagram all of them show. */
+let diagram: Diagram = pick('gamutDiagram', oneOf(DIAGRAMS.map((d) => d.id)), 'uv');
+const newDiagram = () =>
+  new GamutDiagram({
+    toggle() {
+      saveSettings();
+      updateProbe();
+    },
+    diagram(d) {
+      diagram = d;
+      saveSettings();
+      updateProbe();
+    },
+  });
+/** For the pixel under the pointer or the area just dragged. Each sample has its own (see makeEntry). */
+const gamutNow = newDiagram();
+gamutNow.el.open = pick('gamut', isBool, false);
+$('gamut').append(gamutNow.el);
+const diagrams = new WeakMap<Sample, GamutDiagram>();
+
+const cloudCache = new WeakMap<Float32Array, Map<string, Cloud>>();
+function cloudOf(img: DecodedImage, r: Rect, meanY: number): Cloud {
+  let cache = cloudCache.get(img.data);
+  if (!cache) cloudCache.set(img.data, (cache = new Map()));
+  const key = `${diagram},${r.x0},${r.y0},${r.x1},${r.y1}`;
+  let cloud = cache.get(key);
+  if (!cloud) {
+    // Dragging leaves many areas behind; start over now and then.
+    if (cache.size > 40) cache.clear();
+    cache.set(key, (cloud = areaCloud(img, r, diagram, meanY)));
+  }
+  return cloud;
+}
+
+const fileGamuts = new WeakMap<number[], Gamut | null>();
+function fileGamutOf(img: DecodedImage): Gamut | null {
+  const c = img.parts[img.part]?.chromaticities, m = img.displayMatrix;
+  // CIE XYZ "primaries" aren't a gamut, and an assumed Rec.709 isn't the file's.
+  if (img.raw || !c || isXyz(c) || !usableChromaticities(c)) return null;
+  if (!m) return GAMUTS[0];
+  if (!fileGamuts.has(m)) fileGamuts.set(m, fileGamut(m));
+  return fileGamuts.get(m)!;
+}
+
+/** How the image's values became the colors on the diagram. */
+function gamutSource(img: DecodedImage): string {
+  const c = img.parts[img.part]?.chromaticities;
+  const how =
+    img.raw ? `${img.raw.kind === 'cfa' ? 'Demosaiced values: as-shot' : 'As-shot'} white balance and LibRaw's camera matrix (rgb_cam), to linear Rec.709. The matrix is approximate, so colors can land outside the locus.`
+    : !c ? 'The file has no chromaticities: Rec.709 assumed.'
+    : !usableChromaticities(c) ? "The file's chromaticities are unusable: Rec.709 assumed."
+    : isXyz(c) ? 'CIE XYZ from the file, not adapted.'
+    : !img.displayMatrix ? "The file's RGB is Rec.709."
+    : isD65White(c) ? "File RGB, by the file's chromaticities."
+    : `File RGB, by the file's chromaticities, then Bradford-adapted from its white (${fmtComputed(c[6])}, ${fmtComputed(c[7])}) to D65, as for the screen. The file's triangle is adapted too, so it's off its published coordinates.`;
+  return `${how} Brightness isn't shown, and the diagram's colors are approximate.`;
+}
+
+/** Where a color is, in words: which gamut it needs, its coordinates, and how far from Rec.709 it is. */
+function colorLines(img: DecodedImage, rgb: number[], Y: number): string[] {
+  if (!rgb.every(Number.isFinite)) return ['NaN / Inf: no color'];
+  if (!(Y > 0)) return [Y < 0 ? 'Y below 0: no color to place' : 'black: no color to place'];
+  const p = chromaticity(rgb, diagram), uv = chromaticity(rgb, 'uv');
+  const inside = GAMUTS.find((g) => holds(g, rgb)), noise = img.raw ? ' (or noise)' : '';
+  const fits =
+    inside === GAMUTS[0] ? 'inside Rec.709'
+    : `<span class="out">outside Rec.709${noise}</span>\n${inside ? `inside ${inside.label}` : uv && insideLocus(uv) ? 'outside Rec.2020' : 'outside the locus: not a real color'}`;
+  const lines = [fits];
+  const { axes, label } = DIAGRAMS.find((d) => d.id === diagram)!;
+  if (p) {
+    lines.push(`<span class="ev">${axes[0]}</span> ${p[0].toFixed(4)}  <span class="ev">${axes[1]}</span> ${p[1].toFixed(4)}`);
+  } else lines.push(`<span class="ev">so far out that ${label} has no place for it</span>`);
+  if (uv && inside !== GAMUTS[0]) lines.push(`<span title="Distance to the nearest color of Rec.709, in CIE 1976 u′v′"><span class="ev">Δu′v′</span> ${nearestIn709(uv).distance.toFixed(4)} <span class="ev">from Rec.709</span></span>`);
+  return lines;
+}
+
+/** What a diagram shows for a pixel or an area (`r`, in image coordinates), or for nothing. */
+function gamutContent(img: DecodedImage, r: Rect | null, dragging = false): GamutContent {
+  const none =
+    img.raw && img.raw.mode !== '709' ? `Camera RGB has no place on this diagram until it is converted: pick Linear Rec.709 in the toolbar, where it now says ${RAW_MODES.find((m) => m.id === img.raw!.mode)!.short}.`
+    : img.dataKind ? `This layer holds ${escapeHtml(img.dataKind)}, not color.`
+    : img.luminanceOnly ? 'One channel: no color to place.'
+    : '';
+  const base = { file: fileGamutOf(img), source: gamutSource(img) };
+  if (none) return { ...base, none, text: '' };
+  if (!r) return { ...base, text: '<span class="ev">No pixel under the pointer.</span>' };
+  if (isPixel(r)) {
+    const px = pixelValues(img, r.x0, r.y0), rgb = toScreenRgb(img, [px.R, px.G, px.B]);
+    return { ...base, color: px.L > 0 ? rgb : null, text: colorLines(img, rgb, px.L).join('\n') };
+  }
+  const stats = measured(img, r, dragging);
+  if (!stats) return { ...base, text: '<span class="ev">Measuring…</span>' };
+  const { rgb, L } = meanColor(img, stats), cloud = cloudOf(img, r, L);
+  const share = (n: number) => {
+    const p = (100 * n) / cloud.colored;
+    return !n ? '0%' : p < 0.01 ? '<0.01%' : p > 99.99 && n < cloud.colored ? '>99.99%' : `${p.toFixed(p < 10 ? 2 : 1)}%`;
+  };
+  const lines = ['<span class="ev">mean:</span> ' + colorLines(img, rgb, L).join('\n')];
+  if (cloud.colored) {
+    lines.push(`<span class="ev">pixels outside${img.raw ? ' (or noise)' : ''}</span>`);
+    GAMUTS.forEach((g, i) => lines.push(`<span title="${cloud.outside[i].toLocaleString()} of ${cloud.colored.toLocaleString()} pixels"><span class="ev">${g.label.padEnd(8)}</span> <span class="${cloud.outside[i] ? 'out' : ''}">${escapeHtml(share(cloud.outside[i]))}</span></span>`));
+  }
+  const left = cloud.total - cloud.colored;
+  if (left) lines.push(`<span class="ev">${left.toLocaleString()} without a color (Y ≤ 0, NaN or Inf)</span>`);
+  if (cloud.off) lines.push(`<span class="ev">${cloud.off.toLocaleString()} beyond the diagram</span>`);
+  return {
+    ...base,
+    color: L > 0 ? rgb : null,
+    cloud,
+    text: lines.join('\n'),
+    source: `Dot: the mean of the linear values. Cloud: the pixels, denser where there are more, fainter where they are over 4 stops darker than the mean. ${base.source}`,
+  };
+}
+
 /** Sets HTML only when it changed, to keep text selections and avoid layout work. */
 const written = new WeakMap<HTMLElement, string>();
 function setHtml(el: HTMLElement, html: string) {
@@ -992,8 +1112,8 @@ function setHtml(el: HTMLElement, html: string) {
   el.innerHTML = html;
 }
 
-/** Redraws the picker panel and the samples on the image. `pixel` is the probe's text for the pixel under the pointer. */
-function updatePicker(pixel: string[] | null) {
+/** Redraws the picker panel and the samples on the image. `pixel` is the one under the pointer, with the probe's text. */
+function updatePicker(pixel: { lines: string[]; rect: Rect } | null) {
   const img = image!;
   const r = viewport.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   // The mosaic is drawn from a whole device pixel (see the renderer).
@@ -1016,10 +1136,11 @@ function updatePicker(pixel: string[] | null) {
   if (showArea) {
     const stats = measured(img, area, dragging);
     setHtml(reading, `<pre>${areaLine(img, area)}</pre>${stats ? `${areaTable(img, stats)}<pre>${meanLines(img, stats).join('\n')}</pre>` : '<pre class="ev">Measuring…</pre>'}`);
-  } else setHtml(reading, pixel ? `<pre>${pixel.join('\n')}</pre>` : '<p class="note">Move over the image to read a pixel.</p>');
+  } else setHtml(reading, pixel ? `<pre>${pixel.lines.join('\n')}</pre>` : '<p class="note">Move over the image to read a pixel.</p>');
   // Keep the tallest height so far, so the list below doesn't jump while the pointer moves.
   const h = reading.offsetHeight;
   if (h > (parseFloat(reading.style.minHeight) || 0)) reading.style.minHeight = `${h}px`;
+  if (gamutNow.el.open) gamutNow.update(diagram, gamutContent(img, showArea ? area : (pixel?.rect ?? null), dragging));
 
   syncSamples(img);
 }
@@ -1030,6 +1151,9 @@ const entries = new WeakMap<Sample, HTMLElement>();
 function makeEntry(s: Sample): HTMLElement {
   const li = document.createElement('li');
   li.innerHTML = `<div class="head"><i class="chip"></i><input type="text" aria-label="Sample name" title="Rename" spellcheck="false" autocomplete="off" /><button type="button">${iconSvg('trash')}</button></div><div class="where"></div><div class="values"></div>`;
+  const gamut = newDiagram();
+  diagrams.set(s, gamut);
+  li.append(gamut.el);
   const input = li.querySelector('input')!;
   input.value = s.name;
   input.addEventListener('change', () => {
@@ -1065,6 +1189,9 @@ function syncSamples(img: DecodedImage) {
     const stats = r && !isPixel(r) ? measured(img, r) : null;
     li.querySelector('.where')!.textContent = r ? areaLine(img, r) : 'Not inside the image area shown';
     setHtml(li.querySelector('.values')!, !r ? '' : stats ? areaTable(img, stats) : `<pre>${pixelSummary(img, r.x0, r.y0)}</pre>`);
+    const gamut = diagrams.get(s)!;
+    gamut.el.hidden = !r;
+    if (r && gamut.el.open) gamut.update(diagram, gamutContent(img, r));
     // The chip is the color drawn, so only the RGB view has one.
     let code: number[] | null = null;
     if (r && colorsShown()) {
@@ -1616,20 +1743,11 @@ sensorPick.setItems(
 );
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
 const layerPick = new Picker($('layer'), (v) => reload?.(image?.part ?? 0, v));
-const panelPick = new Picker($('panel'), (v) => {
-  // Picking what is already chosen opens the sidebar too.
+// Either one opens the sidebar. With the sidebar closed neither is lit, since neither is shown.
+const syncPanel = bindSeg('panel', () => ($('sidebar').hidden ? '' : panel), (v) => {
   panel = v as Panel;
   $('sidebar').hidden = false;
-  syncControls();
-  requestRender();
-}, true);
-panelPick.setItems(
-  [
-    { id: 'info', icon: 'file', label: 'Info', note: 'File info, statistics and header' },
-    { id: 'picker', icon: 'target', label: 'Color picker', note: 'Pixel values, area averages and saved samples' },
-  ],
-  panel,
-);
+});
 const syncChannel = bindSeg('channel', () => params.channel, (v) => (params.channel = v as ViewChannel));
 const channelButtons = $('channel').querySelectorAll<HTMLButtonElement>('button');
 const TOGGLES = ['bands', 'clip', 'isolate', 'blackPoint'] as const;
@@ -1773,7 +1891,7 @@ function syncControls() {
   logOfPick.value = params.logOf;
   for (const id of TOGGLES) $(id).setAttribute('aria-pressed', String(params[id]));
   $('toggle-sidebar').setAttribute('aria-pressed', String(!$('sidebar').hidden));
-  panelPick.value = panel;
+  syncPanel();
   $('info').hidden = panel !== 'info';
   $('color-picker').hidden = panel !== 'picker';
   syncChannel();
