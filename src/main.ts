@@ -800,9 +800,14 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
   const cell = cellAt(x, y), site = raw.cellColor[cell];
   const dn = raw.dn[y * w + x], black = raw.cellBlack[cell];
   const v = (dn - black) * raw.cellScale[cell];
-  const wbNote = raw.mode === 'cam' ? '' : ` × WB ${raw.wb[chOf(site)].toFixed(3)}`;
   // Every photosite shares one divisor, the green range, so channel ratios stay as recorded.
-  lines.push(`<span class="ev">${names[site]}: (DN − ${fmtDnLevel(black)}) ÷ ${fmtDnLevel(raw.ref.range)} ${raw.ref.name} range${wbNote}</span>`);
+  const formula = (c: number, bl: number) => {
+    const wbNote = raw.mode === 'cam' ? '' : ` × WB ${raw.wb[chOf(c)].toFixed(3)}`;
+    return `${`${names[c]}:`.padEnd(3)} (DN − ${fmtDnLevel(bl)}) ÷ ${fmtDnLevel(raw.ref.range)} ${raw.ref.name} range${wbNote}`;
+  };
+  // Padded to the longest of the photosites' formulas, so the probe keeps its width as the pointer moves.
+  const formulaWidth = Math.max(...Array.from(raw.cellColor, (c, i) => formula(c, raw.cellBlack[i]).length));
+  lines.push(`<span class="ev">${formula(site, black).padEnd(formulaWidth)}</span>`);
   lines.push(`<span class="k${names[chOf(site)]}">${names[site].padEnd(2)}</span> ${String(dn).padStart(6)} → ${v.toFixed(5)}`);
 
   if (mosaicShown()) {
