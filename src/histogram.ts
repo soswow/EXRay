@@ -223,6 +223,17 @@ export function percentile(cum: Float64Array, fraction: number, st: { minPos: nu
   return Math.min(st.maxPos, Math.max(st.minPos, binCode(lo)));
 }
 
+/** With HDR, how much of a picture is below SDR white, and how far Auto lets the rest go above it, as a factor. */
+const HDR_BELOW = 0.99, HDR_ABOVE = 8;
+/**
+ * The high end of the automatic window while HDR shows the values above it. `hi` is the one without HDR.
+ * Small, bright things such as lamps go above SDR white, so that they don't make all else dark. The limit
+ * is 3 stops, as screens can't show much more.
+ */
+export function hdrHigh(cum: Float64Array, st: { minPos: number; maxPos: number }, hi: number): number {
+  return Math.min(hi, Math.max(percentile(cum, HDR_BELOW, st), hi / HDR_ABOVE));
+}
+
 /**
  * A channel's finite values as counts below any value v, negatives and zeros included. Everything
  * that counts or draws values (curves, tooltip, percent below) goes through this, whatever the

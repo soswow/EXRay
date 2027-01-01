@@ -3,6 +3,7 @@ import test from 'node:test';
 import { runnerImport } from 'vite';
 
 const { encode, HDR_MAX, lightAt, lightOf, rgbToCode, rgbToScreen, srgbDecode, TRANSFERS, valueToDisplay } = (await runnerImport('./src/display.ts')).module;
+const { BINS_PER_STOP, EV_ORIGIN, hdrHigh, NUM_BINS } = (await runnerImport('./src/histogram.ts')).module;
 const { screenMatrix } = (await runnerImport('./src/gamut.ts')).module;
 
 const near = (a, b, e = 1e-9) => assert.ok(Math.abs(a - b) <= e * Math.max(1, Math.abs(b)), `${a} is not ${b}`);
@@ -135,4 +136,17 @@ test('HDR releases unusable devices and reports a failed frame only once', async
   device.onuncapturederror({ error: new Error('later device error') });
   assert.equal(destroyed, 3);
   assert.deepEqual(failures, ['copy failed']);
+});
+
+test('Auto with HDR: 99% of the picture is below SDR white, and the rest at most 3 stops above', () => {
+  // Prefix sums of [stop, count] pairs, as the histogram has them.
+  const high = (hi, ...counts) => {
+    const cum = new Float64Array(NUM_BINS + 1), at = new Map(counts.map(([ev, n]) => [(ev - EV_ORIGIN) * BINS_PER_STOP, n]));
+    for (let i = 0; i < NUM_BINS; i++) cum[i + 1] = cum[i] + (at.get(i) ?? 0);
+    return hdrHigh(cum, { minPos: 2 ** counts[0][0], maxPos: 2 ** counts.at(-1)[0] }, hi);
+  };
+  near(high(4, [-6, 900], [0, 95], [2, 5]), 1); // lamps, 2 stops above the rest
+  near(high(4, [-6, 900], [2, 100]), 4); // a large bright sky stays below white
+  near(high(16, [-6, 995], [4, 5]), 2); // a tiny lamp in the dark: no more than 3 stops
+  near(high(1, [-6, 900], [1, 100]), 1); // never above the window without HDR
 });

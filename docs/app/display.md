@@ -115,7 +115,7 @@ The **WB** and **Light** menus, which appear for RAW files, belong to **Values**
 
 An HDR screen can show some things brighter than the white of an ordinary page, which is called *SDR white*. Turn on **HDR** in the toolbar to use this in the **Linear** mode, for the color view and for single channels. It is off at first, and the choice is saved.
 
-The high end of the window is SDR white. Values above it no longer clip but get brighter in proportion: twice the high end has twice the light, which is one stop more. There is still no tone curve. Up to the high end the picture looks the same as without HDR, and the [black point](#black-point) works as before.
+The high end of the window is SDR white. Values above it no longer clip but get brighter in proportion: twice the high end has twice the light, which is one stop more. There is still no tone curve. With the same window, the picture looks the same as without HDR up to the high end, and the [black point](#black-point) works as before. An [automatic window](window.md#auto-and-full) ends lower with HDR, so that small, bright things can go above white. Move it or type a number if you want to compare the two with the same window.
 
 To try it, open [Desk.exr](try:ScanLines/Desk.exr), press `2` and set the window to 0.01 … 4. The colored glass is up to about 58 times as bright as the high end of this window. Press **HDR** a few times and watch the glass, while the desk stays as it is.
 

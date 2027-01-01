@@ -3,7 +3,7 @@ import { COLORMAPS, colormapCss, colormapLut, type ColormapId } from './colormap
 import { CLIP_COLORS, clampWindow, cssColor, lightAt, lightOf, LOG_OF, rgbToCode, to8bit, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type ScreenSpace, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, rawReadout, setRawReadout, valueToInput, SHOW_STOPS } from './format';
-import { percentile } from './histogram';
+import { hdrHigh, percentile } from './histogram';
 import { areaCloud, chromaticity, DIAGRAMS, fileGamut, GAMUTS, holds, insideLocus, nearestIn, screenGamut, screenMatrix, type Cloud, type Diagram, type Gamut } from './gamut';
 import { GamutDiagram, type GamutContent } from './gamut-diagram';
 import { HdrOutput } from './hdr-output';
@@ -309,7 +309,7 @@ const spaceOf = (img: DecodedImage): ScreenSpace => (hasPrimaries(img) ? screenS
  */
 const overHidden = () => {
   const c = image?.raw?.clipped;
-  return !!c?.plane && !mosaicShown() && params.hi >= Math.min(c.limit, autoRange(image!)?.[1] ?? Infinity) * (1 - 1e-6);
+  return !!c?.plane && !mosaicShown() && params.hi >= Math.min(c.limit, autoRange(image!, false)?.[1] ?? Infinity) * (1 - 1e-6);
 };
 /** Whether red is left out unless it is asked for: HDR shows the values above the window, or see overHidden. */
 const overOptional = () => !!image && (hdrShown() || overHidden());
@@ -478,9 +478,8 @@ function setImage(img: DecodedImage, keepView: boolean) {
   renderer.setHighlights(clipped?.plane ? { width: img.width, height: img.height, plane: clipped.plane, matrix: clipped.matrix } : null);
   const first = image === null, before = image?.raw?.mode;
   // How highlights are drawn changes where the automatic and the full window end, so the window follows.
-  const at = (range: [number, number] | null) => !!range && [params.lo, params.hi].every((v, i) => Math.abs(v / range[i] - 1) < 1e-6);
   const refit = keepView && image && image.raw?.options.highlights !== img.raw?.options.highlights
-    ? at(autoRange(image)) ? autoWindow : at(hist.fullRange()) ? fullWindow : null
+    ? windowIs(autoRange(image)) ? autoWindow : windowIs(hist.fullRange()) ? fullWindow : null
     : null;
   image = img;
   if (!keepView || first) {
@@ -570,8 +569,7 @@ function setImage(img: DecodedImage, keepView: boolean) {
       : img.raw ? `Window in multiples of the ${gn} white level` : '';
   }
   hist.markers = img.raw ? rawMarkers(img.raw) : [];
-  const of = img.raw || (grayN === 'Y' && !img.dataKind) ? 'luminance' : dataRgb(img) ? 'R, G and B values pooled' : `${grayN} values`;
-  $('win-auto').title = `Fit window to the ${img.raw ? '0.001–99.999' : '0.5–99.9'}% percentiles of positive ${of} (A)`;
+  autoTitle();
   // The Sqrt x axis is for RAW: it makes photon shot noise about equally wide. EXR gets Log₂ or Lin.
   $('xscale').querySelector<HTMLElement>('[data-v="sqrt"]')!.hidden = !img.raw;
   hist.setXScale(img.raw || xScaleChosen !== 'sqrt' ? xScaleChosen : 'log');
@@ -604,14 +602,15 @@ function setWindow(lo: number, hi: number, keepSpan = false) {
   [params.lo, params.hi] = clampWindow(lo, hi, hist.dataBounds(), keepSpan);
 }
 
-const autoRanges = new WeakMap<DecodedImage, [number, number] | null>();
-/** The automatic window of an image, or null when it has no positive values. */
-function autoRange(image: DecodedImage): [number, number] | null {
-  let range = autoRanges.get(image);
-  if (range === undefined) autoRanges.set(image, (range = findAutoRange(image)));
-  return range;
+type Range = [number, number];
+const autoRanges = new WeakMap<DecodedImage, { sdr: Range; hdr: Range } | null>();
+/** The automatic window of an image, or null when it has no positive values. It ends lower while HDR shows what is above it. */
+function autoRange(image: DecodedImage, hdr = hdrShown()): Range | null {
+  let ranges = autoRanges.get(image);
+  if (ranges === undefined) autoRanges.set(image, (ranges = findAutoRanges(image)));
+  return ranges && (hdr ? ranges.hdr : ranges.sdr);
 }
-function findAutoRange(image: DecodedImage): [number, number] | null {
+function findAutoRanges(image: DecodedImage): { sdr: Range; hdr: Range } | null {
   const src = rangeSource(image);
   if (!src || !src.stats.pos) return null;
   const cum = src.cum;
@@ -629,13 +628,26 @@ function findAutoRange(image: DecodedImage): [number, number] | null {
     if (image.raw.options.highlights === 'white' && image.raw.clipped) hi = Math.min(hi, image.raw.clipped.limit);
     lo = Math.min(Math.max(lo, floor), hi / 2);
   }
-  // Under a stop wide: half a stop more on each side.
-  if (hi < lo * 2) {
-    lo /= Math.SQRT2;
-    hi *= Math.SQRT2;
-  }
-  // RAW windows land exactly on the percentiles; others snap outward to quarter stops.
-  return clampWindow(...(image.raw ? [lo, hi] as const : [2 ** gridFloor(Math.log2(lo), 4), 2 ** gridCeil(Math.log2(hi), 4)] as const), hist.dataBounds());
+  const range = (lo: number, hi: number): Range => {
+    // Under a stop wide: half a stop more on each side.
+    if (hi < lo * 2) {
+      lo /= Math.SQRT2;
+      hi *= Math.SQRT2;
+    }
+    // RAW windows land exactly on the percentiles; others snap outward to quarter stops.
+    return clampWindow(...(image.raw ? [lo, hi] as const : [2 ** gridFloor(Math.log2(lo), 4), 2 ** gridCeil(Math.log2(hi), 4)] as const), hist.dataBounds());
+  };
+  // Data such as depth has no white to be brighter than.
+  const picture = !image.dataKind && !dataRgb(image);
+  return { sdr: range(lo, hi), hdr: range(lo, picture ? hdrHigh(cum, src.stats, hi) : hi) };
+}
+
+function autoTitle() {
+  if (!image) return;
+  const grayN = grayName(image);
+  const of = image.raw || (grayN === 'Y' && !image.dataKind) ? 'luminance' : dataRgb(image) ? 'R, G and B values pooled' : `${grayN} values`;
+  $('win-auto').title = `Fit window to the ${image.raw ? '0.001–99.999' : '0.5–99.9'}% percentiles of positive ${of} (A)` +
+    (hdrShown() && !image.dataKind && !dataRgb(image) ? '. With HDR, the high end is at 99%, so the brightest things go above SDR white, by about 3 stops at most' : '');
 }
 
 function autoWindow() {
@@ -645,6 +657,9 @@ function autoWindow() {
   syncControls();
   requestRender();
 }
+
+/** Whether the window is this one, and not moved since. */
+const windowIs = (range: Range | null) => !!range && [params.lo, params.hi].every((v, i) => Math.abs(v / range[i] - 1) < 1e-6);
 
 /** Window covers exactly the smallest to the largest positive value drawn, in any channel. */
 function fullWindow() {
@@ -2108,9 +2123,16 @@ hdrScreen.addEventListener('change', () => {
   screenChanged();
   openHdr();
 });
-let hdrKey = '';
+let hdrKey = '', hdrWas = false;
 function syncHdr() {
   const button = $<HTMLButtonElement>('hdr'), ready = hdrReady(), idle = params.mode !== 'linear', shown = hdrShown();
+  // An automatic window follows HDR. One that was moved by hand stays.
+  if (shown !== hdrWas) {
+    const auto = image && windowIs(autoRange(image, hdrWas));
+    hdrWas = shown;
+    autoTitle();
+    if (auto) autoWindow();
+  }
   const key = [hdrOn, ready, hdrMissing, hdrScreen.matches, idle].join();
   if (key === hdrKey) return;
   hdrKey = key;
