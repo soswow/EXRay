@@ -82,7 +82,7 @@ The color can still come from something else, such as the leaves around a small 
 
 **If all three channels are clipped, the brightness is unknown.** EXRay then draws the lowest brightness that is possible, with half of the color around it. The center of the sun therefore stays flat, and a large clipped area is usually drawn too dark.
 
-Light often gets brighter toward a clipped area, so we tested continuing that slope into it. In the photos with darker frames [below](#highlight-error), the slope at the edge said almost nothing about how bright the inside really was. Some areas came out closer, but others got a glow that wasn't there. EXRay therefore keeps the lowest brightness, which is at least a certain limit.
+Light often gets brighter toward a clipped area, so we tested continuing that slope into it. We compared 567 clipped areas in 18 photos with [darker frames](#highlight-error), and read the slope over 16 to 256 pixels. It said almost nothing about how bright the inside really was. Continuing it did lower the average error, but so did adding the same small rise everywhere, as real highlights are brighter than the lowest possible value. EXRay keeps that lowest value, because it is a limit and not a guess.
 
 It is only half of the color because the brightest things are often less colorful than what surrounds them. A clipped cloud isn't as blue as the sky beside it. If two channels are clipped, the color is reduced less, depending on how close the third one is to its limit. This avoids a visible edge where the third one clips too.
 
