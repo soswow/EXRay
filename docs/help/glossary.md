@@ -102,6 +102,9 @@ Spectral locus
 Stop
 : A factor of two in light.
 
+UniWB
+: A custom white balance with gains near 1 for all colors, which makes the camera's histogram agree better with the RAW values. Its pictures are [green](../raw/color.md#unusual-wb).
+
 View transform
 : The processing that turns scene values into a pleasing picture for a display, as in ACES or AgX. EXRay has none.
 

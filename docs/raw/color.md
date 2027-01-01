@@ -24,7 +24,7 @@ Use it to study the sensor. All three colors clip near 1 here.
 
 The default. Red and blue are multiplied by the [white balance](https://en.wikipedia.org/wiki/Color_balance) that the camera saved. Gray objects look gray, while other colors remain those of the camera and look rather dull on a screen.
 
-EXRay reads the saved gains from LibRaw’s `cam_mul` and divides each by the green gain. If the file has no usable as-shot balance, the menu says **Camera RGB × WB**. EXRay uses LibRaw’s daylight gains (`pre_mul`) instead. If LibRaw has none for the file, for example because the camera is unknown and the file has no color matrix, all three gains are 1. The menu and the info panel call that **unity**. The info panel shows which source was used.
+EXRay reads the saved gains from LibRaw’s `cam_mul` and divides each by the green gain. You can choose [another white balance](#wb). If the file has no usable as-shot balance, the menu says **Camera RGB × WB**. EXRay uses LibRaw’s daylight gains (`pre_mul`) instead. If LibRaw has none for the file, for example because the camera is unknown and the file has no color matrix, all three gains are 1. The menu and the info panel call that **unity**. The info panel shows which source was used.
 
 Use it to judge exposure and clipping. Every value still belongs to one photosite, and the histogram counts them exactly.
 
@@ -38,6 +38,45 @@ The matrix is `rgb_cam` from LibRaw. For most cameras it is derived from a matri
 
 - **It is one matrix for every kind of light.** DNG files can have matrices for two illuminants to interpolate between, but EXRay doesn't do that. The colors are therefore best for photos taken in daylight.
 - **The white balance is applied to camera RGB**, and not in a color space made for [chromatic adaptation](https://en.wikipedia.org/wiki/Chromatic_adaptation).
+
+(wb)=
+## Choose the white balance
+
+The **WB** menu appears next to **Values** in the modes **Camera RGB × as-shot WB** and **Linear Rec.709 primaries**. Use it if the saved balance doesn't suit the photo, for example if a gray wall has a color cast.
+
+```{image} ../img/raw-wb-menu.webp
+:alt: The WB menu with As shot, Camera auto, six presets of the camera and LibRaw daylight, each with its gains
+:class: panel
+```
+
+| Choice | Gains |
+| --- | --- |
+| **As shot** | Those the camera saved for this photo. The default. |
+| **Camera auto** | What the camera's automatic white balance came to for this photo, even if it was set to something else. If it was set to automatic, they are usually the same as **As shot**. |
+| **Daylight**, **Cloudy**, **Shade**, **Tungsten**, **Fluorescent**, **Flash** | The presets of the camera. **Fluorescent** is the one for white tubes. |
+| **LibRaw daylight** | Calculated by LibRaw for D65 from its color matrix for the camera (`pre_mul`). |
+| **Unity** | All gains are 1. Only listed if the file has neither an as-shot balance nor a color matrix. |
+
+The second line of each choice shows its gains for red and blue. Green is always 1. They change the values and the histogram, and not only the picture.
+
+**The camera's own estimate and presets come from the file.** LibRaw reads them (`WB_Coeffs`), and EXRay lists the ones it finds. Canon, Sony, Fujifilm, Olympus, Panasonic and Pentax files have most of them. Many DNG files and most Nikon files have none that LibRaw can read, so only **As shot** and **LibRaw daylight** are left. EXRay leaves out presets that can't be right. In files from the Canon EOS D60, for example, the numbers stored for cloudy weather are warmer than those for tungsten light.
+
+The button says only **WB** while the balance is as shot, and names any other choice. The menu returns to **As shot** for every file you open. **Camera RGB** has no white balance, and the next mode has the [**Light**](#light) menu instead, which doesn't use your choice here.
+
+(unusual-wb)=
+### An unusual white balance
+
+If the **WB** button is amber and says **As shot (unusual)**, the saved gains are far from what this camera needs in any common light. EXRay still applies them, because they are what the file says, but the picture may look green or magenta. To replace them, choose another balance in the menu, such as **Daylight**.
+
+The file doesn't say why. The balance may have been measured on something that wasn't gray, or set on purpose. The camera calculates its histogram and clipping warnings after white balance, so they don't describe the RAW values. Some photographers therefore set all gains to about 1, known as **UniWB**, which brings them closer to what the sensor recorded. The price is a green picture in the camera and in every program that uses the saved balance.
+
+EXRay compares the saved gains with LibRaw's daylight gains. Warm light needs less red and more blue, and bluish light the opposite, so the product of the two gains stays nearly the same. EXRay calls a balance unusual if the product is off by more than one stop, which is half a stop for each of the two gains on average:
+
+$$
+\left| \tfrac{1}{2} \log_2 \frac{R \cdot B}{R_\text{daylight} \cdot B_\text{daylight}} \right| > 0.5
+$$
+
+We chose this limit from test files of about 80 cameras, whose saved balances were at most 0.25 stops off. The test can miss UniWB in cameras whose daylight gains are close to 1, and it can't tell whether a balance was merely set for the wrong light.
 
 (sensor-sensitivities)=
 ## Rec.709 from sensor sensitivities
@@ -77,7 +116,7 @@ The guess can be wrong:
 - LED and fluorescent lights have other spectra. Auto can't recognize them, and none of the matrices is made for them.
 - Neighboring kinds of daylight are close to each other. In a comparison with the daylight white balances in LibRaw's table for 48 of the cameras, the predictions differed by up to 0.17 stops. That is about one step in the menu, and it matters little, because the matrices of neighboring steps are similar.
 
-If you know the light, choose it yourself. The menu returns to **Auto** for every file you open, and the switch turns off. If a file has no white balance of its own, Auto selects the D65 matrix and uses the same fallback gains as **Camera RGB × WB**.
+If you know the light, choose it yourself. The menu returns to **Auto** for every file you open, and the switch turns off. If a file has no white balance of its own, Auto selects the D65 matrix and uses the same fallback gains as **Camera RGB × WB**. If the saved balance is [unusual](#unusual-wb), the button says **Auto (unusual WB)**. Auto can't guess a light from such a balance, so it uses the D65 matrix, but it keeps the balance as it is. The picture isn't balanced for D65. Pick a light to replace the balance.
 
 ### How far to trust it
 
@@ -125,6 +164,19 @@ For the Nikon D5100 and the ARRI D21, Auto always uses D65. Their published sens
 :::
 
 If you choose this mode and then open a file that can't have it, EXRay shows that file with LibRaw's matrix and says so in the info panel. Your choice is kept for the next file.
+
+## Files with fewer choices
+
+Some files don't fit the steps above, and the **Values** menu offers only what makes sense for them. The info panel says why.
+
+- **Monochrome sensors** have only **Camera RGB**. There are no colors to balance or convert, so red, green and blue are the same number.
+- **Sensors with four filter colors** have only **Linear Rec.709 primaries**. Four colors don't fit into R, G and B, so LibRaw applies the white balance to all four and converts them with a 3×4 matrix. It cuts off negative results at 0.
+- **Files with the white balance already applied** aren't balanced a second time. This is the case for Nikon sRAW, Sony's reduced-size RAW files and in-camera multiple exposures. LibRaw reports it (`as_shot_wb_applied`). All gains are 1, and **Camera RGB** looks the same with and without white balance.
+
+(foveon)=
+### Foveon files
+
+LibRaw gives no as-shot white balance for the Sigma X3F files we tested, so EXRay uses daylight gains. They are rarely exact, and Rec.709 makes the error larger, because the matrices for these sensors subtract a lot of one color from another. In a photo from a Sigma DP2 Merrill, a blue gain that was about 12% too low made gray areas yellow-green, with blue 1.1 stops below green. We compared them with the gray areas of the camera's JPEG. **Camera RGB × WB** is closer to neutral for such files.
 
 ## Why luminance is an estimate
 

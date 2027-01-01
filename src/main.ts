@@ -13,7 +13,7 @@ import { GroupPicker, iconSvg, moveInMenu, Picker, placeMenu, type PickItem } fr
 import { Renderer, type HoverRanges } from './renderer';
 import { SampleOverlay, type PlacedSample } from './sample-overlay';
 import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
-import { isRec709, LIGHTS, RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type LightChoice, type LightId, type RawFit, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse } from './types';
+import { isRec709, LIGHTS, RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type LightChoice, type LightId, type RawFit, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse, type WbId } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -414,6 +414,7 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
       layerPick.value = image.layer;
       rawOptions = { ...image.raw?.options };
       setLights(image.raw);
+      setBalances(image.raw);
       if (image.raw) {
         showRawLevels(image.raw);
         renderInfo();
@@ -473,11 +474,11 @@ function setImage(img: DecodedImage, keepView: boolean) {
     if (keepView && before !== img.raw.mode) rawModeChosen = rawMode = img.raw.mode;
   }
   showRawLevels(img.raw);
-  const fallback = img.raw?.wbFallback;
+  const fallback = img.raw?.wbFallback, balance = img.raw && usedBalance(img.raw);
   const layers = img.raw
-    ? RAW_MODES.filter((m) => m.id !== 'fit' || img.raw!.fit).map((m) =>
-        m.id === 'wb' && fallback
-          ? { ...m, icon: m.id, label: 'Camera RGB × WB', note: `No as-shot balance. Using ${fallback}` }
+    ? RAW_MODES.filter((m) => img.raw!.modes.includes(m.id)).map((m) =>
+        m.id === 'wb' && (fallback || balance!.id !== 'shot')
+          ? { ...m, icon: m.id, label: 'Camera RGB × WB', note: `${fallback ? 'No as-shot balance. ' : ''}Using ${balance!.source}` }
           : { ...m, icon: m.id })
     : (img.parts[img.part]?.layers ?? []).map((l) => ({ id: l.id, label: l.label }));
   $('layer').dataset.name = img.raw ? 'Values' : 'Layer';
@@ -485,6 +486,7 @@ function setImage(img: DecodedImage, keepView: boolean) {
   layerPick.hidden = layers.length < 2;
   layerPick.setItems(layers, img.layer);
   setLights(img.raw);
+  setBalances(img.raw);
   // Offer only the channels the image has. RAW never has alpha (its alpha lane holds photosites).
   const offered = (c: ViewChannel) =>
     c === 'a' ? img.hasAlpha : c === 'l' ? !dataRgb(img) : !img.luminanceOnly || c === 'rgb';
@@ -579,6 +581,14 @@ function autoWindow() {
   const [pLo, pHi] = image.raw ? [0.00001, 0.99999] : [0.005, 0.999];
   let lo = percentile(cum, pLo, src.stats);
   let hi = percentile(cum, pHi, src.stats);
+  // Noise around black leaves a few values at a tiny fraction of a DN. On a log axis each halving
+  // of those takes as much room as a stop of the picture, so start where the sensor does.
+  if (image.raw) {
+    const dn = 1 / greenLevels(image.raw).range, n = rawNoise(image.raw);
+    // Noise may hide 1% of a dark photo at most.
+    const floor = Math.max(dn, n?.measurable ? Math.min(n.norm, percentile(cum, 0.01, src.stats)) : 0);
+    lo = Math.min(Math.max(lo, floor), hi / 2);
+  }
   // Under a stop wide: half a stop more on each side.
   if (hi < lo * 2) {
     lo /= Math.SQRT2;
@@ -1732,6 +1742,7 @@ function fitInfo(raw: RawImage, fit: RawFit): [string, string][] {
         : !fit.wb ? `It can't set the white balance of this camera: ${noWb}`
         : `The as-shot white balance is kept.${wb}`)
     : auto.why === 'no as-shot balance' ? `the default, because the file has no as-shot white balance to guess from.${wb}`
+    : auto.why === 'unusual balance' ? `the default, because the as-shot white balance is unusual for this camera, so the light can't be guessed from it.${wb}`
     : auto.why === 'lost ratios' ? "the default. The light can't be guessed for this camera: " + noWb
     : `a guess: of the lights in the menu, its predicted white balance is nearest the as-shot one.${wb} That is ${stops(auto.stops![0])} off in R and ${stops(auto.stops![1])} in B. ` +
       "The as-shot balance may have been set by hand, and it can't identify LED or fluorescent light";
@@ -1754,6 +1765,10 @@ function rawInfo(raw: RawImage): string[] {
   // Metadata.
   const meta: [string, string][] = raw.attributes.map((a) => [a.name, a.display]);
   meta.push(['Sensor', `${raw.pattern}${raw.kind === 'cfa' ? ` (${raw.cellW}×${raw.cellH} cell)` : ''}`]);
+  // Only while that balance is applied.
+  const applied = raw.mode === 'fit' ? raw.fit?.balance === 'file' : raw.mode !== 'cam' && raw.options.wb === 'shot';
+  const odd = applied && oddBalance(raw);
+  if (odd) out.push(`<p class="note warn">${esc(odd)}</p>`);
   out.push('<h2>RAW</h2>', dlHtml(meta.map(([k, v]) => [esc(k), esc(v)])));
 
   // Sensor areas.
@@ -2010,6 +2025,39 @@ const levelsPick = new GroupPicker<'crop' | 'black' | 'white'>($('raw-levels'), 
 });
 const partPick = new Picker($('part'), (v) => reload?.(parseInt(v, 10)));
 const layerPick = new Picker($('layer'), (v) => reload?.(image?.part ?? 0, v));
+const wbPick = new Picker($('wb'), (v) => {
+  if (!image?.raw) return;
+  rawOptions = { ...rawOptions, wb: v as WbId };
+  reloadRaw();
+});
+const usedBalance = (raw: RawImage) => raw.wbs.find((c) => c.id === raw.options.wb) ?? raw.wbs[0];
+const shortGains = ([r, , b]: number[]) => `R ${r.toFixed(2)} · G 1 · B ${b.toFixed(2)}`;
+/**
+ * The warning about an unusual as-shot white balance, and what to do about it. '' if the balance is
+ * usual. It has to be true of any file, so it gives no cause and no numbers; the menu lists the gains.
+ */
+function oddBalance(raw: RawImage) {
+  if (raw.wbOdd === null) return '';
+  return 'The white balance saved in this file looks unusual for this camera, so the picture may have a color cast. ' +
+    (raw.mode !== 'fit' ? 'You can choose another one in the WB menu.'
+      : raw.fit?.wb ? 'Auto keeps it. Pick a light to replace it.'
+      : 'You can replace it in the modes with a WB menu.');
+}
+/** The WB menu: in the modes that apply the white balance and have no Light menu, if there is a choice. */
+function setBalances(raw: RawImage | undefined) {
+  wbPick.hidden = !raw || (raw.mode !== 'wb' && raw.mode !== '709') || raw.wbs.length < 2;
+  if (!raw) return;
+  const odd = oddBalance(raw);
+  const title = 'The gains for red and blue that make gray look gray. They change the values, not only how they are drawn.\n\n' +
+    "As shot is what the camera saved as this photo's balance. The others are the camera's own estimate and presets, where the file has them, and daylight gains that LibRaw calculates from its color matrix.";
+  wbPick.setItems(raw.wbs.map((c) => ({
+    id: c.id,
+    label: c.label,
+    note: `${shortGains(c.gains)}${c.id === 'shot' && odd ? ' · unusual for this camera' : ''}`,
+    title: c.id === 'shot' && odd ? odd : `White balance: ${c.source}.\n\n${title}`,
+    ...(c.id === 'shot' && odd ? { short: 'As shot (unusual)', warn: true } : c.id === 'shot' ? { short: 'WB' } : {}),
+  })), usedBalance(raw).id);
+}
 const lightPick = new Picker($('light'), (v) => {
   if (!image?.raw) return;
   rawOptions = { ...rawOptions, light: v as LightChoice };
@@ -2024,6 +2072,7 @@ function setLights(raw: RawImage | undefined) {
   const fit = raw?.mode === 'fit' ? raw.fit : null;
   lightPick.hidden = !fit;
   if (!raw || !fit) return;
+  const odd = oddBalance(raw);
   const title = raw.wbFallback
     ? `The file has no as-shot white balance. Auto uses the D65 matrix and ${raw.wbFallback}.` +
       (fit.wb ? ' A light you pick sets both the matrix and the white balance.' : ' A light you pick changes only the matrix.')
@@ -2034,8 +2083,9 @@ function setLights(raw: RawImage | undefined) {
   const guessed = lightName(fit.auto.light);
   lightPick.setItems(
     [
-      { id: 'auto', label: 'Auto', short: `${guessed} (auto)`, title,
-        note: fit.auto.why ? `Can't guess the light of this file, so ${guessed}` : `A guess from the as-shot white balance, now ${guessed}` },
+      { id: 'auto', label: 'Auto', short: odd ? 'Auto (unusual WB)' : `${guessed} (auto)`, title: odd || title, warn: !!odd,
+        note: odd ? `Keeps the saved white balance. Color matrix for ${guessed}`
+          : fit.auto.why ? `Can't guess the light of this file, so ${guessed}` : `A guess from the as-shot white balance, now ${guessed}` },
       ...LIGHTS.map((l) => ({ ...l, title })),
     ],
     raw.options.light,

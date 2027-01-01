@@ -121,7 +121,8 @@ test('a file is developed with the fitted matrix, or with LibRaw\'s when its cam
     assert.equal(reply.type, 'result', reply.message);
     return reply.image;
   };
-  const r6 = { make: 'Canon', model: 'EOS R6', neutral: R6_WB.map((v) => 1 / v) };
+  // The matrix is the one LibRaw has for it.
+  const r6 = { make: 'Canon', model: 'EOS R6', neutral: R6_WB.map((v) => 1 / v), matrix: [8293, -1611, -1132, -4759, 12711, 2275, -1013, 2415, 5509] };
 
   for (const [choice, light] of [[undefined, 'D55'], ['auto', 'D55'], ['A', 'A']]) {
     const img = await decode(r6, 'fit', choice && { light: choice });
@@ -167,6 +168,30 @@ test('a file is developed with the fitted matrix, or with LibRaw\'s when its cam
   assert.match(picked.wbSource, /^predicted .*illuminant A/);
   assert.equal(picked.wbFallback, auto.wbSource);
   assert.equal(libraw.raw.wbFallback, null);
+
+  // The WB menu's choice is for the modes without a Light menu.
+  assert.deepEqual(libraw.raw.wbs.map((c) => c.id), ['shot', 'libraw']);
+  assert.equal(libraw.raw.wbOdd, null);
+  const day = libraw.raw.wbs[1].gains;
+  for (const [layer, wb, source] of [['wb', day, /^daylight/], ['709', day, /^daylight/], ['fit', R6_WB, /^as shot/]]) {
+    const { raw } = await decode(r6, layer, { wb: 'libraw' });
+    near3(raw.wb, wb, layer);
+    near3([0, 1, 2].map((c) => raw.cellScale[raw.cellColor.indexOf(c)] * raw.ref.range), wb, `${layer}, scale`);
+    assert.match(raw.wbSource, source);
+    assert.equal(raw.options.wb, 'libraw');
+  }
+  // A choice that the file doesn't have falls back to the default.
+  assert.equal((await decode(r6, 'wb', { wb: 'shade' })).raw.options.wb, 'shot');
+
+  // UniWB and the like: still applied, but called unusual, and no light is guessed from it.
+  for (const gains of [[1, 1, 1], [0.41, 1, 0.61]]) {
+    const { raw } = await decode({ ...r6, neutral: gains.map((v) => 1 / v) }, 'fit');
+    near3(raw.wb, gains, 'unusual');
+    near(raw.wbOdd, Math.log2((gains[0] * gains[2]) / (day[0] * day[2])) / 2, 1e-3, 'stops');
+    assert.deepEqual([raw.fit.auto.why, raw.fit.light], ['unusual balance', 'D65']);
+  }
+  // Tungsten light isn't unusual.
+  assert.equal((await decode({ ...r6, neutral: wbA.map((v) => 1 / v) }, 'wb')).raw.wbOdd, null);
 
   // An unknown camera without a color matrix: LibRaw's gains are 1, 1, 1, which isn't daylight.
   const unity = (await decode({ matrix: false }, 'wb')).raw;

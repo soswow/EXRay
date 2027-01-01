@@ -62,17 +62,17 @@ export function rankLights({ fits }: Camera, wb: number[]): { light: LightId; st
 
 /**
  * The fit for a picked light, or for the likeliest one. `asShot` is null when the file has no white
- * balance of its own.
+ * balance of its own. With `odd`, it has one that suits no light, so there is nothing to guess from.
  *
  * A picked light sets the white balance too, as in rawtoaces: the matrix was fitted to camera RGB
  * balanced for its light. Auto keeps the file's, which its guess comes from, and so does a picked
  * light with `keepWb`, or when the sensitivities can't predict one.
  */
-export function resolveFit({ camera, alias }: CameraMatch, choice: LightChoice, asShot: number[] | null, keepWb = false): RawFit {
-  const guess = asShot ? rankLights(camera, asShot)[0] : undefined;
+export function resolveFit({ camera, alias }: CameraMatch, choice: LightChoice, asShot: number[] | null, keepWb = false, odd = false): RawFit {
+  const guess = asShot && !odd ? rankLights(camera, asShot)[0] : undefined;
   const auto: RawFit['auto'] = guess
     ? { ...guess, why: null }
-    : { light: 'D65', stops: null, why: asShot ? 'lost ratios' : 'no as-shot balance' };
+    : { light: 'D65', stops: null, why: !asShot ? 'no as-shot balance' : odd ? 'unusual balance' : 'lost ratios' };
   const light = choice === 'auto' ? auto.light : choice;
   const { matrix, wb, mean, p95 } = camera.fits[light];
   return {

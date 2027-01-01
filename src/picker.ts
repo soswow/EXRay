@@ -4,7 +4,7 @@ export interface PickItem {
   id: string;
   /** Full name, shown in the menu. */
   label: string;
-  /** Name on the button, when the full one is too long. */
+  /** Name on the button, when the full one is too long. The menu's own name stands for its default. */
   short?: string;
   /** One line under the name in the menu. */
   note?: string;
@@ -14,6 +14,8 @@ export interface PickItem {
   icon?: string;
   /** CSS background of a color strip, in place of an icon. */
   swatch?: string;
+  /** Marks the button while this item is picked: something about it needs attention. */
+  warn?: boolean;
 }
 
 /** A switch below the items, for something that goes with the choice. */
@@ -198,7 +200,8 @@ export class Picker extends ToolbarMenu {
     if (!it) return;
     const { name, icon, showName } = this.root.dataset;
     this.menu.setAttribute('aria-label', name ?? '');
-    this.button.innerHTML = `${visual(it, icon)}${showName === undefined ? '' : `<span class="picker-name">${escapeHtml(name ?? '')}:</span>`}<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span>${CARET}`;
+    this.button.innerHTML = `${visual(it, icon)}${showName === undefined || it.short === name ? '' : `<span class="picker-name">${escapeHtml(name ?? '')}:</span>`}<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span>${CARET}`;
+    this.button.classList.toggle('warn', !!it.warn);
     this.button.title = `${name}: ${it.label}${it.title ? `\n\n${it.title}` : ''}`;
     this.button.setAttribute('aria-label', `${name}: ${it.label}`);
   }

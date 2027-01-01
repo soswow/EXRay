@@ -106,7 +106,7 @@ The toolbar can show three menus with similar names in them. Each one answers a 
 | **Gamut** | Which red, green and blue is the picture drawn with? | All files |
 | [**Curve**](#curve) | How is light turned into the numbers sent to the screen? | The Linear mode |
 
-The **Light** menu, which appears for some RAW files, belongs to **Values** and not to the picture on the screen. It selects the light that a [camera matrix](../raw/color.md#light) and the white balance are for, so it changes the numbers.
+The **WB** and **Light** menus, which appear for RAW files, belong to **Values** and not to the picture on the screen. **WB** sets the [white balance](../raw/color.md#wb). **Light** selects the light that a [camera matrix](../raw/color.md#light) and the white balance are for, so it changes the numbers.
 
 "sRGB" is in two of them because it names a whole color space, which has both primaries and a curve. Display P3 has other primaries, but [the same curve](https://www.w3.org/TR/css-color-4/#predefined-display-p3). **Gamut: P3** together with **Curve: sRGB** is therefore correct.
 

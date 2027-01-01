@@ -36,7 +36,7 @@ The window stays within the smallest and the largest value of the image. If you 
 **Auto** ignores the extremes:
 
 - For EXR files, it covers the [percentiles](https://en.wikipedia.org/wiki/Percentile) from 0.5% to 99.9% of the positive luminance values. Each end is moved outward to the next quarter of a stop.
-- For RAW files, it covers 0.001% to 99.999%, without rounding.
+- For RAW files, it covers 0.001% to 99.999%, without rounding. The low end is at least the [noise](../raw/noise.md) measured in the masked border, or 1 DN above black if there is no measurement. Values below that say little about the scene, but would take up many stops in the Log₂ mode. In a dark photo, the noise raises the low end only until 1% of the pixels are below it.
 
 **Full** covers all positive values, from the smallest to the largest in any channel. In an image with noise around zero, the smallest positive value can be extremely small, and the image then looks washed out in the Log₂ mode.
 

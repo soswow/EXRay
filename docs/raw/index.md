@@ -22,7 +22,7 @@ Open [RAW_CANON_EOS_7D.CR2](try-raw:RAW_CANON_EOS_7D.CR2) (22 MB). The collectio
 
 **3. Divide by the range of green.** All photosites are divided by the same number, the white level minus the black level of green. The value 1 is therefore where green clips. Using one number for all colors keeps the ratios between them as the sensor recorded them.
 
-**4. Apply white balance.** EXRay uses the gains the camera saved to make gray come out as gray in the light of the scene. If they are missing, it [falls back to daylight gains or unity](color.md#camera-rgb-as-shot-wb). Green has the factor 1. You can [turn this step off](color.md), or for some cameras set the balance for a [kind of light](color.md#light).
+**4. Apply white balance.** EXRay uses the gains the camera saved to make gray come out as gray in the light of the scene. If they are missing, it [falls back to daylight gains or unity](color.md#camera-rgb-as-shot-wb). Green has the factor 1. You can [turn this step off](color.md), [choose another balance](color.md#wb), or for some cameras set it for a [kind of light](color.md#light).
 
 **5. Demosaic.** The two missing colors of every pixel are estimated from its neighbors. When you zoom in far enough, EXRay skips this step and shows the [photosites themselves](mosaic.md).
 
@@ -56,7 +56,7 @@ The info panel prints this formula with the numbers for your file, and the probe
 : Explained under [Noise and dynamic range](noise.md).
 
 **White balance**
-: The factors used, and where they come from. They are those that the camera saved with the photo, unless you pick a [light](color.md#light).
+: The factors used, and where they come from. They are those that the camera saved with the photo, unless you choose others in the [WB](color.md#wb) or [Light](color.md#light) menu.
 
 **rgb_cam**
 : LibRaw's matrix for the last step, explained under [Turning sensor values into RGB](color.md#linear-rec-709-primaries).

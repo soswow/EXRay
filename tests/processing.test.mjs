@@ -12,7 +12,7 @@ test('a rectangular CFA stays aligned after rotating a square crop', () => {
   const cell = [0, 1, 2, 3, 4, 5];
   const expand = (values, w, h) => Uint16Array.from({ length: 36 }, (_, i) =>
     values[(Math.floor(i / 6) % h) * w + (i % 6) % w]);
-  for (const flip of [3, 5, 6]) {
+  for (const flip of [1, 2, 3, 4, 5, 6, 7]) {
     const rotated = orientCell(cell, 3, 2, 6, 6, flip);
     assert.deepEqual(expand(rotated.cell, rotated.cw, rotated.ch), orientPixels(expand(cell, 3, 2), 6, 6, 1, flip));
   }

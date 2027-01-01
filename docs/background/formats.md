@@ -30,10 +30,17 @@ EXRay opens files that the bundled version of [LibRaw](https://www.libraw.org/su
 | Raw integers and mosaic | yes | yes |
 | Black and white from LibRaw | yes | yes |
 | Black and white from the camera's metadata | yes | only LibRaw's linear_max, if present |
-| Camera's own crop | yes | no, LibRaw's visible area is shown |
+| Camera's own crop | yes | if the file states it, otherwise LibRaw's visible area is shown |
 | Noise from the masked border | if the border is usable | if the file has a usable border |
 
-DNG crop tags aren't read. [The mosaic](../raw/mosaic.md#when-the-mosaic-isnt-available) lists the files that have no mosaic.
+Some cameras have photosites that aren't square, such as the Nikon D1X. EXRay shows them as squares, so the picture looks too wide or too narrow. The info panel gives the true ratio.
+
+These RAW files can't be opened yet:
+
+- Nikon's High Efficiency compression (HE and HE*)
+- DNG files with JPEG XL compression
+
+[The mosaic](../raw/mosaic.md#when-the-mosaic-isnt-available) lists the files that have no mosaic.
 
 ## Size
 

@@ -13,7 +13,7 @@ import wasmUrl from '@colorhythm/libraw-wasm/libraw.wasm?url';
 import type { LibRaw as LibRawClass } from '@colorhythm/libraw-wasm';
 import { matchCamera, resolveFit, type CameraMatch } from './camera-fits';
 import { exactHistogram } from './histogram';
-import { demosaic, lcm, maskedNoise, maskedRegions, minimalPeriod, orientCell, orientPixels, patternName, shiftCell, uprightOrigin, type MaskedNoise } from './raw-process';
+import { demosaic, FLIP_NAMES, lcm, maskedNoise, maskedRegions, minimalPeriod, orientCell, orientPixels, patternName, shiftCell, uprightOrigin, type MaskedNoise } from './raw-process';
 import { isRec709, LIGHTS } from './types';
 import type {
   BlackSource,
@@ -26,6 +26,8 @@ import type {
   RawImage,
   RawModeId,
   RawOptions,
+  WbCandidate,
+  WbId,
   WhiteSource,
 } from './types';
 
@@ -79,6 +81,13 @@ interface Unpacked {
   wbSource: string;
   /** Whether that is the file's own white balance. */
   wbAsShot: boolean;
+  /** What can be used instead of it, itself first, and whether it is unusual: see RawImage. */
+  wbs: WbCandidate[];
+  wbOdd: number | null;
+  /** The integers already include the camera's white balance, so no gains are applied here. */
+  wbApplied: boolean;
+  /** The color modes that make sense for these values. */
+  modes: RawModeId[];
   /** The camera's entry in the table of fitted matrices, if it has one. */
   camera: CameraMatch | null;
   /** Camera RGB (white balanced) → linear sRGB/Rec.709, row-major 3×3. */
@@ -193,6 +202,69 @@ function readCanon(lr: LibRawClass, rawW: number, rawH: number) {
   return { levels, areas };
 }
 
+/**
+ * Facts in LibRaw's structs that the binding has no function for: the camera's own crop, whether
+ * the white balance is already in the values, and the table of white balances in the file. The offsets are those of LibRaw 0.22.1 for
+ * wasm32 (libraw_data_t: sizes at 8, color at 5548), and are only trusted when known values stored
+ * around them agree with the binding's.
+ */
+function readHidden(lr: LibRawClass): { crop: Rect | null; wbApplied: boolean; presets: Map<number, number[]> } {
+  const none = { crop: null, wbApplied: false, presets: new Map() };
+  try {
+    const { HEAPU8 } = (libModule!.LibRaw as unknown as { module: { HEAPU8: Uint8Array } }).module;
+    const sizes = (lr as unknown as { lr: number }).lr + 8, color = sizes - 8 + 5548;
+    const dv = new DataView(HEAPU8.buffer);
+    const u16 = (o: number) => dv.getUint16(sizes + o, true);
+    const known =
+      u16(0) === lr.getRawHeight() && u16(2) === lr.getRawWidth() && u16(8) === lr.getTopMargin() && u16(10) === lr.getLeftMargin() &&
+      dv.getUint32(color + 147496, true) === lr.getColorMaximum() && dv.getFloat32(color + 147652, true) === lr.getCamMul(0);
+    if (!known) return none;
+    // raw_inset_crops[0]: left, top, width, height on the full readout; 65535 when the file has none.
+    const [x, y, w, h] = [166, 168, 170, 172].map(u16);
+    const ok = w > 0 && h > 0 && x + w <= lr.getRawWidth() && y + h <= lr.getRawHeight();
+    // WB_Coeffs[256][4]: R, G, B, G2 per LIBRAW_WBI_… (EXIF LightSource numbers, and some of LibRaw's own).
+    const presets = new Map<number, number[]>();
+    for (let i = 0; i < 256; i++) {
+      const [r, g, b] = [0, 1, 2].map((c) => dv.getInt32(color + 181588 + i * 16 + c * 4, true));
+      if (r > 0 && g > 0 && b > 0) presets.set(i, [r / g, 1, b / g]);
+    }
+    return { presets, crop: ok ? { x, y, w, h } : null, wbApplied: (dv.getInt32(color + 186964, true) & 1) === 1 };
+  } catch {
+    return none;
+  }
+}
+
+/** How far R and B gains are from daylight's, in stops and on average. Any usual light is within about 0.4. */
+const tint = (wb: number[], day: number[]) => Math.log2((wb[0] * wb[2]) / (day[0] * day[2])) / 2;
+/** Lights trade red for blue, so this stays small for all of them. Files from about 80 cameras reach 0.25. */
+const ODD_TINT = 0.5;
+
+/** The camera's white balances that can be chosen, and their LIBRAW_WBI_… numbers, best first. */
+const PRESETS: { id: WbId; label: string; source: string; from: number[] }[] = [
+  { id: 'auto', label: 'Camera auto', source: "the camera's own estimate for this photo", from: [82] },
+  { id: 'daylight', label: 'Daylight', source: "the camera's daylight preset", from: [1, 9] },
+  { id: 'cloudy', label: 'Cloudy', source: "the camera's cloudy preset", from: [10] },
+  { id: 'shade', label: 'Shade', source: "the camera's shade preset", from: [11] },
+  { id: 'tungsten', label: 'Tungsten', source: "the camera's tungsten preset", from: [3] },
+  { id: 'fluorescent', label: 'Fluorescent', source: "the camera's preset for white fluorescent light", from: [14, 2] },
+  { id: 'flash', label: 'Flash', source: "the camera's flash preset", from: [4] },
+];
+
+/** The entries of PRESETS that the file has usable numbers for. `day` are LibRaw's daylight gains, if it has any. */
+function cameraPresets(table: Map<number, number[]>, day: number[] | null): WbCandidate[] {
+  const list = PRESETS.flatMap(({ from, source, ...p }) => {
+    const gains = from.map((i) => table.get(i)).find(Boolean);
+    return gains && (!day || Math.abs(tint(gains, day)) < ODD_TINT)
+      ? [{ ...p, source: `${source}, stored in the file (LibRaw WB_Coeffs)`, gains: gains as [number, number, number] }]
+      : [];
+  });
+  // Tungsten light is the warmest of them. In files where it isn't, the names don't fit the numbers
+  // (Canon EOS D60), so none of the presets can be trusted.
+  const warmth = (c: WbCandidate) => c.gains[2] / c.gains[0];
+  const tungsten = list.find((c) => c.id === 'tungsten');
+  return tungsten && list.some((c) => c.id !== 'auto' && warmth(c) > warmth(tungsten)) ? list.filter((c) => c.id === 'auto') : list;
+}
+
 function read(lr: LibRawClass, fileId: number): Unpacked {
   const ip = lr.getIParams();
   const other = lr.getImgOther();
@@ -205,6 +277,10 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
   const notes: string[] = [];
   const make = ip.make.trim(), model = ip.model.trim();
   const canon = make === 'Canon' ? readCanon(lr, rawW, rawH) : null;
+
+  const { crop, wbApplied, presets } = readHidden(lr);
+  const mono = ip.colors === 1;
+  const fourColor = ip.colors === 4 && ip.cdesc !== 'RGBG';
 
   // White balance: as-shot multipliers, else daylight; normalized to green.
   let mul = [0, 1, 2].map((i) => lr.getCamMul(i));
@@ -219,7 +295,30 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     mul = [1, 1, 1];
     wbSource = 'unity (LibRaw has no gains for this file)';
   }
+  if (mono) wbSource = 'none: a monochrome sensor has no colors to balance';
+  else if (wbApplied) {
+    wbSource = "already applied in the file (LibRaw as_shot_wb_applied), so EXRay doesn't apply it again";
+    notes.push("The camera multiplied these values by its white balance before saving them (as in Nikon sRAW, Sony's reduced-size RAW and in-camera multiple exposures). EXRay applies no gains, so Camera RGB with and without white balance are the same.");
+  }
+  if (mono || wbApplied) mul = [1, 1, 1];
   const wb: [number, number, number] = [mul[0] / mul[1], 1, mul[2] / mul[1]];
+  // LibRaw's daylight gains, unless it has none: then pre_mul is 1, 1, 1 or not positive.
+  const pre = [0, 1, 2].map((i) => lr.getPreMul(i)), known = pre.every((v) => v > 0) && !(pre[0] === pre[1] && pre[1] === pre[2]);
+  const day = known ? [pre[0] / pre[1], 1, pre[2] / pre[1]] as [number, number, number] : null;
+  // The Nikon D1 balances the signal before it is digitized, so the values need no gains. LibRaw sets
+  // cam_mul to 1, 1, 1 for it, and no other white balance fits.
+  const analog = /^nikon/i.test(make) && /^(nikon )?d1$/i.test(model);
+  const fixedWb = mono || wbApplied || fourColor || analog;
+  const offWb = wbAsShot && day && !fixedWb ? tint(wb, day) : 0;
+  const wbs: WbCandidate[] = [
+    wbAsShot || fixedWb ? { id: 'shot', label: 'As shot', source: wbSource, gains: wb }
+    : day ? { id: 'libraw', label: 'LibRaw daylight', source: wbSource, gains: wb }
+    : { id: 'unity', label: 'Unity', source: wbSource, gains: wb },
+  ];
+  if (!fixedWb) {
+    wbs.push(...cameraPresets(presets, day));
+    if (wbAsShot && day) wbs.push({ id: 'libraw', label: 'LibRaw daylight', source: 'daylight (LibRaw pre_mul)', gains: day });
+  }
   const rgbCam: number[] = [];
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) rgbCam.push(lr.getRgbCam(i, j));
 
@@ -242,14 +341,19 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
   if (ip.software) attr('Software', ip.software);
   attr('Unpacker', `LibRaw ${lr.unpackFunctionName()}`);
   const flip = lr.getFlip();
-  if (flip) attr('Orientation', { 3: 'rotated 180°', 5: 'rotated 90° CCW', 6: 'rotated 90° CW' }[flip] ?? `flip ${flip}`);
+  if (flip) attr('Orientation', FLIP_NAMES[flip] ?? `flip ${flip}`);
+  const aspect = lr.getPixelAspect();
+  if (aspect > 0 && Math.abs(aspect - 1) > 0.005) {
+    attr('Pixel aspect', `${Number(aspect.toFixed(3))} (width ÷ height)`);
+    notes.push(`The photosites of this camera aren't square: they are ${Number(aspect.toFixed(3))} times as wide as high. EXRay draws every photosite as a square, so the picture looks ${aspect < 1 ? 'too wide' : 'too narrow'}.`);
+  }
 
   // White candidates shared by both layouts. Values are per LibRaw color R, G, B, G2.
-  const four = (v: number) => [v, v, v, v];
+  const level4 = (v: number) => [v, v, v, v];
   const whites: LevelCandidate<WhiteSource>[] = [
-    { id: 'libraw', label: 'LibRaw maximum', source: 'LibRaw color.maximum: its own per-camera value (camera table or bit depth), not a single file tag', values: four(maximum) },
+    { id: 'libraw', label: 'LibRaw maximum', source: 'LibRaw color.maximum: its own per-camera value (camera table or bit depth), not a single file tag', values: level4(maximum) },
   ];
-  const whiteByColor: Unpacked['whiteByColor'] = { libraw: four(maximum) };
+  const whiteByColor: Unpacked['whiteByColor'] = { libraw: level4(maximum) };
   if (linearMax.some((v) => v > 0)) {
     const isSpec = !!canon && canon.levels.specular > 0 && linearMax.every((v) => v === canon.levels.specular);
     whites.push({
@@ -261,16 +365,32 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     whiteByColor.linear = linearMax.map((v) => v || maximum);
   }
   if (canon && canon.levels.normal > 0) {
-    whites.push({ id: 'normal', label: 'Canon normal', source: 'Canon makernote NormalWhiteLevel', values: four(canon.levels.normal) });
-    whiteByColor.normal = four(canon.levels.normal);
+    whites.push({ id: 'normal', label: 'Canon normal', source: 'Canon makernote NormalWhiteLevel', values: level4(canon.levels.normal) });
+    whiteByColor.normal = level4(canon.levels.normal);
   }
 
   const camera = matchCamera([[make, model], [ip.normalized_make, ip.normalized_model]]);
-  const common = { fileId, wb, wbSource, wbAsShot, camera, rgbCam, make, model, attributes, notes, whites, whiteByColor };
+  const common = {
+    fileId, wb, wbSource, wbAsShot: wbAsShot || wbApplied || mono, wbs, wbOdd: Math.abs(offWb) > ODD_TINT ? offWb : null, wbApplied, camera, rgbCam, make, model, attributes, notes, whites, whiteByColor,
+    modes: (mono ? ['cam'] : ['cam', 'wb', '709', 'fit']) as RawModeId[],
+  };
+  const makerCrop = crop && {
+    id: 'maker' as const,
+    label: 'Camera crop',
+    source: `The picture area stated in the file (${ip.dng_version ? 'DNG DefaultCropOrigin and DefaultCropSize' : "the maker's private metadata"}), read by LibRaw as raw_inset_crops`,
+  };
+
+  /** For values without a mosaic, `src` starts at LibRaw's margins, so its areas do too. */
+  const linearAreas = (): RawArea[] => {
+    const inside = crop && crop.x >= left && crop.y >= top && crop.x + crop.w <= left + width && crop.y + crop.h <= top + height;
+    return [
+      ...(inside && makerCrop ? [{ ...makerCrop, x: crop.x - left, y: crop.y - top, w: crop.w, h: crop.h }] : []),
+      { id: 'libraw', label: 'LibRaw visible area', source: 'LibRaw raw size minus its margins', x: 0, y: 0, w: width, h: height },
+    ];
+  };
 
   const raw = filters && !ip.is_foveon ? lr.getRawImage() : null;
   const oddLayout = width > rawW - left || height > rawH - top || left < 0 || top < 0;
-  const fourColor = ip.colors === 4 && ip.cdesc !== 'RGBG';
 
   if (raw && !oddLayout && !fourColor) {
     // The repeating cell must cover both the color pattern and any black-level pattern.
@@ -303,6 +423,7 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     const areas: RawArea[] = [];
     const a = canon?.areas;
     if (a?.crop) areas.push({ id: 'maker', label: 'Canon default crop', source: 'Canon makernote (SensorInfo crop, inclusive borders)', ...a.crop });
+    else if (crop && makerCrop) areas.push({ ...makerCrop, ...crop });
     if (a?.active) areas.push({ id: 'active', label: 'Canon active area', source: 'Canon makernote ActiveArea', ...a.active });
     areas.push({ id: 'libraw', label: 'LibRaw visible area', source: 'LibRaw raw size minus its margins', x: left, y: top, w: width, h: height });
     areas.push({ id: 'full', label: 'Full readout', source: 'Everything in the file, including the masked border', x: 0, y: 0, w: rawW, h: rawH });
@@ -318,7 +439,8 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     if (noise) {
       const lr = shiftCell(visBlack, cellW, cellH, -left, -top);
       const off = Math.max(...noise.cellMean.map((m, i) => (Number.isFinite(m) ? Math.abs(m - lr[i]) : 0)));
-      if (off > Math.max(8, 5 * noise.sigma)) {
+      // Compared with one σ and not several: light in the border raises its σ as much as its mean.
+      if (off > Math.max(8, noise.sigma)) {
         notes.push(`The masked border (${noise.region}) averages ${off.toFixed(1)} DN away from LibRaw's black level, so it is probably not dark: no noise or measured black from it.`);
         noise = null;
       }
@@ -383,6 +505,37 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     };
   }
 
+  // Monochrome sensor: one value per photosite and no color filters. The value is repeated in R, G and B.
+  const gray = mono && !oddLayout ? lr.getRawImage() : null;
+  if (gray) {
+    const src = new Uint16Array(width * height * 3);
+    for (let y = 0, d = 0; y < height; y++) {
+      for (let x = 0, i = (y + top) * rawW + left; x < width; x++, i++, d += 3) src[d] = src[d + 1] = src[d + 2] = gray[i];
+    }
+    notes.push('Monochrome sensor: every photosite records the same light, so R, G and B are the same number and nothing is interpolated.');
+    const bl = lr.getBlackLevel(0);
+    return {
+      ...common,
+      camera: null,
+      rgbCam: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      kind: 'linear',
+      channels: 3,
+      src,
+      srcW: width,
+      srcH: height,
+      areas: linearAreas(),
+      flip,
+      cellW: 3,
+      cellH: 1,
+      cellColor: [0, 1, 2],
+      cellBlacks: { libraw: [bl, bl, bl] },
+      blacks: [{ id: 'libraw', label: 'LibRaw', source: 'LibRaw black level', values: [bl, bl, bl, null] }],
+      pattern: 'monochrome',
+      noise: null,
+      fileIntegers: true,
+    };
+  }
+
   // Already demosaiced in the file (linear DNG, sRAW, Foveon).
   const c4 = lr.getColor4Image(), c3 = c4 ? null : lr.getColor3Image();
   if ((c4 || c3) && !oddLayout) {
@@ -405,6 +558,11 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
           ? 'Canon sRAW: the file stores subsampled YCbCr, which LibRaw converts to RGB (interpolating the chroma). These integers are LibRaw\'s, not the file\'s, so no DN readout.'
           : 'This file stores already demosaiced (linear) RGB, so there is no mosaic to show.',
     );
+    if (ip.is_foveon && !wbAsShot) {
+      notes.push(
+        'LibRaw gives no as-shot white balance for this file, so EXRay uses daylight gains. The Foveon matrix has large negative terms, so in Rec.709 even a small error in these gains becomes a clear color cast.',
+      );
+    }
     const bl = [0, 1, 2].map((c) => lr.getBlackLevel(c));
     return {
       ...common,
@@ -413,7 +571,7 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
       src,
       srcW: width,
       srcH: height,
-      areas: [{ id: 'libraw', label: 'LibRaw visible area', source: 'LibRaw raw size minus its margins', x: 0, y: 0, w: width, h: height }],
+      areas: linearAreas(),
       flip,
       cellW: 3,
       cellH: 1,
@@ -427,9 +585,16 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
   }
 
   // Unusual layouts (e.g. Fuji SuperCCD): let LibRaw develop to linear 16-bit camera RGB.
-  // LibRaw also applies the orientation here.
-  for (let i = 0; i < 4; i++) lr.setUserMul(i, 1);
-  lr.setOutputColor(0);
+  // LibRaw also applies the orientation here. Four filter colors (RGB and emerald, or cyan, magenta,
+  // yellow and green) don't fit into R, G and B, so there LibRaw also applies the white balance
+  // and its matrix from four channels to linear Rec.709.
+  const gains = [0, 1, 2, 3].map((i) => (wbAsShot ? lr.getCamMul(i) : lr.getPreMul(i)));
+  // As LibRaw does: a missing gain is 1.
+  const four = fourColor ? gains.map((g) => (g > 0 ? g : 1)) : null;
+  for (let i = 0; i < 4; i++) lr.setUserMul(i, four ? four[i] : 1);
+  lr.setOutputColor(four ? 1 : 0);
+  // Bilinear, like EXRay's own. LibRaw's choice for four colors (VNG) takes seconds here.
+  if (four) lr.setDemosaic(0);
   lr.setOutputBps(16);
   lr.setGamma(0, 1);
   lr.setGamma(1, 1);
@@ -445,11 +610,34 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     src[j + 1] = px[i + 1];
     src[j + 2] = px[i + 2];
   }
-  notes.push('Unusual sensor layout: demosaiced by LibRaw, so values are LibRaw output (black subtracted, scaled to 16 bit), not the file\'s raw integers.');
+  // LibRaw scales the largest gain to 65535, so a neutral clips where the smallest gain ends.
+  const white = four ? Math.round((65535 * Math.min(...four)) / Math.max(...four)) : 65535;
+  if (four) {
+    const names = ip.cdesc.slice(0, 4).split('');
+    const g = four.map((v, i) => `${names[i]} ${Number((v / four[1]).toFixed(4))}`).join(', ');
+    notes.push(
+      `This sensor has four filter colors (${names.join(', ')}). LibRaw demosaics them and turns all four into linear Rec.709 with white balance (${g}) and a 3×4 matrix, so there is no camera RGB to show. ` +
+        'Values are LibRaw output, and colors outside Rec.709 are cut off at 0 by it.',
+    );
+  } else notes.push('Unusual sensor layout: demosaiced by LibRaw, so values are LibRaw output (black subtracted, scaled to 16 bit), not the file\'s raw integers.');
+  const fourWb = { gains: [1, 1, 1] as [number, number, number], source: `applied by LibRaw to four channels, ${wbAsShot ? 'as shot (cam_mul)' : 'daylight (pre_mul)'}` };
   return {
     ...common,
-    whites: [{ id: 'libraw', label: 'LibRaw output', source: 'LibRaw scales its output to 16 bit', values: four(65535) }],
-    whiteByColor: { libraw: four(65535) },
+    ...(four && {
+      wb: fourWb.gains,
+      wbSource: fourWb.source,
+      wbs: [{ id: 'shot' as const, label: 'As shot', ...fourWb }],
+      wbAsShot: true,
+      rgbCam: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      modes: ['709'] as RawModeId[],
+    }),
+    whites: [{
+      id: 'libraw',
+      label: 'LibRaw output',
+      source: four ? 'LibRaw scales the channel with the largest gain to 16 bit. This is where the channel with the smallest gain clips' : 'LibRaw scales its output to 16 bit',
+      values: level4(white),
+    }],
+    whiteByColor: { libraw: level4(white) },
     kind: 'linear',
     channels: 3,
     src,
@@ -462,7 +650,7 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
     cellColor: [0, 1, 2],
     cellBlacks: { libraw: [0, 0, 0] },
     blacks: [{ id: 'libraw', label: 'LibRaw output', source: 'Black already subtracted by LibRaw', values: [0, 0, 0, null] }],
-    pattern: 'demosaiced by LibRaw',
+    pattern: four ? `${ip.cdesc.slice(0, 4)}, demosaiced by LibRaw` : 'demosaiced by LibRaw',
     noise: null,
     fileIntegers: false,
   };
@@ -495,8 +683,9 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
   // Sensitivities describe what the sensor recorded. Without a mosaic, another program or LibRaw
   // has processed the values (linear DNG, sRAW), whatever camera the file names.
   const light = opts.light ?? 'auto', keepWb = opts.keepWb ?? false;
-  const fit = cfa && u.camera ? resolveFit(u.camera, light, u.wbAsShot ? u.wb : null, keepWb) : null;
-  const mode = asked === 'fit' && !fit ? '709' : asked;
+  const fit = cfa && u.camera && !u.wbApplied ? resolveFit(u.camera, light, u.wbAsShot ? u.wb : null, keepWb, u.wbOdd !== null) : null;
+  const allowed = u.modes.includes(asked) ? asked : u.modes[0];
+  const mode = allowed === 'fit' && !fit ? '709' : allowed;
 
   // Crop (unrotated); the cell is re-anchored at the area's top-left.
   let W = area.w, H = area.h;
@@ -549,10 +738,11 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
   const whiteByColor = whiteId === 'data' ? dataMax.map((v) => v || 1) : u.whiteByColor[whiteId]!;
   const cellWhite = cellColor.map((c) => whiteByColor[c]);
 
-  // The file's white balance, unless the light picked for the fitted matrix sets its own.
+  // The chosen white balance. Mode 'fit' uses the file's, unless the light picked for its matrix sets one.
+  const chosen = u.wbs.find((c) => c.id === opts.wb) ?? u.wbs[0], base = mode === 'fit' ? u.wbs[0] : chosen;
   const lightWb = mode === 'fit' && fit!.balance === 'light' ? fit!.wb! : null;
-  const balance: [number, number, number] = lightWb ? [lightWb[0], 1, lightWb[1]] : u.wb;
-  const wbSource = lightWb ? `predicted from the sensor sensitivities for ${LIGHTS.find((l) => l.id === fit!.light)!.label}` : u.wbSource;
+  const balance: [number, number, number] = lightWb ? [lightWb[0], 1, lightWb[1]] : base.gains;
+  const wbSource = lightWb ? `predicted from the sensor sensitivities for ${LIGHTS.find((l) => l.id === fit!.light)!.label}` : base.source;
   const wb: [number, number, number] = mode === 'cam' ? [1, 1, 1] : balance;
   const chOf = (c: number) => (c === 3 ? 1 : c);
   // One scale for every photosite: 1.0 is the green white level. Each photosite keeps its own
@@ -623,7 +813,7 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
   }
 
   // Orientation.
-  const rotated = u.flip === 5 || u.flip === 6;
+  const rotated = (u.flip & 4) !== 0;
   dn = orientPixels(dn, W, H, n, u.flip);
   let cellW = u.cellW, cellH = u.cellH;
   let oc: [number, number, number, number][] = cellColor.map((c, i) => [c, cellBlack[i], cellScale[i], cellWhite[i]]);
@@ -635,7 +825,7 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
   // RGB that takes LibRaw's matrix, which every camera has.
   const yCam = [0, 1, 2].map((j) => REC709[0] * u.rgbCam[j] + REC709[1] * u.rgbCam[3 + j] + REC709[2] * u.rgbCam[6 + j]);
   const lumaWeights: [number, number, number] =
-    isRec709(mode) ? REC709 : mode === 'wb' ? [yCam[0], yCam[1], yCam[2]] : [yCam[0] * u.wb[0], yCam[1] * u.wb[1], yCam[2] * u.wb[2]];
+    isRec709(mode) ? REC709 : mode === 'wb' ? [yCam[0], yCam[1], yCam[2]] : [yCam[0] * balance[0], yCam[1] * balance[1], yCam[2] * balance[2]];
 
   const data = new Float32Array(W * H * 4);
   if (cfa) {
@@ -671,9 +861,9 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
   }
 
   const notes = [...u.notes];
-  if (mode !== asked) {
+  if (asked === 'fit' && mode === '709' && u.modes.includes('fit')) {
     notes.push(
-      `Rec.709 from sensor sensitivities isn't available for this file: ${u.camera ? 'its values are no longer those of the sensor, because it has no mosaic' : 'rawtoaces-data has no sensitivities for this camera'}. ` +
+      `Rec.709 from sensor sensitivities isn't available for this file: ${u.camera ? (u.wbApplied ? 'the camera already applied its white balance to the values' : 'its values are no longer those of the sensor, because it has no mosaic') : 'rawtoaces-data has no sensitivities for this camera'}. ` +
         "LibRaw's Rec.709 is shown instead. Your choice is kept for other files.",
     );
   }
@@ -686,6 +876,7 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
     photositeHistograms,
     raw: {
       mode,
+      modes: u.modes.filter((m) => m !== 'fit' || fit),
       kind: u.kind,
       dn,
       channels: u.channels,
@@ -697,7 +888,7 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
       cellWhite: oWhite,
       ref,
       clip,
-      options: { black: blackId, white: whiteId, crop: area.id, light, keepWb },
+      options: { black: blackId, white: whiteId, crop: area.id, wb: chosen.id, light, keepWb },
       defaultBlack: defaultBlack(u),
       blacks: u.blacks,
       whites,
@@ -721,6 +912,8 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
       },
       wb: balance,
       wbSource,
+      wbs: u.wbs,
+      wbOdd: u.wbOdd,
       wbFallback: u.wbAsShot ? null : u.wbSource,
       rgbCam: u.rgbCam,
       fit,

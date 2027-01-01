@@ -35,35 +35,40 @@ export function patternName(colors: number[], w: number, h: number, xtrans: bool
 
 // ---------- orientation ----------
 
+/** LibRaw's `flip` in words. Cameras write 3, 5 and 6; the mirrored ones come from other programs. */
+export const FLIP_NAMES: Record<number, string> = {
+  1: 'mirrored left to right',
+  2: 'mirrored top to bottom',
+  3: 'rotated 180°',
+  4: 'mirrored along the diagonal',
+  5: 'rotated 90° CCW',
+  6: 'rotated 90° CW',
+  7: 'mirrored along the other diagonal',
+};
+
 /**
- * LibRaw's `flip`: 0 none, 3 rotate 180°, 5 rotate 90° counter-clockwise, 6 rotate 90° clockwise.
+ * LibRaw's `flip` is three bits, applied to a destination pixel in this order (its flip_index()):
+ * 4 swaps x and y, 2 reverses the rows, 1 reverses the columns. So 3 is a turn by 180°, 5 by 90°
+ * counter-clockwise and 6 by 90° clockwise.
  * Returns the source coordinate for a destination pixel, and the destination size.
  */
 export function orientation(flip: number, W: number, H: number) {
-  switch (flip) {
-    case 3:
-      return { w: W, h: H, src: (x: number, y: number) => [W - 1 - x, H - 1 - y] as const };
-    case 5:
-      return { w: H, h: W, src: (x: number, y: number) => [W - 1 - y, x] as const };
-    case 6:
-      return { w: H, h: W, src: (x: number, y: number) => [y, H - 1 - x] as const };
-    default:
-      return null;
-  }
+  if (!(flip & 7)) return null;
+  const swap = (flip & 4) !== 0, rows = (flip & 2) !== 0, cols = (flip & 1) !== 0;
+  return {
+    w: swap ? H : W,
+    h: swap ? W : H,
+    src: (x: number, y: number) => {
+      const sx = swap ? y : x, sy = swap ? x : y;
+      return [cols ? W - 1 - sx : sx, rows ? H - 1 - sy : sy] as const;
+    },
+  };
 }
 
-/** Where the top-left pixel of an area ends up once the full W × H readout is rotated upright. */
+/** Where the top-left pixel of an area ends up once the full W × H readout is turned upright. */
 export function uprightOrigin(flip: number, W: number, H: number, a: { x: number; y: number; w: number; h: number }): [number, number] {
-  switch (flip) {
-    case 3:
-      return [W - a.x - a.w, H - a.y - a.h];
-    case 5:
-      return [a.y, W - a.x - a.w];
-    case 6:
-      return [H - a.y - a.h, a.x];
-    default:
-      return [a.x, a.y];
-  }
+  const x = flip & 1 ? W - a.x - a.w : a.x, y = flip & 2 ? H - a.y - a.h : a.y;
+  return flip & 4 ? [y, x] : [x, y];
 }
 
 /** Rotates interleaved 16-bit pixels (n values each). */
@@ -86,7 +91,7 @@ export function orientCell<T>(cell: T[], cw: number, ch: number, W: number, H: n
   const o = orientation(flip, W, H);
   if (!o) return { cell, cw, ch };
   // A quarter turn swaps the cell axes even when the cropped image is square.
-  const [nw, nh] = flip === 5 || flip === 6 ? [ch, cw] : [cw, ch];
+  const [nw, nh] = flip & 4 ? [ch, cw] : [cw, ch];
   const out: T[] = [];
   for (let y = 0; y < nh; y++) {
     for (let x = 0; x < nw; x++) {

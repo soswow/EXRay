@@ -206,6 +206,7 @@ export const shots = [
   // ---------- RAW ----------
   { name: 'raw-open', file: SPIDER, size: WIDE, settings: { mode: 'linear', rawModeChosen: '709', clip: false } },
   { name: 'raw-mode-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('layer', 620, 276) },
+  { name: 'raw-wb-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('wb', 620, 520) },
   { name: 'raw-light-menu', file: SPIDER, size: [1720, 900], settings: { mode: 'linear', rawModeChosen: 'fit' }, ...menu('light', 620, 480) },
   { name: 'raw-fit-info', file: SPIDER, size: TALL, settings: { ...PANEL, rawModeChosen: 'fit' }, clip: (p) => p.rows('Fitted matrix', 'Expected error') },
   { name: 'raw-sensor-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('sensor', 620, 230) },

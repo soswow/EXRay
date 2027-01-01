@@ -54,4 +54,6 @@ Some views need all three colors, and are demosaiced at any zoom: the **Y** chan
 Other patterns work as well, such as Fujifilm's [X-Trans](https://en.wikipedia.org/wiki/Fujifilm_X-Trans_sensor). These files have no mosaic to show:
 
 - **Linear DNG, Canon sRAW and Foveon** (X3F) files, which have three values per pixel.
+- **Monochrome sensors**, which have no color filters. Every photosite is already a complete gray pixel, so nothing is interpolated.
+- **Sensors with four filter colors**, such as the Sony DSC-F828 (red, green, blue and emerald) and the Nikon E5700 (cyan, magenta, yellow and green). LibRaw demosaics them and [converts them to Rec.709](color.md#files-with-fewer-choices).
 - Files with unusual layouts such as Fujifilm's Super CCD. LibRaw demosaics them, and the info panel names the levels and the area **LibRaw output**, because the numbers are LibRaw's and not the file's. [RAW_FUJI_F700.RAF](try-raw:RAW_FUJI_F700.RAF) is an example.

@@ -83,6 +83,8 @@ button.tool { width: 32px; padding: 0; color: #c9cdd3; background: none; border-
 button.tool:hover { background: #252930; }
 button.tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color: var(--accent); background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent-line); }
 .picker-button { padding: 0 8px 0 6px; }
+.picker-button.warn { color: #ffd08a; background: #3a2c12; border-color: #7a5a1e; }
+.picker-button.warn .picker-name { color: inherit; }
 
 .swatch { flex: none; width: 44px; height: 14px; border-radius: 3px; }
 .picker-value { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
@@ -316,8 +318,11 @@ body:has(> .hist.collapsed) { grid-template-rows: auto 1fr auto; }
 [hidden] { display: none !important; }
 
 /* Keeps the longest toolbar, of a RAW file in the linear mode, on one line on a 1440 px screen. */
-@media (max-width: 1500px) {
+@media (max-width: 1700px) {
   .toolbar { gap: 4px; padding-inline: 8px; }
+  .toolbar .picker-button { gap: 4px; padding: 0 6px 0 4px; }
+  .toolbar button.tool { width: 30px; }
+  .toolbar #hdr { width: 36px; }
   .group { gap: 2px; margin-left: 0; padding-left: 4px; }
 }
 @media (max-width: 900px) {

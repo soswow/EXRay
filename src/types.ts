@@ -160,6 +160,21 @@ export const LIGHTS: { id: LightId; label: string; short: string; note: string }
   { id: 'ISO7589', label: 'ISO 7589 studio tungsten', short: 'ISO 7589', note: 'Tungsten studio lamps, less orange than illuminant A' },
 ];
 
+/**
+ * Where the white balance of the modes 'wb' and '709' comes from: the file's own, the camera's auto
+ * estimate or one of its presets, all stored in the file, or LibRaw's gains. 'unity' is 1, 1, 1, for
+ * files that LibRaw has no gains for.
+ */
+export type WbId = 'shot' | 'auto' | 'daylight' | 'cloudy' | 'shade' | 'tungsten' | 'fluorescent' | 'flash' | 'libraw' | 'unity';
+export interface WbCandidate {
+  id: WbId;
+  label: string;
+  /** Where the gains come from, as in "White balance is …". */
+  source: string;
+  /** R, G, B, normalized to G. */
+  gains: [number, number, number];
+}
+
 /** Where the black level used for normalization comes from. */
 export type BlackSource = 'libraw' | 'maker' | 'masked';
 /** Where the white level used for normalization comes from. */
@@ -171,6 +186,8 @@ export interface RawOptions {
   black: BlackSource;
   white: WhiteSource;
   crop: CropId;
+  /** The white balance of the modes 'wb' and '709'. Mode 'fit' has `light` for that. */
+  wb: WbId;
   /** The light that mode 'fit' takes its matrix for and, when it is picked, its white balance. */
   light: LightChoice;
   /** Mode 'fit': use the as-shot white balance with a picked light too, as Auto always does. */
@@ -185,7 +202,7 @@ export interface RawFit {
    * Auto's guess: the light whose predicted white balance is nearest the as-shot one, and how far
    * off it is, in stops of R and B. Without a guess it is D65, and `why` says what is missing.
    */
-  auto: { light: LightId; stops: [number, number] | null; why: null | 'no as-shot balance' | 'lost ratios' };
+  auto: { light: LightId; stops: [number, number] | null; why: null | 'no as-shot balance' | 'unusual balance' | 'lost ratios' };
   /** White-balanced camera RGB → linear Rec.709, row-major 3×3. */
   matrix: number[];
   /** R and B gains the sensitivities predict for the light, relative to G; null when they can't tell. */
@@ -232,6 +249,8 @@ export interface LevelCandidate<Id extends string> {
 
 export interface RawImage {
   mode: RawModeId;
+  /** The modes this file can be shown in. */
+  modes: RawModeId[];
   /**
    * 'cfa': mosaic sensor data, one value per photosite.
    * 'linear': already demosaiced in the file (linear DNG, sRAW) or by LibRaw (unusual layouts).
@@ -296,6 +315,13 @@ export interface RawImage {
   /** White balance multipliers R, G, B (normalized to G) and their source. */
   wb: [number, number, number];
   wbSource: string;
+  /** The white balances to choose from, the default first. Only one where no other can be applied. */
+  wbs: WbCandidate[];
+  /**
+   * Set when the as-shot gains suit no common light: how far R and B are from LibRaw's daylight
+   * gains, in stops and on average. Below 0 the picture turns green, above 0 magenta.
+   */
+  wbOdd: number | null;
   /** Source used in place of missing as-shot gains, even when a picked light overrides it. */
   wbFallback: string | null;
   /** Camera → Rec.709 matrix from LibRaw. */

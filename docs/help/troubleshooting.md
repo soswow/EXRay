@@ -43,6 +43,9 @@
 **A RAW photo is dull**
 : Camera colors aren't converted by default. Choose [Linear Rec.709 primaries](../raw/color.md#linear-rec-709-primaries) in the **Values** menu, or [Rec.709 from sensor sensitivities](../raw/color.md#sensor-sensitivities) if it is there.
 
+**A whole RAW photo is green or magenta**
+: If the **WB** button is amber, the white balance saved in the file is [unusual](../raw/color.md#unusual-wb). Choose another one in the **WB** menu, such as **Daylight**. In **Camera RGB**, green is normal, because that mode has no white balance.
+
 **Rec.709 from sensor sensitivities is missing from the Values menu**
 : EXRay's data has no sensitivities for the camera, or the file has no mosaic. See [Which files have it](../raw/color.md#which-files-have-it).
 
@@ -54,6 +57,12 @@
 
 **A RAW photo is dark green when zoomed in**
 : This is the [mosaic](../raw/mosaic.md). Press `M` until the label in the corner of the image says `demosaiced`.
+
+**A Sigma X3F photo has a green or yellow cast**
+: The white balance isn't known, and Rec.709 [makes the error larger](../raw/color.md#foveon). Choose **Camera RGB × WB** in the **Values** menu.
+
+**A RAW photo looks too wide or too narrow**
+: The camera's photosites [aren't square](../background/formats.md#camera-raw). The info panel says so under **Pixel aspect**.
 
 **White clouds are pink in a RAW photo**
 : Green is [clipped](../guides/raw-exposure.md#read-the-histogram), while red and blue continue to rise after white balance.
