@@ -103,7 +103,19 @@ This is the calculation behind [Rebuilt](../raw/highlights.md) in the **Highligh
 
 **Clipped pixels.** A channel of a pixel is clipped if any of the photosites it was interpolated from is.
 
-**Surroundings.** In squares of 8 × 8 pixels, EXRay averages ln(*R*/*G*) and ln(*B*/*G*) of every fourth pixel that isn't clipped. The weight is the sixth power of the mean of the three channels, so the brightest pixels decide. Pixels with a mean under 0.1 are left out. Squares with too few bright pixels take over the color of larger squares around them, and the last resort is a neutral color. Neutral means gray in the as-shot balance, or in daylight if that balance is [unusual](../raw/color.md#unusual-wb).
+**Surroundings.** In squares of 8 × 8 pixels, EXRay averages ln(*R*/*G*) and ln(*B*/*G*) of every fourth pixel that isn't clipped. The weight is the sixth power of the mean of the three channels, so the brightest pixels decide. Pixels with a mean under 0.1 are left out. Squares with too few bright pixels take over the color of larger squares around them, and the last resort is a neutral color. This is only the fallback for the next step. Neutral means gray in the as-shot balance, or in daylight if that balance is [unusual](../raw/color.md#unusual-wb).
+
+**Spreading along smooth areas.** The two logarithms then spread from square to square with the recursive filter of [Gastal and Oliveira (2011)](https://doi.org/10.1145/2010324.1964964), which stops at edges. The distance between two neighboring squares is
+
+$$
+\frac{1}{r} + \left(\frac{\Delta}{0.15}\right)^2
+$$
+
+where Δ is the largest difference of ln *R*, ln *G* and ln *B* between their means, as recorded, and *r* is the reach in squares. Squaring the difference is our change, so that the slow gradients of a sky hardly count. Here the weight is the square of the mean of the three channels. A pixel where only blue is clipped still gives its *R*/*G*, and one where only red is clipped its *B*/*G*, both with a weight of 1.
+
+This is done with a reach of 128, 32 and 8 squares, which is 1024, 256 and 64 pixels. Each result fills in where the next, shorter one finds nothing, with a weight of 0.001. Fully clipped pixels use the longest reach, because their closest neighbors are often colored fringes. Pixels with one clipped channel use the color close by. With two, the color is a mix: the share of the longest reach is *u*/*L*ᵤ, explained below.
+
+The 0.15, the reaches and the weights were chosen with [19 photos that have darker frames](../raw/highlights.md#highlight-error).
 
 Light varies between blue and orange, but seldom between green and magenta. A green or magenta tint is more likely the color of another object, so only half of it is used:
 

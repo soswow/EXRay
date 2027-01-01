@@ -169,6 +169,27 @@ test('fully clipped areas take half of the color around them, without an edge', 
   for (let x = first - 3; x < first + 3; x++) at(x).forEach((v, c) => near(v, at(x + 1)[c], 0.04, `step at ${x}, channel ${c}`));
 });
 
+test('a clipped sky takes its color from the sky above it, not from the trees below', () => {
+  // The sky gets brighter toward the trees: first blue clips, then green too. The trees are much closer to most of it.
+  const W = 128, H = 512, clip = [2, 1, 1.3], sky = [0.7, 1, 1.4], tree = [0.5, 0.4, 0.2];
+  const data = new Float32Array(W * H * 4), mask = new Uint8Array(W * H);
+  const light = (y) => 0.8 + (0.6 * y) / 400;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x;
+    (y < 400 ? sky.map((c) => c * light(y)) : tree.map((c) => c * (1 + ((x * 7 + y * 3) % 5) / 2))).forEach((c, k) => {
+      data[p * 4 + k] = Math.min(c, clip[k]);
+      if (c >= clip[k]) mask[p] |= 1 << k;
+    });
+  }
+  const { plane } = hl.rebuildHighlights(data, mask, W, H, [1, 1], clip);
+  for (const y of [200, 300, 360, 390]) {
+    const p = y * W + 60, [r, g, b] = hl.unpackRgb(plane[p]);
+    assert.equal(mask[p], 6, 'green and blue are clipped');
+    // Somewhat paler than the sky really is, as red gets closer to its limit.
+    assert.ok(r / g < 0.85 && b / g > 1.15, `row ${y}: R/G ${r / g}, B/G ${b / g}`);
+  }
+});
+
 test('an unusual white balance in the file does not color the estimates', async () => {
   // The same wall, in a file that says gains of 1, 1, 1 (UniWB). Daylight is then taken for gray.
   const pixel = (x, y) => Math.min(LIMIT, Math.round(wall(x) * CAM[site(x, y)]));
@@ -233,4 +254,9 @@ test('the color of an area and its place on the gamut diagram are those drawn', 
   const [white, a, b] = [[rebuilt, dark], [rebuilt, clipped], [plain, clipped]].map(([img, rect]) => center(areaCloud(img, rect, 'uv', 1)));
   const from = (p) => Math.hypot(p[0] - white[0], p[1] - white[1]);
   assert.ok(from(a) < 0.3 * from(b), `${from(a)} and ${from(b)} cells from gray`);
+});
+
+test('a converted color whose terms cancel is 0, not a rounding rest', () => {
+  assert.notEqual(0.1 + 0.2 - 0.3, 0);
+  assert.deepEqual(hl.convertDrawn([0.1, 0.2, -0.3, 1, 0, 0, 0, 0, 1], [1, 1, 1]), [0, 1, 1]);
 });

@@ -3,7 +3,7 @@ import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { displayMatrix, lumaWeights, parseExrLayout, pixelTypeName, remapLayer } from './exr-header';
 import { canDecodeNatively, decodeNative } from './exr-decode';
 import { HistogramAccumulator } from './histogram';
-import { unpackRgb } from './highlights';
+import { convertDrawn, unpackRgb } from './highlights';
 import { decodeRaw, isExr, releaseRaw } from './raw-decode';
 import type { ChannelHistogram, ChannelKey, DecodedImage, ExrPart, RawModeId, ReleaseRaw, WorkerRequest, WorkerResponse } from './types';
 
@@ -217,9 +217,8 @@ function buildDrawnHistograms(
         continue;
       }
       put(hidden, other, data[i], data[i + 1], data[i + 2]);
-      const [r, g, b] = unpackRgb(packed);
-      if (m) put(drawn, other, m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b);
-      else put(drawn, other, r, g, b);
+      const v = unpackRgb(packed), [r, g, b] = m ? convertDrawn(m, v) : v;
+      put(drawn, other, r, g, b);
       other++;
     }
     for (const c of kept) c.acc.add(c.values, c.bits, 0, 1, same);

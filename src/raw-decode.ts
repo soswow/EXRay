@@ -13,7 +13,7 @@ import wasmUrl from '@colorhythm/libraw-wasm/libraw.wasm?url';
 import type { LibRaw as LibRawClass } from '@colorhythm/libraw-wasm';
 import { matchCamera, resolveFit, type CameraMatch } from './camera-fits';
 import { exactHistogram } from './histogram';
-import { clipLevel, clippedChannels, cutHighlights, rebuildHighlights, unpackRgb, type HighlightId } from './highlights';
+import { clipLevel, clippedChannels, convertDrawn, cutHighlights, rebuildHighlights, unpackRgb, type HighlightId } from './highlights';
 import { demosaic, FLIP_NAMES, lcm, maskedNoise, maskedRegions, minimalPeriod, orientCell, orientPixels, patternName, shiftCell, uprightOrigin, type MaskedNoise } from './raw-process';
 import { isRec709, LIGHTS } from './types';
 import type {
@@ -998,8 +998,7 @@ function drawClipped(u: Unpacked, id: HighlightId, d: Developed): RawClipped | n
     const m = d.matrix, w = d.lumaWeights;
     for (const packed of built.plane) {
       if (!packed) continue;
-      let [r, g, b] = unpackRgb(packed);
-      if (m) [r, g, b] = [m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b];
+      const v = unpackRgb(packed), [r, g, b] = m ? convertDrawn(m, v) : v;
       max = Math.max(max, r, g, b, w[0] * r + w[1] * g + w[2] * b);
     }
   }

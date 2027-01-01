@@ -31,8 +31,17 @@ export function unpackRgb(p: number): [number, number, number] {
 export function drawnRgb(clipped: { plane: Uint32Array | null; matrix: number[] | null } | null | undefined, p: number): [number, number, number] | null {
   const packed = clipped?.plane?.[p];
   if (!packed) return null;
-  const v = unpackRgb(packed), m = clipped!.matrix, [r, g, b] = v;
-  return m ? [m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b] : v;
+  const v = unpackRgb(packed), m = clipped!.matrix;
+  return m ? convertDrawn(m, v) : v;
+}
+
+/**
+ * A drawn color converted with the matrix `m`. Rounded to 2⁻²⁰, far finer than the packed values, so
+ * terms that cancel give 0. A rest such as 2e-16 would stretch the logarithmic axis of the histogram.
+ */
+export function convertDrawn(m: number[], [r, g, b]: [number, number, number]): [number, number, number] {
+  const row = (i: number) => Math.round((m[i] * r + m[i + 1] * g + m[i + 2] * b) * 2 ** 20) / 2 ** 20;
+  return [row(0), row(3), row(6)];
 }
 
 /** Fewer photosites than this at the top are no sign of a limit: they can be hot or tiny sparkles. */
@@ -110,27 +119,49 @@ interface ColorMap { w: number; h: number; r: Float32Array; b: Float32Array }
 
 /**
  * The color of the bright, unclipped pixels around each place: ln(R/G) and ln(B/G), relative to
- * `neutral`, on a grid of TILE px. Brighter pixels count more, as they are more likely the same
- * surface. Where a square has too few of them, wider ones take over, and a neutral last. `unit`
- * scales the values so that green clips at 1.
+ * `neutral`, on a grid of TILE px. It spreads along smooth areas and stops at edges, so a clipped sky
+ * takes the color of the sky further up and not that of the trees beside it. Where nothing can be
+ * reached this way, the nearest bright pixels give the color: where a square has too few of them,
+ * wider ones take over, and a neutral last. `unit` scales the values so that green clips at 1.
+ *
+ * `near` prefers the color close by, as a sky changes slowly over the image. `far` is an average over a
+ * wide area. It is for fully clipped places, whose immediate neighbors are often fringes or other things.
  */
-function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: number, neutral: [number, number], unit: number): ColorMap {
+function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: number, neutral: [number, number], unit: number): { far: ColorMap; near: ColorMap } {
   type Level = { w: number; h: number; s: Float32Array; r: Float32Array; b: Float32Array };
   const make = (w: number, h: number): Level => ({ w, h, s: new Float32Array(w * h), r: new Float32Array(w * h), b: new Float32Array(w * h) });
   const levels = [make(Math.ceil(W / TILE), Math.ceil(H / TILE))];
-  const [nr, nb] = neutral, base = levels[0];
+  const [nr, nb] = neutral, base = levels[0], tiles = base.w * base.h;
+  // For spreading: weight and weighted ln(R/G), the same for ln(B/G), and the mean R, G and B of each tile.
+  const flow = new Float32Array(tiles * 4), mean = new Float32Array(tiles * 3), count = new Float32Array(tiles);
   for (let y = 0; y < H; y += 2) {
     const row = Math.floor(y / TILE) * base.w;
     for (let x = 0; x < W; x += 2) {
-      const p = y * W + x;
-      if (mask[p]) continue;
+      const p = y * W + x, t = row + Math.floor(x / TILE), bits = mask[p];
       const r = data[p * 4] * nr * unit, g = data[p * 4 + 1] * unit, b = data[p * 4 + 2] * nb * unit, sum = r + g + b;
+      mean[t * 3] += r;
+      mean[t * 3 + 1] += g;
+      mean[t * 3 + 2] += b;
+      count[t]++;
+      // With only blue or only red clipped, the other ratio is still known.
+      if (bits === 4 && r > 0 && g > 0) {
+        flow[t * 4]++;
+        flow[t * 4 + 1] += Math.log(r / g);
+      } else if (bits === 1 && b > 0 && g > 0) {
+        flow[t * 4 + 2]++;
+        flow[t * 4 + 3] += Math.log(b / g);
+      }
+      if (bits) continue;
       // Under 1/10 of a clipped neutral, noise and other surfaces say more than the light does.
       if (sum < 0.3 || r < 0.01 || g < 0.01 || b < 0.01) continue;
-      const t = row + Math.floor(x / TILE), weight = (sum / 3) ** POWER;
+      const weight = (sum / 3) ** POWER, lr = Math.log(r / g), lb = Math.log(b / g), smooth = (sum / 3) ** 2;
       base.s[t] += weight;
-      base.r[t] += weight * Math.log(r / g);
-      base.b[t] += weight * Math.log(b / g);
+      base.r[t] += weight * lr;
+      base.b[t] += weight * lb;
+      flow[t * 4] += smooth;
+      flow[t * 4 + 1] += smooth * lr;
+      flow[t * 4 + 2] += smooth;
+      flow[t * 4 + 3] += smooth * lb;
     }
   }
   for (let l = base; l.w > 1 || l.h > 1; l = levels[levels.length - 1]) {
@@ -157,10 +188,79 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
     }
     wide = l;
   }
-  return wide;
+  for (let t = 0; t < tiles; t++) {
+    const n = Math.max(1, count[t]);
+    for (let c = 0; c < 4; c++) flow[t * 4 + c] /= n;
+    for (let c = 0; c < 3; c++) mean[t * 3 + c] = Math.log(Math.max(0.02, mean[t * 3 + c] / n));
+  }
+  // From far to near, each filling in where the next one finds nothing.
+  const maps = REACH.map((reach) => {
+    const some = spread(flow, mean, wide.w, wide.h, reach), map: ColorMap = { w: wide.w, h: wide.h, r: new Float32Array(tiles), b: new Float32Array(tiles) };
+    for (let t = 0; t < tiles; t++) {
+      map.r[t] = (some[t * 4 + 1] + FALLBACK * wide.r[t]) / (some[t * 4] + FALLBACK);
+      map.b[t] = (some[t * 4 + 3] + FALLBACK * wide.b[t]) / (some[t * 4 + 2] + FALLBACK);
+    }
+    return (wide = map);
+  });
+  return { far: maps[0], near: maps[maps.length - 1] };
+}
+
+/**
+ * Smooths the four values of each tile over `reach` tiles without crossing edges, which are steps in
+ * `guide`, the logarithm of its R, G and B. This is the recursive filter of Gastal and Oliveira,
+ * "Domain Transform for Edge-Aware Image and Video Processing" (2011), but a step counts by its square,
+ * so that a smooth gradient doesn't add up to an edge.
+ */
+function spread(from: Float32Array, guide: Float32Array, w: number, h: number, reach: number): Float32Array {
+  const values = from.slice();
+  // Moves tile `to` toward tile `next`; at their places in the array.
+  const mix = (v: Float32Array, to: number, next: number, a: number) => {
+    v[to] += a * (v[next] - v[to]);
+    v[to + 1] += a * (v[next + 1] - v[to + 1]);
+    v[to + 2] += a * (v[next + 2] - v[to + 2]);
+    v[to + 3] += a * (v[next + 3] - v[to + 3]);
+  };
+  const across = (i: number, j: number) => {
+    let step = 0;
+    for (let c = 0; c < 3; c++) step = Math.max(step, Math.abs(guide[i * 3 + c] - guide[j * 3 + c]));
+    return 1 / reach + (step / EDGE) ** 2;
+  };
+  const dx = new Float32Array(w * h), dy = new Float32Array(w * h);
+  for (let i = 0; i < dx.length; i++) {
+    if (i % w) dx[i] = across(i, i - 1);
+    if (i >= w) dy[i] = across(i, i - w);
+  }
+  // Several rounds, each over half the distance of the one before, to hide that color goes along rows
+  // and columns. Each round does both orders, as the last direction alone would leave streaks.
+  const ROUNDS = reach > 50 ? 5 : 3, turned = new Float32Array(values.length);
+  for (let round = 1; round <= ROUNDS; round++) {
+    const sigma = Math.sqrt(3 / (4 ** ROUNDS - 1)) * 2 ** (ROUNDS - round);
+    const kx = dx.map((d) => Math.exp((-Math.SQRT2 * d) / sigma)), ky = dy.map((d) => Math.exp((-Math.SQRT2 * d) / sigma));
+    const rows = (v: Float32Array) => {
+      for (let y = 0; y < h; y++) {
+        for (let i = y * w + 1; i < (y + 1) * w; i++) mix(v, i * 4, i * 4 - 4, kx[i]);
+        for (let i = (y + 1) * w - 2; i >= y * w; i--) mix(v, i * 4, i * 4 + 4, kx[i + 1]);
+      }
+    };
+    const columns = (v: Float32Array) => {
+      for (let i = w; i < w * h; i++) mix(v, i * 4, (i - w) * 4, ky[i]);
+      for (let i = w * (h - 1) - 1; i >= 0; i--) mix(v, i * 4, (i + w) * 4, ky[i + w]);
+    };
+    turned.set(values);
+    rows(values);
+    columns(values);
+    columns(turned);
+    rows(turned);
+    for (let i = 0; i < values.length; i++) values[i] = (values[i] + turned[i]) / 2;
+  }
+  return values;
 }
 /** How much more brighter pixels count, and how many pixels at the clip level outweigh the wider square. */
 const POWER = 6, ENOUGH = 4;
+/** How far color spreads along smooth areas, in tiles, and the step between two tiles that stops it, as a natural logarithm. */
+const REACH = [128, 32, 8], EDGE = 0.15;
+/** What the color from further away counts for, against color that spread to a place. */
+const FALLBACK = 1e-3;
 /** How much of the surroundings' green or magenta tint goes into the estimates. */
 const TINT = 0.5;
 /**
@@ -198,14 +298,16 @@ export function rebuildHighlights(
     for (let x = 0; x < W; x++) {
       const p = y * W + x, bits = mask[p];
       if (!bits) continue;
-      const [r, b] = sample(around, (x + 0.5) / TILE - 0.5, (y + 0.5) / TILE - 0.5);
+      // With two channels clipped, closer to what three get the closer the third is to its limit, so there
+      // is no edge where that one clips as well.
+      const left = bits === 6 ? 0 : bits === 5 ? 1 : bits === 3 ? 2 : -1;
+      const full = bits === 7 ? 1 : left < 0 ? 0 : Math.min(1, Math.max(0, data[p * 4 + left] / clip[left]));
+      const tx = (x + 0.5) / TILE - 0.5, ty = (y + 0.5) / TILE - 0.5;
+      const [fr, fb] = full > 0 ? sample(around.far, tx, ty) : [0, 0], [nr, nb] = full < 1 ? sample(around.near, tx, ty) : [0, 0];
+      const r = full * fr + (1 - full) * nr, b = full * fb + (1 - full) * nb;
       // Light varies from blue to orange, seldom from green to magenta; that part is mostly other surfaces.
       const tint = ((1 - TINT) * (r + b)) / 2;
-      // With two channels clipped, less color the closer the third is to its limit, so there is no edge
-      // where that one clips as well.
-      const left = bits === 6 ? 0 : bits === 5 ? 1 : bits === 3 ? 2 : -1;
-      const near = bits === 7 ? 1 : left < 0 ? 0 : Math.min(1, Math.max(0, data[p * 4 + left] / clip[left]));
-      const color = 1 - (1 - COLOR) * near;
+      const color = 1 - (1 - COLOR) * full;
       ratio[0] = Math.exp((r - tint) * color) / neutral[0];
       ratio[2] = Math.exp((b - tint) * color) / neutral[1];
       let level = 0, n = 0, least = 0;

@@ -74,13 +74,15 @@ The row **Highlights** in the info panel has the limits that were found, in DN, 
 
 **1. Find the limit.** A sensor's limit can be lower than the [white level](levels.md) in use. EXRay therefore looks at the photo itself: if a pile of photosites lies at the end of a color's counts, that is the limit. If there is no pile, photosites count as clipped from 0.5% below the white level. The info panel says which of the two was used.
 
-**2. Look at the color around it.** The ratios between red, green and blue are measured in the bright, unclipped pixels nearby. Brighter pixels count more, as they more likely belong to the same object. "Nearby" means squares of 8 × 8 pixels. Where a square has too few bright pixels, such as in the middle of a large clipped area, squares twice as wide take over, and so on. Each highlight therefore gets a color of its own.
+**2. Look at the color around it.** The ratios between red, green and blue are measured in the bright, unclipped pixels nearby. Brighter pixels count more, as they more likely belong to the same object. The color spreads from there into the clipped area, along smooth parts of the picture, and stops at edges. A clipped sky therefore takes the color of the sky further up, and not that of the trees below it. Where no color arrives this way, the closest bright pixels give it, whatever they belong to. Each highlight therefore gets a color of its own.
 
 **3. Calculate the missing channels.** The channels that aren't clipped give the brightness, and the ratios give the rest. In a neutral area, green gets the mean of red and blue after white balance.
 
-The pixels nearby can belong to something else, such as the trees below a clipped sky. Their color would leave green too low, and the sky pink. Green is therefore never lower than red and blue together suggest.
+The color can still come from something else, such as the leaves around a small gap of sky. It could leave green too low, and the sky pink. Green is therefore never lower than red and blue together suggest.
 
 **If all three channels are clipped, the brightness is unknown.** EXRay then draws the lowest brightness that is possible, with half of the color around it. The center of the sun therefore stays flat, and a large clipped area is usually drawn too dark.
+
+Light often gets brighter toward a clipped area, so we tested continuing that slope into it. In the photos with darker frames [below](#highlight-error), the slope at the edge said almost nothing about how bright the inside really was. Some areas came out closer, but others got a glow that wasn't there. EXRay therefore keeps the lowest brightness, which is at least a certain limit.
 
 It is only half of the color because the brightest things are often less colorful than what surrounds them. A clipped cloud isn't as blue as the sky beside it. If two channels are clipped, the color is reduced less, depending on how close the third one is to its limit. This avoids a visible edge where the third one clips too.
 
@@ -94,9 +96,9 @@ We can't compare an estimate with light that wasn't recorded. We therefore took 
 | Clipped channels | Error of green, in stops | Middle photo | Three quarters of the photos | Worst photo |
 | --- | --- | --- | --- | --- |
 | One or two | Median | 0.05 | up to 0.10 | 0.34 |
-| | 95% of the pixels are below | 0.17 | up to 0.32 | 1.54 |
-| All three | Median | 0.25 | up to 0.38 | 1.48 |
-| | 95% of the pixels are below | 0.67 | up to 0.88 | 2.53 |
+| | 95% of the pixels are below | 0.15 | up to 0.32 | 1.47 |
+| All three | Median | 0.26 | up to 0.39 | 1.50 |
+| | 95% of the pixels are below | 0.66 | up to 0.90 | 2.57 |
 
 The first two rows are from 51 of the photos and the others from 29, those with enough such pixels. We also used 19 of the 53 to choose the constants of the method, so other photos may do slightly worse. Repeat it with your own photos by running [highlight-error.mjs](code:scripts/highlight-error.mjs).
 
@@ -108,8 +110,13 @@ We also compared 19 overexposed photos with darker frames of the same scene, 2 t
 
 | Clipped channels | Color, rebuilt | Green, rebuilt | Green, as recorded |
 | --- | --- | --- | --- |
-| One | 0.04 · 0.13 · 0.17 | 0.04 · 0.07 · 0.32 | 0.08 · 0.14 · 0.49 |
-| Two | 0.10 · 0.24 · 0.32 | 0.05 · 0.14 · 0.23 | 0.22 · 0.48 · 1.06 |
-| All three | 0.13 · 0.31 · 0.39 | 0.07 · 0.65 · 1.88 | 0.96 · 1.75 · 3.08 |
+| One | 0.04 · 0.13 · 0.17 | 0.04 · 0.07 · 0.33 | 0.08 · 0.14 · 0.49 |
+| Two | 0.05 · 0.10 · 0.32 | 0.04 · 0.06 · 0.21 | 0.22 · 0.48 · 1.06 |
+| All three | 0.13 · 0.27 · 0.36 | 0.07 · 0.56 · 1.93 | 0.96 · 1.75 · 3.08 |
 
-These photos were also used to choose how much of the surrounding color fully clipped areas get. With all of it, the error of their color went up to 0.56 stops, mostly in clouds that came out too blue. With half of it, 12 of 18 photos got better and 3 got worse. The one that got clearly worse is a night scene. Run [highlight-brackets.mjs](code:scripts/highlight-brackets.mjs) to compare your own brackets.
+These photos were also used to choose the method. Two choices mattered most:
+
+- **Half of the surrounding color for fully clipped areas.** With all of it, the error of their color went up to 0.56 stops, mostly in clouds that came out too blue. With half of it, 12 of 18 photos got better and 3 got worse. The one that got clearly worse is a night scene.
+- **Color that stops at edges.** If the closest bright pixels always give the color instead, a clipped sky near the horizon can turn tan like the trees and the ground. Where two channels are clipped, stopping at edges lowered the middle error of the color from 0.24 to 0.10 stops. 13 of 17 photos got better and none got worse.
+
+ Run [highlight-brackets.mjs](code:scripts/highlight-brackets.mjs) to compare your own brackets.
