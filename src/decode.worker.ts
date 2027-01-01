@@ -19,6 +19,7 @@ ctx.onmessage = async (e) => {
     const image = await decode(req);
     const transfer: Transferable[] = [image.data.buffer];
     if (image.raw) transfer.push(image.raw.dn.buffer);
+    if (image.raw?.clipped?.plane) transfer.push(image.raw.clipped.plane.buffer);
     for (const h of Object.values(image.histograms)) {
       transfer.push(h.bins.buffer);
       if (h.negBins) transfer.push(h.negBins.buffer);

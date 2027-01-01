@@ -52,6 +52,12 @@ uniform highp usampler2D u_cfa; // R16UI raw integers, rows top-down
 uniform sampler2D u_cell;       // RGBA32F per CFA cell: color index, black level, scale
 uniform ivec2 u_period;
 
+// RAW: what is drawn in place of clipped highlights, as camera RGB × WB, or 0 for the recorded values.
+uniform sampler2D u_highlights; // RGB9_E5, rows bottom-up
+uniform bool u_replace;
+uniform mat3 u_fromCamera;      // to the RGB of u_img
+uniform bool u_hideOver;        // don't mark values above the window
+
 uniform vec3 c_under, c_over, c_nan, c_neg, c_gamut, c_hover;
 // RGB view: a channel below 0 while Y >= 0 is a color outside the primaries (out of gamut), and
 // only Y < 0 counts as negative. Off (camera RGB): any channel below 0 is below black.
@@ -133,7 +139,7 @@ ivec2 mosaicSite(vec2 ip, ivec2 d) {
 // Screen color of image pixel p (rows top-down).
 vec3 shade(ivec2 p) {
   ivec2 tc = ivec2(p.x, int(u_size.y) - 1 - p.y);
-  vec4 px;
+  vec4 px, recorded;
   int site = -1;
   float siteValue = 0.0;
   if (u_mosaic) {
@@ -147,7 +153,11 @@ vec3 shade(ivec2 p) {
       return vec3(0.045);
     }
   } else {
-    px = texelFetch(u_img, tc, 0);
+    px = recorded = texelFetch(u_img, tc, 0);
+    if (u_replace) {
+      vec3 drawn = texelFetch(u_highlights, tc, 0).rgb;
+      if (drawn.r + drawn.g + drawn.b > 0.0) px.rgb = u_fromCamera * drawn;
+    }
   }
 
   // The scalar that drives clipping, isolation and hover tests.
@@ -209,7 +219,7 @@ vec3 shade(ivec2 p) {
   if (special) mark = c_nan;  // shown even with Clipping off
   else if (u_clip) {
     if (negative) mark = c_neg;
-    else if (over) mark = c_over;
+    else if (over && !u_hideOver) mark = c_over;
     else if (under) mark = c_under;
     else if (gamut) mark = c_gamut;
   }
@@ -227,7 +237,7 @@ vec3 shade(ivec2 p) {
   if (u_hover[0].x <= u_hover[0].y) {
     // The channels the histogram counts, whatever the image view shows. Y and Rec.709 values are
     // the demosaiced image's also in the mosaic view.
-    vec4 stored = site < 0 ? px : texelFetch(u_img, tc, 0);
+    vec4 stored = site < 0 ? recorded : texelFetch(u_img, tc, 0);
     bool hit = u_hoverOn.x && inHover(0, dot(stored.rgb, u_weights));
     if (site >= 0 && u_hoverSites) hit = hit || (u_hoverOn[site + 1] && inHover(site + 1, siteValue));
     else for (int k = 0; k < 3; k++) hit = hit || (u_hoverOn[k + 1] && inHover(k + 1, stored[k]));
@@ -289,6 +299,10 @@ void main() {
   outColor = vec4(min(color, ${HDR_MAX}.0), 1.0);
 }`;
 
+const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+/** GLSL matrices are column-major; ours are row-major. */
+const columns = (m: number[]) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+
 const MODE = { log: 0, linear: 1, false: 2 } as const;
 const TRANSFER = { srgb: 0, bt1886: 1, g22: 2, none: 3 } as const;
 const CHANNEL = { rgb: 0, r: 1, g: 2, b: 3, l: 4, a: 5 } as const;
@@ -312,6 +326,9 @@ export class Renderer {
   private uniforms = new Map<string, WebGLUniformLocation | null>();
   private cfaTex: WebGLTexture;
   private cellTex: WebGLTexture;
+  private highTex: WebGLTexture;
+  /** What the highlight plane goes through to get to the image's RGB; null without a plane. */
+  private fromCamera: number[] | null = null;
   private period: [number, number] = [0, 0];
   private size: [number, number] = [0, 0];
   readonly maxTextureSize: number;
@@ -337,7 +354,9 @@ export class Renderer {
     this.lutTex = makeTexture(gl, gl.LINEAR);
     this.cfaTex = makeTexture(gl);
     this.cellTex = makeTexture(gl);
+    this.highTex = makeTexture(gl);
     this.setMosaic(null);
+    this.setHighlights(null);
     gl.bindVertexArray(gl.createVertexArray());
   }
 
@@ -369,6 +388,16 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.cellTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, m.cellW, m.cellH, 0, gl.RGBA, gl.FLOAT, m.cell);
+  }
+
+  /** What to draw in place of clipped highlights: see RawClipped. Null frees it. */
+  setHighlights(h: { width: number; height: number; plane: Uint32Array; matrix: number[] | null } | null) {
+    const gl = this.gl;
+    this.fromCamera = h && (h.matrix ?? IDENTITY);
+    h ??= { width: 1, height: 1, plane: new Uint32Array(1), matrix: null };
+    gl.bindTexture(gl.TEXTURE_2D, this.highTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB9_E5, h.width, h.height, 0, gl.RGB, gl.UNSIGNED_INT_5_9_9_9_REV, h.plane);
   }
 
   get hasMosaic() {
@@ -462,6 +491,12 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.cellTex);
     gl.uniform1i(this.u('u_cell'), 3);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, this.highTex);
+    gl.uniform1i(this.u('u_highlights'), 4);
+    gl.uniform1i(this.u('u_replace'), this.fromCamera ? 1 : 0);
+    gl.uniformMatrix3fv(this.u('u_fromCamera'), false, columns(this.fromCamera ?? IDENTITY));
+    gl.uniform1i(this.u('u_hideOver'), p.hideOver ? 1 : 0);
     gl.uniform1i(this.u('u_mosaic'), useMosaic ? 1 : 0);
     gl.uniform2i(this.u('u_period'), Math.max(1, this.period[0]), Math.max(1, this.period[1]));
 
@@ -494,9 +529,7 @@ export class Renderer {
     gl.uniform4iv(this.u('u_hoverOn'), ranges.map((r) => (r ? 1 : 0)));
     gl.uniform1i(this.u('u_hoverSites'), hoverSites ? 1 : 0);
     gl.uniform3f(this.u('u_weights'), weights[0], weights[1], weights[2]);
-    // GLSL matrices are column-major; toDisplay is row-major.
-    const m = toDisplay ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
-    gl.uniformMatrix3fv(this.u('u_toDisplay'), false, [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
+    gl.uniformMatrix3fv(this.u('u_toDisplay'), false, columns(toDisplay ?? IDENTITY));
     gl.uniform3fv(this.u('u_screenY'), SCREEN_Y[p.space]);
     // The marks are sRGB colors. The colormaps are too, but false color always gets an sRGB canvas.
     const mark = (k: keyof typeof CLIP_COLORS) => onScreen(CLIP_COLORS[k], p.space);

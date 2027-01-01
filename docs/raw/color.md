@@ -18,7 +18,7 @@ Camera RGB, Camera RGB × as-shot WB, and Linear Rec.709 primaries.
 
 The values as recorded, after subtracting black and dividing by the range of green. The picture looks green, because most sensors are more sensitive to green under common light.
 
-Use it to study the sensor. All three colors clip near 1 here.
+Use it to study the sensor. All three colors clip near 1 here, and the [**Highlights**](highlights.md) menu is hidden.
 
 ## Camera RGB × as-shot WB
 

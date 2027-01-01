@@ -65,7 +65,10 @@
 : The camera's photosites [aren't square](../background/formats.md#camera-raw). The info panel says so under **Pixel aspect**.
 
 **White clouds are pink in a RAW photo**
-: Green is [clipped](../guides/raw-exposure.md#read-the-histogram), while red and blue continue to rise after white balance.
+: Green is [clipped](../raw/highlights.md#why-white-turns-pink), while red and blue continue to rise after white balance. Choose **Rebuilt** or **White** in the **Highlights** menu.
+
+**Clipped highlights aren't marked in red**
+: They are drawn rebuilt or white. Choose **As recorded** in the [**Highlights**](../raw/highlights.md) menu.
 
 **It looks different from the same image in another program**
 : The other program probably applies a view transform or a tone curve, or takes the file to have other primaries. EXRay does neither.

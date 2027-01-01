@@ -325,28 +325,11 @@ export function shiftCell<T>(cell: T[], cw: number, ch: number, ox: number, oy: 
 // ---------- demosaic ----------
 
 /**
- * Generic bilinear-style demosaic that works for any CFA: each missing color is the mean of the
- * same-colored photosites in the 3×3 neighborhood (5×5 if there are none). For Bayer this is
- * exactly bilinear interpolation.
- *
- * `norm` holds the photosite values (rows top-down) at stride `inStride`, so it can live in the
- * output's alpha lane. Writes R, G, B of `out` (rows bottom-up unless `topDown`); alpha is left
- * for the caller.
+ * Which photosites make up each color of a demosaiced pixel, per CFA cell and color (cell * 3 + color):
+ * its own, else all of that color in the 3×3 neighborhood (5×5 if there are none).
  */
-export function demosaic(
-  norm: Float32Array,
-  inStride: number,
-  inOffset: number,
-  W: number,
-  H: number,
-  site: number[],
-  cw: number,
-  ch: number,
-  out: Float32Array,
-  topDown = false,
-) {
-  // Per cell and color: the neighbor offsets to average.
-  const offsets: { dx: number[]; dy: number[]; idx: Int32Array }[] = [];
+export function demosaicOffsets(site: number[], cw: number, ch: number): { dx: number[]; dy: number[] }[] {
+  const offsets: { dx: number[]; dy: number[] }[] = [];
   for (let cy = 0; cy < ch; cy++) {
     for (let cx = 0; cx < cw; cx++) {
       for (let k = 0; k < 3; k++) {
@@ -367,10 +350,35 @@ export function demosaic(
             }
           }
         }
-        offsets.push({ dx, dy, idx: Int32Array.from(dx.map((x, i) => (dy[i] * W + x) * inStride)) });
+        offsets.push({ dx, dy });
       }
     }
   }
+  return offsets;
+}
+
+/**
+ * Generic bilinear-style demosaic that works for any CFA: each missing color is the mean of the
+ * photosites that `demosaicOffsets` gives for it. For Bayer this is exactly bilinear interpolation.
+ *
+ * `norm` holds the photosite values (rows top-down) at stride `inStride`, so it can live in the
+ * output's alpha lane. Writes R, G, B of `out` (rows bottom-up unless `topDown`); alpha is left
+ * for the caller.
+ */
+export function demosaic(
+  norm: Float32Array,
+  inStride: number,
+  inOffset: number,
+  W: number,
+  H: number,
+  site: number[],
+  cw: number,
+  ch: number,
+  out: Float32Array,
+  topDown = false,
+) {
+  // Per cell and color: the neighbor offsets to average.
+  const offsets = demosaicOffsets(site, cw, ch).map(({ dx, dy }) => ({ dx, dy, idx: Int32Array.from(dx.map((x, i) => (dy[i] * W + x) * inStride)) }));
 
   // Sparse patterns may have no match within 5×5 even in the interior. Use the
   // wider edge search there too, instead of dividing by an empty neighbor count.

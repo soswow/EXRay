@@ -1,3 +1,5 @@
+import type { HighlightId } from './highlights';
+
 /** Channels we build histograms for. L is luminance computed from RGB. */
 export type ChannelKey = 'R' | 'G' | 'B' | 'L';
 export const CHANNEL_KEYS: ChannelKey[] = ['L', 'R', 'G', 'B'];
@@ -188,6 +190,8 @@ export interface RawOptions {
   crop: CropId;
   /** The white balance of the modes 'wb' and '709'. Mode 'fit' has `light` for that. */
   wb: WbId;
+  /** How clipped highlights are drawn. Only in the modes with white balance: see RawImage.clipped. */
+  highlights: HighlightId;
   /** The light that mode 'fit' takes its matrix for and, when it is picked, its white balance. */
   light: LightChoice;
   /** Mode 'fit': use the as-shot white balance with a picked light too, as Auto always does. */
@@ -247,6 +251,29 @@ export interface LevelCandidate<Id extends string> {
   detail?: string[];
 }
 
+export interface RawClipped {
+  /** The DN from which photosites count as clipped, per CFA cell (or channel), as in `cellColor`. */
+  cellLevel: number[];
+  /** The same per R, G, B (the lower of two greens), null for a color with none, and how it was found. */
+  levels: ({ dn: number; pile: boolean } | null)[];
+  /** How many photosites are clipped, of `of`. */
+  photosites: number;
+  of: number;
+  /**
+   * What to draw instead of the recorded values: packed camera RGB × WB (see highlights.ts) in the order
+   * of `data`, 0 where nothing changes. `matrix` then takes it to Rec.709 in the modes that have one.
+   * Null for 'recorded'.
+   */
+  plane: Uint32Array<ArrayBuffer> | null;
+  matrix: number[] | null;
+  /** For 'rebuilt': pixels with one, two and three clipped channels. */
+  pixels: [number, number, number] | null;
+  /** Where the first channel clips, in displayed units: white, for 'white'. */
+  limit: number;
+  /** The largest value drawn from `plane`, in any channel. */
+  max: number;
+}
+
 export interface RawImage {
   mode: RawModeId;
   /** The modes this file can be shown in. */
@@ -283,6 +310,11 @@ export interface RawImage {
    * (white − black) × scale among its photosites, with that photosite's levels in DN.
    */
   clip: ({ value: number; white: number; black: number } | null)[];
+  /**
+   * The photosites at the sensor's limit, and what is drawn in their place. Null when there are none,
+   * in mode 'cam', where a clipped white looks white as it is, and for LibRaw's own output.
+   */
+  clipped: RawClipped | null;
   /** The levels and area actually used. */
   options: RawOptions;
   /** The black used when none is picked: the masked-border mean when within 1 DN of LibRaw's, else LibRaw's. */

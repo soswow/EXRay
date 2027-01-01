@@ -108,6 +108,8 @@ export interface DisplayParams {
    * code value 1, instead of clipping. Never set for log and false color, or for the histogram.
    */
   hdr: boolean;
+  /** Don't mark values above the window: they are highlights whose clipping the picture hides on purpose. */
+  hideOver?: boolean;
 }
 
 /**

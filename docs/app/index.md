@@ -11,8 +11,8 @@ EXRay with a RAW file open. Some controls appear only for files that need them.
 
 1. **Open file** (`O`). See [Opening files](opening.md).
 2. For RAW files, the **Values** menu, which sets how sensor values become [RGB](../raw/color.md). Beside it is the [**WB**](../raw/color.md#wb) menu for the white balance. With **Rec.709 from sensor sensitivities**, it is replaced by the [**Light**](../raw/color.md#light) menu. For EXR files, the [Layer](viewing.md#parts-and-layers) menu is here, and the Part menu to its left.
-3. RAW only: show the [mosaic](../raw/mosaic.md) or the demosaiced image.
-4. RAW only: the **Levels** menu, which sets the [black level, white level](../raw/levels.md#change-the-levels) and [sensor area](../raw/areas.md). When you change one of them, the button names it.
+3. RAW only: show the [mosaic](../raw/mosaic.md) or the demosaiced image. If the photo has [clipped highlights](../raw/highlights.md), the **Highlights** menu follows.
+4. RAW only: the **Levels** menu at the end of this group, which sets the [black level, white level](../raw/levels.md#change-the-levels) and [sensor area](../raw/areas.md). When you change one of them, the button names it.
 5. The three [display modes](display.md): **Log₂**, **Linear** and **False color**.
 6. The options of the display mode, which change with it, the [Gamut](display.md#screen-gamut) menu and [HDR](display.md#hdr).
 7. The [channel](viewing.md#channels) shown: all colors, luminance or one channel.
@@ -42,4 +42,4 @@ Most controls have a tooltip that explains them. Hold the cursor over a button t
 
 ## What EXRay remembers
 
-The display settings, the **Values** mode you chose for RAW files, the layout and the last choice between **Auto** and **Full** are kept in the browser's local storage and used the next time. Color samples are stored there too, by file name. The images themselves are never stored.
+The display settings, the **Values** mode and the **Highlights** you chose for RAW files, the layout and the last choice between **Auto** and **Full** are kept in the browser's local storage and used the next time. Color samples are stored there too, by file name. The images themselves are never stored.

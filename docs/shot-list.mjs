@@ -30,7 +30,7 @@ const picture = {
 const PANEL = { info: true, infoWidth: 400 };
 const TALL = [1280, 1800];
 /** For RAW files, so that their toolbar stays on one line with the longest labels, without the Light menu. */
-const WIDE = [1520, 900];
+const WIDE = [1680, 900];
 /** Part of the info panel, from one heading to another. */
 const info = (from, to) => ({ settings: PANEL, size: TALL, clip: (p) => p.section(from, to) });
 const area = (name, x, y, r = 7) => ({ name, rect: { x0: x - r, y0: y - r, x1: x + r, y1: y + r }, corner: [true, true] });
@@ -207,13 +207,19 @@ export const shots = [
   { name: 'raw-open', file: SPIDER, size: WIDE, settings: { mode: 'linear', rawModeChosen: '709', clip: false } },
   { name: 'raw-mode-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('layer', 620, 276) },
   { name: 'raw-wb-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('wb', 620, 520) },
-  { name: 'raw-light-menu', file: SPIDER, size: [1720, 900], settings: { mode: 'linear', rawModeChosen: 'fit' }, ...menu('light', 620, 480) },
+  { name: 'raw-light-menu', file: SPIDER, size: [1880, 900], settings: { mode: 'linear', rawModeChosen: 'fit' }, ...menu('light', 620, 480) },
   { name: 'raw-fit-info', file: SPIDER, size: TALL, settings: { ...PANEL, rawModeChosen: 'fit' }, clip: (p) => p.rows('Fitted matrix', 'Expected error') },
   { name: 'raw-sensor-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('sensor', 620, 230) },
   {
     name: 'raw-modes', file: SPIDER, size: [760, 1100], settings: { mode: 'linear', histHeight: 140, clip: false },
     frames: ['cam', 'wb', '709'].map((rawModeChosen) => ({ settings: { rawModeChosen }, ...picture })), width: 2000,
   },
+  { name: 'raw-highlights-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('highlights', 620, 290) },
+  {
+    name: 'highlights', file: SPIDER, size: [900, 900], settings: { mode: 'linear', rawModeChosen: '709', sensor: 'demosaic', histHeight: 140, clip: false },
+    frames: ['recorded', 'white', 'rebuilt'].map((highlights) => ({ settings: { highlights }, run: (p) => p.zoom(2749, 3364, 5), ...picture })), width: 2000,
+  },
+  { name: 'probe-highlights', file: SPIDER, settings: { mode: 'linear', sensor: 'demosaic' }, run: async (p) => { await p.zoom(2749, 3364, 24); await p.hover(2749, 3364); }, clip: '#probe' },
   {
     name: 'mosaic', file: SPIDER, size: [900, 900], settings: { mode: 'linear', histHeight: 140, clip: false },
     frames: [1, 8, 40].map((k) => ({ settings: {}, run: (p) => p.zoom(1703, 2718, k), ...picture })), width: 2000,

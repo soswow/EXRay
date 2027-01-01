@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test, { after, before } from 'node:test';
+import { createServer } from 'vite';
+import { dng } from './dng.mjs';
+
+// Clipped highlights: finding them, and what is drawn in their place.
+const wasm = readFileSync(createRequire(import.meta.url).resolve('@colorhythm/libraw-wasm/libraw.wasm'));
+const realFetch = globalThis.fetch;
+let server, decodeRaw, hl, id = 0;
+
+before(async () => {
+  server = await createServer({
+    logLevel: 'error',
+    server: { middlewareMode: true, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  globalThis.fetch = async () => new Response(wasm);
+  ({ decodeRaw } = await server.ssrLoadModule('./src/raw-decode.ts'));
+  hl = await server.ssrLoadModule('./src/highlights.ts');
+});
+after(async () => {
+  globalThis.fetch = realFetch;
+  await server.close();
+});
+
+const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol * Math.abs(b), `${what ?? ''} ${a}, expected ${b}`);
+
+test('packed colors are good to 1 in 500 of the largest channel', () => {
+  for (const rgb of [[1, 1, 1], [1.678, 1.465, 1.254], [0.001, 0.5, 7.99], [511.4, 0, 3], [2 ** -12, 0, 0], [0.99951, 1, 0.2]]) {
+    const got = hl.unpackRgb(hl.packRgb(...rgb)), tol = Math.max(...rgb) / 500;
+    got.forEach((v, c) => assert.ok(Math.abs(v - rgb[c]) <= tol, `${rgb} → ${got}`));
+  }
+  assert.equal(hl.packRgb(0, 0, 0), 0);
+  assert.equal(hl.packRgb(-1, 0, 0), 0);
+});
+
+test('the clip level is the pile at the end of the counts, wherever it is', () => {
+  const counts = (end, pile, upTo = end) => {
+    const h = new Uint32Array(65536);
+    for (let v = 200; v <= upTo; v++) h[v] = 20;
+    h[end] += pile;
+    return h;
+  };
+  // Below, at and above the white level in use.
+  for (const end of [15300, 16383, 16900]) {
+    const l = hl.clipLevel(counts(end, 100000), 512, 16383);
+    assert.ok(l.pile && l.dn <= end && l.dn >= end - 170, `${end}: ${JSON.stringify(l)}`);
+  }
+  assert.equal(hl.clipLevel(counts(9000, 0), 512, 16383), null, 'nothing near the white level');
+  assert.equal(hl.clipLevel(counts(9000, 100000), 512, 16383), null, 'a bright flat area far below it');
+  // A few at the white level, too few for a pile.
+  const few = counts(16383, 5, 12000);
+  assert.deepEqual(hl.clipLevel(few, 512, 16383), { dn: Math.ceil(16383 - 0.005 * (16383 - 512)), pile: false });
+  // Counts that run on far above the white level: the level is too low, and nothing clips.
+  assert.equal(hl.clipLevel(counts(16000, 0), 512, 12000), null);
+});
+
+// A gray wall, brighter to the right. Green clips at x = 32 and would go on to twice the limit. CAM is
+// what the sensor sees of gray, so the as-shot gains are its inverse. The matrix agrees with it: where it
+// doesn't, the white balance counts as unusual and daylight is taken for gray.
+const LIMIT = 65535, CAM = [0.6, 1, 0.5];
+const MATRIX = [0.6, 0, 0, 0, 1, 0, 0, 0, 0.5].map((v) => v * 10000);
+const wall = (x) => (LIMIT * 2 * (x + 0.5)) / 64;
+const site = (x, y) => (y % 2 === 0 ? (x % 2 === 0 ? 0 : 1) : x % 2 === 0 ? 1 : 2);
+const photo = (k = CAM) => dng({ neutral: CAM, matrix: MATRIX, pixel: (x, y) => Math.min(LIMIT, Math.round(wall(x) * k[site(x, y)])) });
+const open = (mode, options, k) => decodeRaw(photo(k), ++id, mode, options);
+const drawn = (r, x, y = 30) => {
+  const p = r.raw.clipped.plane[(r.height - 1 - y) * r.width + x];
+  return p ? hl.unpackRgb(p) : null;
+};
+
+test('a clipped channel is estimated from the others, and the recorded values stay', async () => {
+  const r = await open('wb'), c = r.raw.clipped;
+  assert.equal(r.raw.options.highlights, 'rebuilt');
+  assert.equal(c.matrix, null);
+  assert.equal(drawn(r, 20), null, 'not clipped');
+  // Only green is clipped at 40 and 45, red too at 60.
+  for (const x of [40, 45, 60]) for (const v of drawn(r, x)) near(v, wall(x) / LIMIT, 0.01, `at ${x}`);
+  assert.ok(c.pixels[0] > 0 && c.pixels[1] > 0 && c.pixels[2] === 0, `${c.pixels}`);
+  // Red isn't clipped there, and is drawn as recorded.
+  const i = ((r.height - 1 - 30) * r.width + 40) * 4;
+  near(drawn(r, 40)[0], r.data[i], 0.004, 'red');
+  near(r.data[i + 1], 1, 0.001, 'the recorded green');
+  const plain = await open('wb', { highlights: 'recorded' });
+  assert.equal(plain.raw.clipped.plane, null);
+  assert.equal(plain.raw.clipped.photosites, c.photosites);
+  assert.deepEqual(plain.data, r.data);
+  assert.deepEqual(plain.photositeHistograms.G.stats, r.photositeHistograms.G.stats);
+});
+
+test('white cuts all channels where the first one clips', async () => {
+  const r = await open('wb', { highlights: 'white' }, [0.9, 1, 0.95]), c = r.raw.clipped;
+  near(c.limit, Math.min(...r.raw.clip.map((k) => k.value)), 0.02, 'limit');
+  for (const v of drawn(r, 60)) near(v, c.limit, 0.004);
+});
+
+test('there is nothing to rebuild in camera RGB, and where nothing clips', async () => {
+  assert.equal((await open('cam')).raw.clipped, null);
+  assert.equal((await decodeRaw(dng({ pixel: () => 20000 }), ++id, 'wb')).raw.clipped, null);
+});
+
+test('the chosen white balance scales the estimate like a recorded value', async () => {
+  // Estimates are made from ratios, so gains on the input come out as the same gains on the output.
+  const W = 64, H = 64, v = (x, k) => Math.min(k === 1 ? 1 : 9, (2 * (x + 0.5) * CAM[k]) / 64);
+  const make = (gr, gb) => {
+    const data = new Float32Array(W * H * 4), mask = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const p = y * W + x;
+      data.set([v(x, 0) * gr, v(x, 1), v(x, 2) * gb, 1], p * 4);
+      if (v(x, 1) >= 1) mask[p] = 2;
+    }
+    return hl.rebuildHighlights(data, mask, W, H, [2 / gr, 1.5 / gb], [gr, 1, gb]).plane;
+  };
+  const a = make(1, 1), b = make(2.4, 0.7), p = 30 * W + 50;
+  const [r1, g1, b1] = hl.unpackRgb(a[p]), [r2, g2, b2] = hl.unpackRgb(b[p]);
+  near(g2, g1, 0.01);
+  near(r2, r1 * 2.4, 0.01);
+  near(b2, b1 * 0.7, 0.01);
+});
+
+test('a clipped sky above trees does not turn pink', () => {
+  // Blue sky, brighter toward the horizon, where only red isn't clipped. The nearest unclipped pixels are warm trees.
+  const W = 64, H = 128, data = new Float32Array(W * H * 4), mask = new Uint8Array(W * H), clip = [2, 1, 1.3];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x, v = 1 + y / 100;
+    const rgb = y < 32 ? [0.5, 0.4, 0.2] : [0.8 * v, 1.05 * v, 1.35 * v];
+    rgb.forEach((c, k) => {
+      data[p * 4 + k] = Math.min(c, clip[k]);
+      if (c >= clip[k]) mask[p] |= 1 << k;
+    });
+  }
+  const { plane } = hl.rebuildHighlights(data, mask, W, H, [1, 1], clip);
+  for (const y of [34, 60, 100, 120]) {
+    const p = y * W + 30, [r, g, b] = hl.unpackRgb(plane[p]);
+    assert.equal(mask[p], 6, 'green and blue are clipped');
+    assert.ok(g >= 0.95 * Math.sqrt(r * b), `row ${y}: ${[r, g, b]}`);
+  }
+});
+
+test('an unusual white balance in the file does not color the estimates', async () => {
+  // The same wall, in a file that says gains of 1, 1, 1 (UniWB). Daylight is then taken for gray.
+  const pixel = (x, y) => Math.min(LIMIT, Math.round(wall(x) * CAM[site(x, y)]));
+  const r = await decodeRaw(dng({ neutral: [1, 1, 1], matrix: MATRIX, pixel }), ++id, 'wb');
+  const [red, green, blue] = drawn(r, 45);
+  near(green, wall(45) / LIMIT, 0.05, 'green');
+  near(red / green, CAM[0], 0.05);
+  near(blue / green, CAM[2], 0.05);
+});

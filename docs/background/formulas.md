@@ -1,6 +1,6 @@
 # Formulas
 
-This page has the exact arithmetic between a file and the screen. The source code is the final reference: [display.ts](code:src/display.ts), [renderer.ts](code:src/renderer.ts), [gamut.ts](code:src/gamut.ts), [raw-process.ts](code:src/raw-process.ts) and [color-fit.mjs](code:scripts/color-fit.mjs).
+This page has the exact arithmetic between a file and the screen. The source code is the final reference: [display.ts](code:src/display.ts), [renderer.ts](code:src/renderer.ts), [gamut.ts](code:src/gamut.ts), [raw-process.ts](code:src/raw-process.ts), [highlights.ts](code:src/highlights.ts) and [color-fit.mjs](code:scripts/color-fit.mjs).
 
 In the formulas, *v* is a value, and *lo* and *hi* are the ends of the [window](../app/window.md).
 
@@ -93,6 +93,39 @@ $$
 $$
 \text{Engineering DR} = \log_2 \frac{\text{white} - \text{black}}{\sigma}
 $$
+
+(rebuilt-highlights)=
+## Rebuilt highlights
+
+This is the calculation behind [Rebuilt](../raw/highlights.md) in the **Highlights** menu. It happens after white balance and demosaicing, and before the matrix. The constants were chosen with 19 photos, by [lowering the limit](../raw/highlights.md#highlight-error) artificially.
+
+**Limit.** For each color, EXRay counts how many photosites have each DN. Up to 7 photosites at the very top are ignored, since they may be hot. There is a pile if the last 1% of the range, from black to white, has at least 64 photosites and more than 4 times as many as an average 1% of the range just below. The data also has to reach 85% of the range. Everything in this last 1% is then clipped. Without a pile, the limit is 0.5% of the range below the white level, unless the data goes on more than 3% above white.
+
+**Clipped pixels.** A channel of a pixel is clipped if any of the photosites it was interpolated from is.
+
+**Surroundings.** In squares of 8 × 8 pixels, EXRay averages ln(*R*/*G*) and ln(*B*/*G*) of every fourth pixel that isn't clipped. The weight is the sixth power of the mean of the three channels, so the brightest pixels decide. Pixels with a mean under 0.1 are left out. Squares with too few bright pixels take over the color of larger squares around them, and the last resort is a neutral color. Neutral means gray in the as-shot balance, or in daylight if that balance is [unusual](../raw/color.md#unusual-wb).
+
+Light varies between blue and orange, but seldom between green and magenta. A green or magenta tint is more likely the color of another object, so only half of it is used:
+
+$$
+q_R = \frac{R}{G}\, e^{-s/4},\quad q_G = 1,\quad q_B = \frac{B}{G}\, e^{-s/4},\qquad s = \ln\frac{R}{G} + \ln\frac{B}{G}
+$$
+
+**Estimate.** With the channels *u* that aren't clipped, a clipped channel *c* becomes
+
+$$
+c = q_c \cdot \operatorname{mean}_u \frac{u}{q_u}
+$$
+
+A clipped green is also at least
+
+$$
+\sqrt{\frac{R}{q_R} \cdot \frac{B}{q_B}}
+$$
+
+with the *R* and *B* that result from the step before. This matters when only red or only blue isn't clipped and the surroundings have another color. No clipped channel is less than the recorded value, or more than 8 times the limit. If all three are clipped, the largest of the three *u* / *q*ᵤ takes the place of the mean. The results are stored with 9 bits for each channel and a shared exponent, which rounds them to about 1/500 of the largest channel.
+
+**White** cuts all channels at the lowest of the three limits after white balance.
 
 (fitted-camera-matrices)=
 ## Fitted camera matrices

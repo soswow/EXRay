@@ -188,6 +188,8 @@ export class HistogramView {
       floor = Math.min(floor, st.neg ? st.minNeg : st.zero ? 0 : Infinity, h.exact?.values[0] ?? Infinity);
     }
     this.floor = Math.min(floor, minPos);
+    // Rebuilt highlights aren't counted, but the window has to reach them.
+    if (max > 0) max = Math.max(max, img.raw?.clipped?.max ?? 0);
     this.bounds = Number.isFinite(minPos) ? { floor: this.floor, minPos, max } : null;
     this.computeExtent();
     [this.v0, this.v1] = this.focus;

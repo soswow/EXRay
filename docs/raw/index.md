@@ -49,6 +49,9 @@ The info panel prints this formula with the numbers for your file, and the probe
 **Clip points**
 : The value at which each color reaches its white level. Red and blue clip above 1 after white balance.
 
+**Highlights**
+: Only if something is clipped: the limits found in the photo, and how the [clipped highlights](highlights.md) are drawn.
+
 **Quantization**
 : The number of stops from one DN above black to white. This is a limit of the number format, and noise usually sets a tighter one.
 
@@ -77,4 +80,4 @@ In the Rec.709 modes, every value is a mixture of three colors, so there is no D
 
 ## What EXRay leaves out
 
-There is no lens correction, noise reduction, sharpening, tone curve or highlight reconstruction. Your photo will look different from the camera's JPEG or a picture from a RAW developer.
+There is no lens correction, noise reduction, sharpening or tone curve. [Clipped highlights](highlights.md) are rebuilt in the picture, but not in the numbers. Your photo will look different from the camera's JPEG or a picture from a RAW developer.

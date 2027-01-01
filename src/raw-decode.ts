@@ -13,6 +13,7 @@ import wasmUrl from '@colorhythm/libraw-wasm/libraw.wasm?url';
 import type { LibRaw as LibRawClass } from '@colorhythm/libraw-wasm';
 import { matchCamera, resolveFit, type CameraMatch } from './camera-fits';
 import { exactHistogram } from './histogram';
+import { clipLevel, clippedChannels, cutHighlights, rebuildHighlights, unpackRgb, type HighlightId } from './highlights';
 import { demosaic, FLIP_NAMES, lcm, maskedNoise, maskedRegions, minimalPeriod, orientCell, orientPixels, patternName, shiftCell, uprightOrigin, type MaskedNoise } from './raw-process';
 import { isRec709, LIGHTS } from './types';
 import type {
@@ -23,6 +24,7 @@ import type {
   ExrAttribute,
   LevelCandidate,
   RawArea,
+  RawClipped,
   RawImage,
   RawModeId,
   RawOptions,
@@ -850,8 +852,14 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
     }
   }
 
-  if (isRec709(mode)) {
-    const m = mode === 'fit' ? fit!.matrix : u.rgbCam;
+  const matrix = !isRec709(mode) ? null : mode === 'fit' ? fit!.matrix : u.rgbCam;
+  const highlights = opts.highlights ?? 'rebuilt';
+  // In camera RGB a clipped white is white as it is, and LibRaw's output no longer shows what clipped.
+  const clipped = mode === 'cam' || !u.fileIntegers ? null
+    : drawClipped(u, highlights, { dn, data, W, H, cellW, cellH, color: oColor, black: oBlack, scale: oScale, white: oWhite, counts, cellColor, cellBlack, cellWhite, wb, matrix, lumaWeights });
+
+  if (matrix) {
+    const m = matrix;
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i], g = data[i + 1], b = data[i + 2];
       data[i] = m[0] * r + m[1] * g + m[2] * b;
@@ -888,7 +896,8 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
       cellWhite: oWhite,
       ref,
       clip,
-      options: { black: blackId, white: whiteId, crop: area.id, wb: chosen.id, light, keepWb },
+      clipped,
+      options: { black: blackId, white: whiteId, crop: area.id, wb: chosen.id, light, keepWb, highlights },
       defaultBlack: defaultBlack(u),
       blacks: u.blacks,
       whites,
@@ -922,3 +931,88 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
   };
 }
 
+
+/** What develop has worked out when the highlights are due. `counts` and the `cell…` lists are in sensor orientation, the rest upright. */
+interface Developed {
+  dn: Uint16Array;
+  /** Demosaiced camera RGB × WB. */
+  data: Float32Array;
+  W: number;
+  H: number;
+  cellW: number;
+  cellH: number;
+  color: number[];
+  black: number[];
+  scale: number[];
+  white: number[];
+  counts: Uint32Array[];
+  cellColor: number[];
+  cellBlack: number[];
+  cellWhite: number[];
+  wb: [number, number, number];
+  matrix: number[] | null;
+  lumaWeights: [number, number, number];
+}
+
+/** Finds the clipped photosites, and what to draw in their place. Null when there are none. */
+function drawClipped(u: Unpacked, id: HighlightId, d: Developed): RawClipped | null {
+  const chOf = (c: number) => (c === 3 ? 1 : c), { W, H } = d;
+  // Per CFA color, so that the cells of a large pattern (X-Trans) share one level.
+  const byColor = [0, 1, 2, 3].map((c) => {
+    const cells = d.cellColor.flatMap((k, i) => (k === c ? [i] : []));
+    if (!cells.length) return null;
+    const all = new Uint32Array(65536);
+    for (const i of cells) for (let v = 0; v < all.length; v++) all[v] += d.counts[i][v];
+    const level = clipLevel(all, d.cellBlack[cells[0]], d.cellWhite[cells[0]]);
+    let n = 0;
+    if (level) for (let v = level.dn; v < all.length; v++) n += all[v];
+    return level && { ...level, n };
+  });
+  const photosites = byColor.reduce((n, l) => n + (l?.n ?? 0), 0);
+  if (!photosites) return null;
+  const cellLevel = d.color.map((c) => byColor[c]?.dn ?? 65536);
+
+  const site = d.color.map(chOf);
+  let mask: Uint8Array;
+  if (u.kind === 'cfa') mask = clippedChannels(d.dn, W, H, site, d.cellW, d.cellH, cellLevel)!;
+  else {
+    mask = new Uint8Array(W * H);
+    for (let y = 0, i = 0; y < H; y++) {
+      for (let x = 0, p = (H - 1 - y) * W; x < W; x++, p++, i += 3) {
+        mask[p] = (d.dn[i] >= cellLevel[0] ? 1 : 0) | (d.dn[i + 1] >= cellLevel[1] ? 2 : 0) | (d.dn[i + 2] >= cellLevel[2] ? 4 : 0);
+      }
+    }
+  }
+  // Where each channel clips, in displayed units; a channel that doesn't clip here, at its white level.
+  const clipAt = [0, 1, 2].map((k) =>
+    Math.min(...d.color.flatMap((c, i) => (chOf(c) === k ? [((byColor[c]?.dn ?? d.white[i]) - d.black[i]) * d.scale[i]] : []))));
+  const limit = Math.min(...clipAt);
+
+  let plane: Uint32Array<ArrayBuffer> | null = null, pixels: RawClipped['pixels'] = null, max = 0;
+  if (id === 'white') plane = cutHighlights(d.data, W, H, limit);
+  else if (id === 'rebuilt') {
+    // A gray under the light of the photo, whatever balance is applied: an unusual one in the file says nothing about it.
+    const gray = (u.wbOdd !== null && u.wbs.find((c) => c.id === 'libraw')?.gains) || u.wb;
+    const built = rebuildHighlights(d.data, mask, W, H, [gray[0] / d.wb[0], gray[2] / d.wb[2]], clipAt);
+    ({ plane, pixels } = built);
+    const m = d.matrix, w = d.lumaWeights;
+    for (const packed of built.plane) {
+      if (!packed) continue;
+      let [r, g, b] = unpackRgb(packed);
+      if (m) [r, g, b] = [m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b];
+      max = Math.max(max, r, g, b, w[0] * r + w[1] * g + w[2] * b);
+    }
+  }
+  const lower = (a: typeof byColor[number], b: typeof byColor[number]) => (a && b ? (a.dn <= b.dn ? a : b) : a ?? b);
+  return {
+    cellLevel,
+    levels: [byColor[0], lower(byColor[1], byColor[3]), byColor[2]].map((l) => l && { dn: l.dn, pile: l.pile }),
+    photosites,
+    of: d.dn.length,
+    plane,
+    matrix: d.matrix,
+    pixels,
+    limit,
+    max,
+  };
+}

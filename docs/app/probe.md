@@ -52,7 +52,13 @@ This is what EXRay asks the browser for. The screen may [show less](display.md#w
 **demosaiced**
 : The three values of the finished pixel. Each one says whether it is the **photosite** itself or **interpolated** from its neighbors. After conversion to Rec.709, they are all **mixed**. Interpolated values are never given as DN, because no photosite recorded them.
 
+**clipped**
+: A photosite at the limit of the sensor is part of this value, so the true one is higher. In the Rec.709 modes, the line names the camera's channels that are clipped.
+
 **Y … est. luminance**
 : An estimate. [Turning sensor values into RGB](../raw/color.md) explains why it can't be more than that.
+
+**rebuilt** or **cut to**
+: What is drawn instead of the values above, if the pixel has [clipped highlights](../raw/highlights.md). The sign ≈ marks an estimate. A dash means that the recorded values are drawn. The line appears only in photos that have such pixels, and the lines below it follow the color that is drawn.
 
 When the mosaic is shown, the probe leaves out the demosaiced values, because they aren't on the screen.

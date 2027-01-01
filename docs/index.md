@@ -106,6 +106,7 @@ From sensor to value <raw/index>
 raw/levels
 raw/areas
 raw/color
+raw/highlights
 raw/mosaic
 raw/noise
 ```

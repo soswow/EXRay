@@ -16,7 +16,7 @@ Chromaticity
 : The kind of a color without its brightness, given by two coordinates such as x and y or u′ and v′.
 
 Clipping
-: Cutting off values at a limit. A sensor clips light that is too strong, and a window clips values for display.
+: Cutting off values at a limit. A sensor clips light that is too strong, and a window clips values for display. EXRay can [estimate](../raw/highlights.md) what the sensor cut off.
 
 Deep image
 : An EXR with several samples at different depths in one pixel.

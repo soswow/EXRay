@@ -13,7 +13,9 @@ import { GroupPicker, iconSvg, moveInMenu, Picker, placeMenu, type PickItem } fr
 import { Renderer, type HoverRanges } from './renderer';
 import { SampleOverlay, type PlacedSample } from './sample-overlay';
 import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
-import { isRec709, LIGHTS, RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type LightChoice, type LightId, type RawFit, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse, type WbId } from './types';
+import { unpackRgb, type HighlightId } from './highlights';
+import { demosaicOffsets } from './raw-process';
+import { isRec709, LIGHTS, RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type LightChoice, type LightId, type RawClipped, type RawFit, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse, type WbId } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -86,6 +88,8 @@ let hover: HoverRanges | null = null;
 /** RAW sensor view: the mosaic of photosites, the demosaiced image, or the mosaic once zoomed in. */
 type SensorView = 'auto' | 'demosaic' | 'mosaic';
 let sensorView: SensorView = pick('sensor', oneOf<SensorView>(['auto', 'mosaic', 'demosaic']), 'auto');
+/** RAW: how clipped highlights are drawn. A taste, not a property of one file, so it is kept for the next one. */
+let highlights: HighlightId = pick('highlights', oneOf<HighlightId>(['rebuilt', 'white', 'recorded']), 'rebuilt');
 /** CSS px per photosite at which 'auto' switches to the mosaic. */
 const MOSAIC_ZOOM = 4;
 /** RAW: the mode a newly opened RAW file is decoded in (the last one picked). A file that can't have it is shown in another. */
@@ -247,6 +251,7 @@ function saveSettings() {
     screen: screenChoice,
     hdr: hdrOn,
     sensor: sensorView,
+    highlights,
     rawModeChosen: rawModeChosen ?? undefined,
     windowFit,
     histX: xScaleChosen,
@@ -295,6 +300,15 @@ const lightName = (id: LightId) => LIGHTS.find((l) => l.id === id)!.short;
 /** The space the image's colors are converted to. Without primaries there is nothing to convert: sRGB code values, as they are. */
 const spaceOf = (img: DecodedImage): ScreenSpace => (hasPrimaries(img) ? screenSpace() : 'srgb');
 /**
+ * RAW: the picture hides clipping (rebuilt or white highlights), so the red marks don't cover it, as
+ * long as the window reaches up to where the sensor clips, or as far as Auto puts it. Below that,
+ * red says what it always says: above the window. The mosaic shows the recorded values, with marks.
+ */
+const overHidden = () => {
+  const c = image?.raw?.clipped;
+  return !!c?.plane && !mosaicShown() && params.hi >= Math.min(c.limit, autoRange(image!)?.[1] ?? Infinity) * (1 - 1e-6);
+};
+/**
  * The display settings as drawn: three-channel data has no luminance to take the log of, and only
  * the RGB view of the finished image needs more than sRGB (grays, colormaps and photosites don't).
  */
@@ -303,6 +317,7 @@ const drawParams = (img: DecodedImage): DisplayParams => ({
   logOf: dataRgb(img) ? 'channel' : params.logOf,
   space: colorsShown() && !mosaicShown() ? spaceOf(img) : 'srgb',
   hdr: hdrShown(),
+  hideOver: overHidden(),
 });
 
 // Start the mosaic on a whole device pixel so a whole zoom never splits a photosite.
@@ -398,7 +413,7 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
     if (id !== loads) return;
     setBusy(`Decoding ${name} (${fmtBytes(buffer.byteLength)})…`);
     const img = await decodeInWorker({
-      type: 'decode', id, fileId, maxTextureSize: renderer.maxTextureSize, buffer, name, part, layer, rawOptions,
+      type: 'decode', id, fileId, maxTextureSize: renderer.maxTextureSize, buffer, name, part, layer, rawOptions: { ...rawOptions, highlights },
     }, [buffer]);
     if (id !== loads) return;
     setImage(img, keepView);
@@ -415,6 +430,8 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
       rawOptions = { ...image.raw?.options };
       setLights(image.raw);
       setBalances(image.raw);
+      if (image.raw) highlights = image.raw.options.highlights;
+      setHighlights(image.raw);
       if (image.raw) {
         showRawLevels(image.raw);
         renderInfo();
@@ -452,7 +469,13 @@ function loadUrl(url: string) {
 function setImage(img: DecodedImage, keepView: boolean) {
   renderer.setImage(img.width, img.height, img.data);
   renderer.setMosaic(img.raw?.kind === 'cfa' ? mosaicTable(img.width, img.height, img.raw) : null);
+  const clipped = img.raw?.clipped;
+  renderer.setHighlights(clipped?.plane ? { width: img.width, height: img.height, plane: clipped.plane, matrix: clipped.matrix } : null);
   const first = image === null, before = image?.raw?.mode;
+  // White highlights end the automatic window lower, so it follows a change to or from them.
+  const auto = image && autoRange(image);
+  const refit = keepView && !!auto && image!.raw?.options.highlights !== img.raw?.options.highlights &&
+    [params.lo, params.hi].every((v, i) => Math.abs(v / auto[i] - 1) < 1e-6);
   image = img;
   if (!keepView || first) {
     samples = loadSamples(img.name);
@@ -487,6 +510,7 @@ function setImage(img: DecodedImage, keepView: boolean) {
   layerPick.setItems(layers, img.layer);
   setLights(img.raw);
   setBalances(img.raw);
+  setHighlights(img.raw);
   // Offer only the channels the image has. RAW never has alpha (its alpha lane holds photosites).
   const offered = (c: ViewChannel) =>
     c === 'a' ? img.hasAlpha : c === 'l' ? !dataRgb(img) : !img.luminanceOnly || c === 'rgb';
@@ -553,6 +577,7 @@ function setImage(img: DecodedImage, keepView: boolean) {
     fitImage();
   } else {
     setWindow(params.lo, params.hi, true); // the new layer may have a different range
+    if (refit) autoWindow();
   }
   if (img.missing) {
     const { blocks, of, pixels } = img.missing;
@@ -573,9 +598,16 @@ function setWindow(lo: number, hi: number, keepSpan = false) {
   [params.lo, params.hi] = clampWindow(lo, hi, hist.dataBounds(), keepSpan);
 }
 
-function autoWindow() {
-  const src = image && rangeSource(image);
-  if (!image || !src || !src.stats.pos) return;
+const autoRanges = new WeakMap<DecodedImage, [number, number] | null>();
+/** The automatic window of an image, or null when it has no positive values. */
+function autoRange(image: DecodedImage): [number, number] | null {
+  let range = autoRanges.get(image);
+  if (range === undefined) autoRanges.set(image, (range = findAutoRange(image)));
+  return range;
+}
+function findAutoRange(image: DecodedImage): [number, number] | null {
+  const src = rangeSource(image);
+  if (!src || !src.stats.pos) return null;
   const cum = src.cum;
   // RAW: the 0.001–99.999% luminance percentiles; otherwise 0.5–99.9%.
   const [pLo, pHi] = image.raw ? [0.00001, 0.99999] : [0.005, 0.999];
@@ -587,6 +619,8 @@ function autoWindow() {
     const dn = 1 / greenLevels(image.raw).range, n = rawNoise(image.raw);
     // Noise may hide 1% of a dark photo at most.
     const floor = Math.max(dn, n?.measurable ? Math.min(n.norm, percentile(cum, 0.01, src.stats)) : 0);
+    // Where highlights are cut to white, that is the white of the picture.
+    if (image.raw.options.highlights === 'white' && image.raw.clipped) hi = Math.min(hi, image.raw.clipped.limit);
     lo = Math.min(Math.max(lo, floor), hi / 2);
   }
   // Under a stop wide: half a stop more on each side.
@@ -595,8 +629,13 @@ function autoWindow() {
     hi *= Math.SQRT2;
   }
   // RAW windows land exactly on the percentiles; others snap outward to quarter stops.
-  if (image.raw) setWindow(lo, hi);
-  else setWindow(2 ** gridFloor(Math.log2(lo), 4), 2 ** gridCeil(Math.log2(hi), 4));
+  return clampWindow(...(image.raw ? [lo, hi] as const : [2 ** gridFloor(Math.log2(lo), 4), 2 ** gridCeil(Math.log2(hi), 4)] as const), hist.dataBounds());
+}
+
+function autoWindow() {
+  const range = image && autoRange(image);
+  if (!range) return;
+  setWindow(...range);
   syncControls();
   requestRender();
 }
@@ -866,8 +905,9 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
     const head = raw.fileIntegers ? '   raw DN' : '   LibRaw';
     lines.push(`<span class="ev">${head}     value${isRec709(raw.mode) ? ' (Rec.709)' : ''}</span>`);
     [R, G, B].forEach((v, c) => lines.push(`<span class="k${names[c]}">${names[c]}</span> ${String(raw.dn[(y * w + x) * 3 + c]).padStart(7)} ${val(v)}`));
-    lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">est. luminance</span>`);
-    if (onScreen) lines.push(...rawScreenLine(img, [R, G, B]), ...screenLines(img, toScreenRgb(img, [R, G, B]), L, gamut));
+    const drawn = drawnInstead(img, x, y), shown = drawn ?? [R, G, B];
+    lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">est. luminance</span>`, ...drawnLine(img, drawn, clippedAt(raw, w, h, x, y)));
+    if (onScreen) lines.push(...rawScreenLine(img, shown), ...screenLines(img, toScreenRgb(img, shown), drawn ? lumaOf(img, drawn) : L, gamut));
     return { lines, marks: { R, G, B, L } };
   }
 
@@ -907,16 +947,54 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
     // In the Rec.709 modes the histogram's R/G/B are Rec.709 channels: a camera photosite has no place there.
     return { lines, marks: isRec709(raw.mode) ? null : { [names[chOf(site)]]: v } };
   }
+  const drawn = drawnInstead(img, x, y), hit = clippedAt(raw, w, h, x, y);
   // Demosaiced values: only the photosite's own channel is measured; the others are bilinear means.
   const mixed = isRec709(raw.mode);
   lines.push(`<span class="ev">demosaiced (bilinear), ${mixed ? `Rec.709: WB + ${matrixName(raw)}` : 'camera RGB'}</span>`);
   [R, G, B].forEach((value, c) => {
-    const tag = mixed ? 'mixed' : c === chOf(site) ? 'photosite' : 'interpolated';
+    const tag = (mixed ? 'mixed' : c === chOf(site) ? 'photosite' : 'interpolated') + (mixed ? (hit.length ? `, ${hit.join(' ')} clipped` : '') : hit.includes(names[c]) ? ', clipped' : '');
     lines.push(`<span class="k${names[c]}">${names[c]} </span>${val(value)} <span class="ev">${tag}</span>`);
   });
-  lines.push(`<span class="kL">Y </span>${val(L)} <span class="ev">est. luminance</span>`);
-  if (onScreen) lines.push(...rawScreenLine(img, [R, G, B]), ...screenLines(img, toScreenRgb(img, [R, G, B]), L, gamut));
+  lines.push(`<span class="kL">Y </span>${val(L)} <span class="ev">est. luminance</span>`, ...drawnLine(img, drawn, hit));
+  if (onScreen) {
+    const shown = drawn ?? [R, G, B];
+    lines.push(...rawScreenLine(img, shown), ...screenLines(img, toScreenRgb(img, shown), drawn ? lumaOf(img, drawn) : L, gamut));
+  }
   return { lines, marks: { R, G, B, L } };
+}
+
+const lumaOf = (img: DecodedImage, [r, g, b]: number[]) => img.lumaWeights[0] * r + img.lumaWeights[1] * g + img.lumaWeights[2] * b;
+/** RAW: the RGB drawn in place of a pixel's recorded values, or null where those are drawn. */
+function drawnInstead(img: DecodedImage, x: number, y: number): number[] | null {
+  const c = img.raw?.clipped, packed = c?.plane?.[(img.height - 1 - y) * img.width + x];
+  return packed ? times(c!.matrix, unpackRgb(packed)) : null;
+}
+/** RAW: the camera channels of a demosaiced pixel that a clipped photosite is part of. */
+function clippedAt(raw: RawImage, w: number, h: number, x: number, y: number): string[] {
+  const c = raw.clipped;
+  if (!c) return [];
+  if (raw.kind === 'linear') return ['R', 'G', 'B'].filter((_, k) => raw.dn[(y * w + x) * 3 + k] >= c.cellLevel[k]);
+  const site = raw.cellColor.map((k) => (k === 3 ? 1 : k)), cell = (y % raw.cellH) * raw.cellW + (x % raw.cellW);
+  const parts = demosaicOffsets(site, raw.cellW, raw.cellH);
+  return ['R', 'G', 'B'].filter((_, k) => parts[cell * 3 + k].dx.some((dx, i) => {
+    const xx = x + dx, yy = y + parts[cell * 3 + k].dy[i];
+    return xx >= 0 && yy >= 0 && xx < w && yy < h && raw.dn[yy * w + xx] >= c.cellLevel[(yy % raw.cellH) * raw.cellW + (xx % raw.cellW)];
+  }));
+}
+/**
+ * The probe's line for what is drawn in place of clipped highlights. There in every pixel of a photo
+ * that has some, so the probe keeps its height. "≈" goes before each estimated number.
+ */
+function drawnLine(img: DecodedImage, drawn: number[] | null, hit: string[]): string[] {
+  const raw = img.raw!;
+  if (!raw.clipped?.plane) return [];
+  const white = raw.options.highlights === 'white', label = `<span class="ev">${white ? 'cut to' : 'rebuilt'.padEnd(6)}</span>`;
+  if (!drawn) return [`${label} <span class="ev">–</span>`];
+  const all = isRec709(raw.mode);
+  return [`${label} ${drawn.map((v, c) => {
+    const k = 'RGB'[c];
+    return `<span class="k${k}">${k}</span> ${!white && (all || hit.includes(k)) ? '≈' : ''}${v.toFixed(2)}`;
+  }).join('  ')}  <span class="ev">${white ? 'drawn' : 'estimate, drawn'}</span>`];
 }
 
 // ---------- color picker: areas and samples ----------
@@ -1033,7 +1111,7 @@ function rgbSpace(img: DecodedImage): string | null {
 }
 
 /** Mean, min and max of an area per channel. RAW has the raw integers too, and says what each value comes from. */
-function areaTable(img: DecodedImage, s: AreaStats): string {
+function areaTable(img: DecodedImage, s: AreaStats, r: Rect): string {
   const raw = img.raw;
   const row = (cls: string, label: string, v: Summary, mean: (x: number) => string, stored: (x: number) => string) =>
     `<tr><td class="k${cls}">${escapeHtml(label)}</td>${v.n ? `<td>${mean(v.mean)}</td><td>${stored(v.min)}</td><td>${stored(v.max)}</td>` : '<td>–</td><td>–</td><td>–</td>'}${raw ? `<td>${v.n}</td>` : ''}</tr>`;
@@ -1065,7 +1143,22 @@ function areaTable(img: DecodedImage, s: AreaStats): string {
     rows.push(group(`Estimated luminance${cfa ? ', demosaiced' : ''}`), row('L', 'Y', s.L, fmtRaw, fmtRaw));
   }
   const bad = s.bad ? `<p class="note">${s.bad.toLocaleString()} ${s.bad === 1 ? 'pixel has' : 'pixels have'} NaN or Inf values, which are left out.</p>` : '';
-  return `<table><tr><th></th><th>mean</th><th>min</th><th>max</th>${raw ? '<th>count</th>' : ''}</tr>${rows.join('')}</table>${bad}`;
+  let replaced = drawnCounts.get(s);
+  if (replaced === undefined) drawnCounts.set(s, (replaced = drawnCount(img, r)));
+  const drawn = replaced ? `<p class="note">${replaced.toLocaleString()} of these pixels have highlights drawn ${raw!.options.highlights === 'white' ? 'white' : 'rebuilt'}. The numbers and the mean color use the recorded values.</p>` : '';
+  return `<table><tr><th></th><th>mean</th><th>min</th><th>max</th>${raw ? '<th>count</th>' : ''}</tr>${rows.join('')}</table>${bad}${drawn}`;
+}
+
+const drawnCounts = new WeakMap<AreaStats, number>();
+/** How many pixels of an area aren't drawn with their recorded values. */
+function drawnCount(img: DecodedImage, r: Rect): number {
+  const plane = img.raw?.clipped?.plane;
+  let n = 0;
+  if (plane) for (let y = r.y0; y <= r.y1; y++) {
+    const row = (img.height - 1 - y) * img.width;
+    for (let x = r.x0; x <= r.x1; x++) if (plane[row + x]) n++;
+  }
+  return n;
 }
 
 /** What the mean of an area looks like in the RGB view. */
@@ -1080,7 +1173,8 @@ function meanLines(img: DecodedImage, s: AreaStats): string[] {
 function pixelSummary(img: DecodedImage, x: number, y: number): string {
   const px = pixelValues(img, x, y), raw = img.raw;
   const fmt = raw ? fmtRaw : storedFormat(img).fmt;
-  const conv = () => rawScreenLine(img, [px.R, px.G, px.B]).map((l) => `\n${l}`).join('');
+  const drawn = raw ? drawnInstead(img, x, y) : null;
+  const conv = () => [...(drawn ? drawnLine(img, drawn, clippedAt(raw!, img.width, img.height, x, y)) : []), ...rawScreenLine(img, drawn ?? [px.R, px.G, px.B])].map((l) => `\n${l}`).join('');
   const all = shownChannels(img).map(({ k, label }) => `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k)}`).join('  ');
   if (!raw) {
     if (!matrixOf(img)) return all;
@@ -1148,7 +1242,7 @@ function gamutSource(img: DecodedImage): string {
     ? `a camera matrix calculated from sensor sensitivities for ${lightName(raw.fit!.light)}`
     : "LibRaw's camera matrix (rgb_cam)";
   const how =
-    raw ? `${raw.kind === 'cfa' ? 'Demosaiced values. ' : ''}White balance is ${escapeHtml(raw.wbSource)}. Converted to linear Rec.709 with ${matrix}. The matrix is approximate, so colors can land outside the locus.`
+    raw ? `${raw.kind === 'cfa' ? 'Demosaiced values. ' : ''}White balance is ${escapeHtml(raw.wbSource)}. Converted to linear Rec.709 with ${matrix}. The matrix is approximate, so colors can land outside the locus.${raw.clipped?.plane ? ' Clipped pixels are placed by their recorded values, not by what is drawn.' : ''}`
     : !c ? 'The file has no chromaticities: Rec.709 assumed.'
     : !usableChromaticities(c) ? "The file's chromaticities are unusable: Rec.709 assumed."
     : isXyz(c) ? 'CIE XYZ from the file, not adapted.'
@@ -1249,7 +1343,7 @@ function updatePicker(pixel: { lines: string[]; rect: Rect } | null) {
   $('reading-title').textContent = showArea ? 'Area' : 'Pixel';
   if (showArea) {
     const stats = measured(img, area, dragging);
-    setHtml(reading, `<pre>${areaLine(img, area)}</pre>${stats ? `${areaTable(img, stats)}<pre>${meanLines(img, stats).join('\n')}</pre>` : '<pre class="ev">Measuring…</pre>'}`);
+    setHtml(reading, `<pre>${areaLine(img, area)}</pre>${stats ? `${areaTable(img, stats, area)}<pre>${meanLines(img, stats).join('\n')}</pre>` : '<pre class="ev">Measuring…</pre>'}`);
   } else setHtml(reading, pixel ? `<pre>${pixel.lines.join('\n')}</pre>` : '<p class="note">Move over the image to read a pixel.</p>');
   // Keep the tallest height so far, so the list below doesn't jump while the pointer moves.
   const h = reading.offsetHeight;
@@ -1302,7 +1396,7 @@ function syncSamples(img: DecodedImage) {
     const r = placed(img, s.rect);
     const stats = r && !isPixel(r) ? measured(img, r) : null;
     li.querySelector('.where')!.textContent = r ? areaLine(img, r) : 'Not inside the image area shown';
-    setHtml(li.querySelector('.values')!, !r ? '' : stats ? areaTable(img, stats) : `<pre>${pixelSummary(img, r.x0, r.y0)}</pre>`);
+    setHtml(li.querySelector('.values')!, !r ? '' : stats ? areaTable(img, stats, r) : `<pre>${pixelSummary(img, r.x0, r.y0)}</pre>`);
     const gamut = diagrams.get(s)!;
     gamut.el.hidden = !r;
     if (r && gamut.el.open) gamut.update(diagram, gamutContent(img, r));
@@ -1757,6 +1851,26 @@ function fitInfo(raw: RawImage, fit: RawFit): [string, string][] {
   ];
 }
 
+/** What is clipped, how that was found, and what is drawn there. */
+function highlightText(raw: RawImage, c: RawClipped) {
+  const count = (n: number) => n.toLocaleString();
+  const share = (100 * c.photosites) / c.of;
+  const levels = (pile: boolean) => c.levels.map((l, k) => (l && l.pile === pile ? `${'RGB'[k]} ${l.dn}` : '')).filter(Boolean).join(' · ');
+  const found = [
+    levels(true) && `${levels(true)} DN and up, from the pile of ${raw.kind === 'cfa' ? 'photosites' : 'values'} at the end of this photo's counts`,
+    levels(false) && `${levels(false)} DN and up, 0.5% below the white level in use`,
+  ].filter(Boolean).join('; ');
+  const what = `${count(c.photosites)} ${raw.kind === 'cfa' ? 'photosites' : 'values'} (${share < 0.01 ? 'under 0.01' : share.toFixed(2)}%) are clipped: ${found}. `;
+  if (!c.plane) return `${what}Drawn as recorded`;
+  if (!c.pixels) return `${what}Drawn with every channel cut at ${fmtValue(c.limit)}, where the first one clips`;
+  const [one, two, three] = c.pixels;
+  const some = [one && `${count(one)} pixels with one clipped channel`, two && `${count(two)} with two`].filter(Boolean).join(' and ');
+  return `${what}Drawn rebuilt. ` +
+    (some && `In ${some}, the other channels give the brightness, and the color of the bright surroundings gives the ratio. `) +
+    (three ? `In ${count(three)} pixels all three are clipped, so only a lower limit is known, drawn in the color around it. ` : '') +
+    'These are estimates, not measurements';
+}
+
 /** The RAW sections of the info panel: sensor areas, levels with their sources, and processing. */
 function rawInfo(raw: RawImage): string[] {
   const out: string[] = [];
@@ -1816,6 +1930,7 @@ function rawInfo(raw: RawImage): string[] {
     isMax ? 'Data max' : 'Clip points',
     `${clipText}: each channel's ${isMax ? 'highest DN in the area' : 'white'} − black${raw.mode !== 'cam' ? ', × WB' : ''}, on the shared scale${isRec709(raw.mode) ? ` (camera channels, before ${raw.mode === 'fit' ? 'the ' : ''}${matrixName(raw)})` : ''}${isMax ? '. Not where the sensor clips' : ''}`,
   ]);
+  if (raw.clipped) proc.push(['Highlights', highlightText(raw, raw.clipped)]);
   const { range } = greenLevels(raw);
   if (raw.fileIntegers) proc.push(['Quantization', `${Math.log2(range).toFixed(2)} stops from 1 DN to white (G)`]);
   const n = rawNoise(raw);
@@ -1845,6 +1960,7 @@ function rawInfo(raw: RawImage): string[] {
   proc.push(['Demosaic', raw.kind === 'cfa' ? 'bilinear (mean of same-color neighbors)' : 'none']);
   out.push('<h2>Processing</h2>', dl2(proc), hdrInfo());
   for (const note of raw.notes) out.push(`<p class="note">${esc(note)}</p>`);
+  if (raw.clipped?.plane) out.push('<p class="note">Rebuilt or white highlights are only drawn. The histogram, statistics and samples use the recorded values.</p>');
   if (raw.kind === 'cfa' && !isRec709(raw.mode)) out.push('<p class="note">Histogram R/G/B: exact photosite counts, one value per raw integer. Y: luminance of the demosaiced image, in bins one half-float code wide (1024 per stop).</p>');
   return out;
 }
@@ -2030,6 +2146,23 @@ const wbPick = new Picker($('wb'), (v) => {
   rawOptions = { ...rawOptions, wb: v as WbId };
   reloadRaw();
 });
+const highlightPick = new Picker($('highlights'), (v) => {
+  if (!image?.raw) return;
+  highlights = v as HighlightId;
+  reloadRaw();
+});
+/** The Highlights menu: where the photo has clipped highlights that can be drawn in more than one way. */
+function setHighlights(raw: RawImage | undefined) {
+  highlightPick.hidden = !raw?.clipped;
+  if (!raw?.clipped) return;
+  const title = 'How to draw the places where the light went past what the sensor can record. It changes only the picture: the histogram, statistics, samples and the recorded values in the probe stay the same.\n\n' +
+    'The clipped channel, mostly green, stops while the others go on. White balance then turns a clipped white pink.';
+  highlightPick.setItems([
+    { id: 'rebuilt', label: 'Rebuilt', short: 'Highlights', note: 'Clipped channels are estimated from the others and the color around them', title },
+    { id: 'white', label: 'White', note: 'All channels end where the first one clips, as in many RAW converters', title },
+    { id: 'recorded', label: 'As recorded', note: 'The values of the file, with the pink that clipping can give. Red marks cover them', title },
+  ], raw.options.highlights);
+}
 const usedBalance = (raw: RawImage) => raw.wbs.find((c) => c.id === raw.options.wb) ?? raw.wbs[0];
 const shortGains = ([r, , b]: number[]) => `R ${r.toFixed(2)} · G 1 · B ${b.toFixed(2)}`;
 /**
@@ -2206,7 +2339,8 @@ function syncLegend() {
   }
   const gamutName = image ? screenName(image) : '';
   const hdr = hdrShown();
-  const key = [byY, perChannel, gamut, gamutName, data, lowNeg, hdr, ...neg].join('|');
+  const hidden = !hdr && overHidden(), white = image?.raw?.options.highlights === 'white';
+  const key = [byY, perChannel, gamut, gamutName, data, lowNeg, hdr, hidden, white, ...neg].join('|');
   if (key === legendKey) return;
   legendKey = key;
   const what = byY ? (data ? "The components' mix (by the Y coefficients)" : 'Y') : perChannel ? '' : mosaicShown() ? 'The photosite' : '';
@@ -2214,6 +2348,8 @@ function syncLegend() {
     under: ['under', perChannel ? 'Every channel below the window low' : `${what || 'Value'} below the window low`],
     over: hdr
       ? ['over: shown in HDR', `${perChannel ? 'Any channel' : what || 'Value'} above the window high. Not marked on the image or dimmed by Isolate, but drawn brighter than SDR white. Beyond the screen's current headroom it may be clipped or compressed by the browser or the system. The bar over the histogram is SDR and still marks it red`]
+      : hidden
+      ? [`over: ${white ? 'white' : 'rebuilt'}`, `Clipped highlights are drawn ${white ? 'white' : 'rebuilt'} (Highlights menu), so values above the window high aren't marked on the image. The marks return when the high is below where the sensor clips`]
       : ['over', perChannel ? 'Any channel above the window high, as shown on screen' : `${what || 'Value'} above the window high`],
     nan: ['NaN/Inf', 'Not a number, or infinite'],
     negative: [neg[0], neg[1] + onlyBelow],
@@ -2229,7 +2365,7 @@ function syncLegend() {
     s.querySelector('b')!.textContent = label;
     s.title = title;
     if (s.dataset.k === 'gamut') s.hidden = !gamut;
-    if (s.dataset.k === 'over') s.classList.toggle('shown', hdr);
+    if (s.dataset.k === 'over') s.classList.toggle('shown', hdr || hidden);
   });
 }
 

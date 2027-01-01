@@ -33,7 +33,7 @@ The photo of the moon, with the count on a logarithmic scale. Few photosites are
 
 The marks for red and blue are to the right of the one for green, because [white balance](https://en.wikipedia.org/wiki/Color_balance) multiplies these channels. The photosites of all three colors have the same white level of 16383 DN in this camera.
 
-Watch out for the pink color that clipped highlights can have. When green is clipped at 1 but red and blue are multiplied up to 1.6 or 1.8, a white area comes out magenta. EXRay doesn't hide this, since there is no highlight reconstruction.
+Watch out for the pink color that clipped highlights can have. When green is clipped at 1 but red and blue are multiplied up to 1.6 or 1.8, a white area comes out magenta. By default, EXRay [rebuilds such highlights](../raw/highlights.md) in the picture, so you may not notice them. Choose **As recorded** in the **Highlights** menu to see the pink, with red marks on it. If the menu is missing, no photosite is at the limit.
 
 ## Find the clipped photosites
 
