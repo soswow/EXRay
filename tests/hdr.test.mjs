@@ -45,16 +45,21 @@ test('HDR changes nothing up to the window high', () => {
   }
 });
 
-test('above the window high, SDR clips and marks over; HDR does neither', () => {
+test('above the window high, SDR clips and HDR does not; over is marked unless hidden', () => {
   const sdr = valueToDisplay(9, params({ hdr: false }));
   assert.equal(sdr.mark, 'over');
   near(sdr.level, 1);
-  const { mark, level } = valueToDisplay(9, params());
-  assert.equal(mark, null);
-  assert.ok(level > 1);
-  // The other marks stay.
-  assert.equal(valueToDisplay(0.1, params()).mark, 'under');
-  assert.equal(valueToDisplay(-0.1, params()).mark, 'negative');
+  for (const hdr of [false, true]) {
+    const marked = valueToDisplay(9, params({ hdr })), hidden = valueToDisplay(9, params({ hdr, hideOver: true }));
+    assert.equal(marked.mark, 'over');
+    assert.equal(hidden.mark, null);
+    assert.equal(hidden.level > 1, hdr);
+    // The choice is only about the mark.
+    assert.equal(marked.level, hidden.level);
+    // The other marks stay.
+    assert.equal(valueToDisplay(0.1, params({ hdr, hideOver: true })).mark, 'under');
+    assert.equal(valueToDisplay(-0.1, params({ hdr, hideOver: true })).mark, 'negative');
+  }
 });
 
 test('code values stay within half floats', () => {

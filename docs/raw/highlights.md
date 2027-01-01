@@ -37,7 +37,7 @@ All three colors of a sensor usually stop at about the same number, but they don
 | **White** | Every channel is cut where the first one clips, so white stays white. Detail that only the other channels recorded is lost. [dcraw](https://man.archlinux.org/man/dcraw.1.en) does the same by default (`-H 0`). |
 | **As recorded** | The values of the file, with the pink. |
 
-With **Rebuilt** and **White**, red [marks](../app/marks.md#marks-on-clipped-highlights) don't cover these places. Choose **As recorded** to see where the photo is clipped. EXRay remembers your choice for the next photo.
+With **Rebuilt** and **White**, red [marks](../app/marks.md#marks-on-clipped-highlights) don't cover these places. Click **over** in the legend to mark every value above the window, or choose **As recorded** to see where the photo is clipped. EXRay remembers your choice for the next photo.
 
 (highlights-histogram)=
 ## In the histogram

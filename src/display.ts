@@ -108,7 +108,7 @@ export interface DisplayParams {
    * code value 1, instead of clipping. Never set for log and false color, or for the histogram.
    */
   hdr: boolean;
-  /** Don't mark values above the window: they are highlights whose clipping the picture hides on purpose. */
+  /** Don't mark values above the window: HDR shows them, or they are highlights whose clipping the picture hides on purpose. */
   hideOver?: boolean;
 }
 
@@ -192,13 +192,13 @@ export function encode(x: number, t: Transfer): number {
 
 /**
  * For a neutral value v (any sign): how it is marked (null: inside the window) and the display code
- * value it gets (`level`, 0..1; with `hdr` also above 1, and then not marked as over). The shader in
- * renderer.ts does the same per pixel.
+ * value it gets (`level`, 0..1; with `hdr` also above 1). The shader in renderer.ts does the same per
+ * pixel.
  */
 export function valueToDisplay(v: number, p: DisplayParams): { mark: 'negative' | 'under' | 'over' | null; level: number } {
   const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
   const [under, over] = markLimits(p);
-  const mark = v < negativeLimit(p) ? 'negative' : v > over ? (p.hdr ? null : 'over') : v < under ? 'under' : null;
+  const mark = v < negativeLimit(p) ? 'negative' : v > over ? (p.hideOver ? null : 'over') : v < under ? 'under' : null;
   if (p.mode === 'linear') {
     const t = p.blackPoint ? (v - p.lo) / (p.hi - p.lo) : v / p.hi;
     return { mark, level: p.hdr ? Math.min(HDR_MAX, encode(Math.max(0, t), p.transfer)) : encode(clamp01(t), p.transfer) };

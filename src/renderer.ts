@@ -216,9 +216,6 @@ vec3 shade(ivec2 p) {
     color = vec3(toDisplay(rgb.r, t.r), toDisplay(rgb.g, t.g), toDisplay(rgb.b, t.b));
   }
 
-  // On the HDR canvas values above the window are shown, so they are neither marked nor dimmed.
-  if (u_hdr) over = false;
-
   vec3 mark = vec3(-1.0);
   if (special) mark = c_nan;  // shown even with Clipping off
   else if (u_clip) {
@@ -234,7 +231,8 @@ vec3 shade(ivec2 p) {
     color = mark;
   }
 
-  if (u_isolate && (over || under || special || negative)) {
+  // On the HDR canvas values above the window are shown, so they aren't dimmed.
+  if (u_isolate && ((over && !u_hdr) || under || special || negative)) {
     color = u_clip ? color * 0.35 : vec3(0.06);
   }
 

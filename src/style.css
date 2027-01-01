@@ -163,11 +163,18 @@ button.tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color
 .legend { right: 10px; top: 10px; padding: 4px 8px; display: flex; gap: 10px; color: var(--muted); font-family: var(--sans); }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 .legend.off { display: none; }
-/* HDR: these values aren't marked red but shown, brighter than this white. */
+/* HDR, and rebuilt or white highlights: these values aren't marked red but shown. */
 .legend [data-k='over'].shown i { background: #fff !important; box-shadow: 0 0 5px 1px rgb(255 255 255 / 0.75); }
 .legend span[hidden] { display: none; }
 /* The legend lets the pointer through to the image, except on its entries (for their tooltips). */
-.legend span { white-space: nowrap; pointer-events: auto; cursor: help; }
+.legend :is(span, button) { white-space: nowrap; pointer-events: auto; cursor: help; }
+/* "over" is a button where its red can be shown or hidden. */
+.legend button { height: auto; padding: 0; border: 0; border-radius: 2px; background: none; color: inherit; text-align: left; }
+.legend button b { display: inline-block; vertical-align: top; }
+.legend button b::after { content: attr(data-widest); display: block; height: 0; visibility: hidden; }
+.legend button:enabled { cursor: pointer; }
+.legend button:enabled b { text-decoration: underline dotted; text-underline-offset: 3px; }
+.legend button:enabled:hover { color: var(--text); }
 .legend b { font-weight: normal; }
 /* False color draws marks striped, so the legend does too. */
 .legend.striped i { background-image: repeating-linear-gradient(45deg, rgb(0 0 0 / 0.8) 0 2px, transparent 2px 4px); }

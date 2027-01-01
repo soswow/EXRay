@@ -67,6 +67,8 @@ const screenSpace = (): ScreenSpace =>
 
 /** The HDR button. It stays as picked while HDR isn't available, so it returns with the screen. */
 let hdrOn = pick('hdr', isBool, false);
+/** Red marks also where the picture shows or hides what is above the window: picked in the legend. */
+let markOver = pick('markOver', isBool, false);
 /** Whether the screen can go above SDR white. Changes when the window moves to another screen. */
 const hdrScreen = matchMedia('(dynamic-range: high)');
 let hdrOutput: HdrOutput | null = null;
@@ -250,6 +252,7 @@ function saveSettings() {
     isolate: params.isolate,
     screen: screenChoice,
     hdr: hdrOn,
+    markOver,
     sensor: sensorView,
     highlights,
     rawModeChosen: rawModeChosen ?? undefined,
@@ -308,6 +311,8 @@ const overHidden = () => {
   const c = image?.raw?.clipped;
   return !!c?.plane && !mosaicShown() && params.hi >= Math.min(c.limit, autoRange(image!)?.[1] ?? Infinity) * (1 - 1e-6);
 };
+/** Whether red is left out unless it is asked for: HDR shows the values above the window, or see overHidden. */
+const overOptional = () => !!image && (hdrShown() || overHidden());
 /**
  * The display settings as drawn: three-channel data has no luminance to take the log of, and only
  * the RGB view of the finished image needs more than sRGB (grays, colormaps and photosites don't).
@@ -317,7 +322,7 @@ const drawParams = (img: DecodedImage): DisplayParams => ({
   logOf: dataRgb(img) ? 'channel' : params.logOf,
   space: colorsShown() && !mosaicShown() ? spaceOf(img) : 'srgb',
   hdr: hdrShown(),
-  hideOver: overHidden(),
+  hideOver: !markOver && overOptional(),
 });
 
 // Start the mosaic on a whole device pixel so a whole zoom never splits a photosite.
@@ -2302,8 +2307,19 @@ const gamutMarks = () =>
 
 const legend = $('legend');
 legend.innerHTML = (['under', 'over', 'nan', 'negative', 'gamut'] as const)
-  .map((k) => `<span data-k="${k}"><i style="background-color: rgb(${CLIP_COLORS[k].map((c) => Math.round(c * 255)).join(' ')})"></i><b></b></span>`)
+  .map((k) => {
+    const tag = k === 'over' ? 'button' : 'span';
+    return `<${tag} data-k="${k}"><i style="background-color: rgb(${CLIP_COLORS[k].map((c) => Math.round(c * 255)).join(' ')})"></i><b></b></${tag}>`;
+  })
   .join('');
+const overButton = legend.querySelector('button')!;
+overButton.type = 'button';
+overButton.addEventListener('click', () => {
+  markOver = !markOver;
+  requestRender();
+});
+// Two quick clicks aren't the viewport's double-click, which fits the image.
+overButton.addEventListener('dblclick', (e) => e.stopPropagation());
 /** What the "negative" mark means here: [legend label, explanation]. Also labels the histogram's count. */
 function negativeMeaning(): [string, string] {
   const raw = image?.raw;
@@ -2345,17 +2361,20 @@ function syncLegend() {
   }
   const gamutName = image ? screenName(image) : '';
   const hdr = hdrShown();
-  const hidden = !hdr && overHidden(), white = image?.raw?.options.highlights === 'white';
-  const key = [byY, perChannel, gamut, gamutName, data, lowNeg, hdr, hidden, white, ...neg].join('|');
+  const optional = overOptional(), unmarked = optional && !markOver, white = image?.raw?.options.highlights === 'white';
+  const key = [byY, perChannel, gamut, gamutName, data, lowNeg, hdr, optional, unmarked, white, ...neg].join('|');
   if (key === legendKey) return;
   legendKey = key;
   const what = byY ? (data ? "The components' mix (by the Y coefficients)" : 'Y') : perChannel ? '' : mosaicShown() ? 'The photosite' : '';
+  const unmarkedLabel = hdr ? 'over: shown in HDR' : `over: ${white ? 'white' : 'rebuilt'}`;
   const text: Record<string, [string, string]> = {
     under: ['under', perChannel ? 'Every channel below the window low' : `${what || 'Value'} below the window low`],
-    over: hdr
-      ? ['over: shown in HDR', `${perChannel ? 'Any channel' : what || 'Value'} above the window high. Not marked on the image or dimmed by Isolate, but drawn brighter than SDR white. Beyond the screen's current headroom it may be clipped or compressed by the browser or the system. The bar over the histogram is SDR and still marks it red`]
-      : hidden
-      ? [`over: ${white ? 'white' : 'rebuilt'}`, `Clipped highlights are drawn ${white ? 'white' : 'rebuilt'} (Highlights menu), so values above the window high aren't marked on the image. The marks return when the high is below where the sensor clips`]
+    over: unmarked && hdr
+      ? [unmarkedLabel, `Click to mark it red. ${perChannel ? 'Any channel' : what || 'Value'} above the window high. Not marked on the image or dimmed by Isolate, but drawn brighter than SDR white. Beyond the screen's current headroom it may be clipped or compressed by the browser or the system. The bar over the histogram is SDR and still marks it red`]
+      : unmarked
+      ? [unmarkedLabel, `Click to mark it red. Clipped highlights are drawn ${white ? 'white' : 'rebuilt'} (Highlights menu), so values above the window high aren't marked on the image. The marks return by themselves when the high is below where the sensor clips`]
+      : optional
+      ? ['over: marked red', `${perChannel ? 'Any channel' : what || 'Value'} above the window high. Click to remove the red and see ${hdr ? 'these values in HDR' : `the ${white ? 'white' : 'rebuilt'} highlights`}`]
       : ['over', perChannel ? 'Any channel above the window high, as shown on screen' : `${what || 'Value'} above the window high`],
     nan: ['NaN/Inf', 'Not a number, or infinite'],
     negative: [neg[0], neg[1] + onlyBelow],
@@ -2366,13 +2385,18 @@ function syncLegend() {
         : `A channel below 0 on screen while Y ≥ 0: a color outside ${gamutName}, the primaries it is drawn with. Clipped to 0 on screen${onlyBelow}`,
     ],
   };
-  legend.querySelectorAll<HTMLElement>('span').forEach((s) => {
+  legend.querySelectorAll<HTMLElement>('[data-k]').forEach((s) => {
     const [label, title] = text[s.dataset.k!];
     s.querySelector('b')!.textContent = label;
     s.title = title;
     if (s.dataset.k === 'gamut') s.hidden = !gamut;
-    if (s.dataset.k === 'over') s.classList.toggle('shown', hdr || hidden);
   });
+  overButton.classList.toggle('shown', unmarked);
+  overButton.disabled = !optional;
+  // No narrower when marked than before, so the button stays under the pointer.
+  overButton.querySelector('b')!.dataset.widest = optional ? unmarkedLabel : '';
+  if (optional) overButton.setAttribute('aria-pressed', String(!unmarked));
+  else overButton.removeAttribute('aria-pressed');
 }
 
 function syncControls() {
