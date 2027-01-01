@@ -113,23 +113,39 @@ $$
 
 where Δ is the largest difference of ln *R*, ln *G* and ln *B* between their means, as recorded, and *r* is the reach in squares. Squaring the difference is our change, so that the slow gradients of a sky hardly count. Here the weight is the square of the mean of the three channels. A pixel where only blue is clipped still gives its *R*/*G*, and one where only red is clipped its *B*/*G*, both with a weight of 1.
 
-This is done with a reach of 128, 32 and 8 squares, which is 1024, 256 and 64 pixels. Each result fills in where the next, shorter one finds nothing, with a weight of 0.001. Fully clipped pixels use the longest reach, because their closest neighbors are often colored fringes. Pixels with one clipped channel use the color close by. With two, the color is a mix: the share of the longest reach is *u*/*L*ᵤ, explained below.
+This is done with a reach of 128, 32 and 8 squares, which is 1024, 256 and 64 pixels. Each result fills in where the next, shorter one finds nothing, with a weight of 0.001. Fully clipped pixels use the longest reach, because their closest neighbors are often colored fringes. Pixels with one clipped channel use the color close by. With two, the color is a mix: the share of the longest reach is *u*/*L*ᵤ, where *u* is the channel that isn't clipped and *L*ᵤ is its limit.
 
 The 0.15, the reaches and the weights were chosen with [19 photos that have darker frames](../raw/highlights.md#highlight-error).
 
-Light varies between blue and orange, but seldom between green and magenta. A green or magenta tint is more likely the color of another object, so only half of it is used:
+**Colored lamps.** The rim of a lamp in the dark is so steep that it counts as an edge. Its color is therefore found separately, with a reach of 16 squares and with 1 in place of 0.15. Only pixels without a clipped channel count. Their weight is the eighth power of the channel that is closest to its limit, as a share of that limit, because other light mixes in further out.
+
+Where a single channel *c* is clipped, the ratio of the other two, *i* and *j*, is still known. Each such pixel tells how likely it is part of a lamp:
 
 $$
-q_R = \frac{R}{G}\, e^{-s/4},\quad q_G = 1,\quad q_B = \frac{B}{G}\, e^{-s/4},\qquad s = \ln\frac{R}{G} + \ln\frac{B}{G}
+g \cdot e^{-\delta^2},\qquad g = \min\left(1, \max\left(0, \frac{t - t_0}{t_1 - t_0}\right)\right),\qquad t = \ln\frac{c}{\sqrt{i \cdot j}}
 $$
 
-The brightest things are often less colorful than what is around them. If all three channels are clipped, *q* for red and blue is therefore raised to the power of ½, which halves the color on a logarithmic scale. If two are clipped, the power is
+where *t* is taken at the rim, and δ is the difference between ln(*i*/*j*) in the pixel and at the rim. The limits *t*₀ and *t*₁ are 0.25 and 0.75 for green, and 1 and 2 for red and blue, because daylight and light bulbs also vary between blue and orange. The average of this spreads in the same way into the clipped pixels beside it, and gives *k*, from 0 to 1. It is the share of the rim's color in the color of the surroundings. These constants were chosen with [four photos of Christmas lights](../raw/highlights.md#highlight-error), and then checked with the 19 photos.
+
+Light varies between blue and orange, but seldom between green and magenta. A green or magenta tint is more likely the color of another object, so only half of it is used, except in a colored lamp:
 
 $$
-1 - \frac{1}{2} \cdot \frac{u}{L_u}
+q_R = \frac{R}{G}\, e^{-(1-k)s/4},\quad q_G = 1,\quad q_B = \frac{B}{G}\, e^{-(1-k)s/4},\qquad s = \ln\frac{R}{G} + \ln\frac{B}{G}
 $$
 
-where *u* is the channel that isn't clipped and *L*ᵤ is its limit. It is then close to ½ where the third channel is about to clip, so there is no step. With one clipped channel, *q* stays as it is. The ½ was chosen with [19 photos that have darker frames](../raw/highlights.md#highlight-error).
+The brightest things are often less colorful than what is around them. *q* for red and blue is therefore raised to the power of
+
+$$
+1 - \frac{1}{2}\,(1-k)\,f
+$$
+
+With one clipped channel, *f* is 0 and *q* stays as it is. With three, *f* is 1. Outside of colored lamps the power is then ½, which halves the color on a logarithmic scale. With two clipped channels, *f* goes from one to the other:
+
+$$
+f = \frac{a}{a + b},\qquad b = \ln\frac{L_u}{u}
+$$
+
+Here *a* tells how far the second channel is above its limit, as the natural logarithm of its estimate over the limit. The estimate is made with the color close by, before this power. Of the two clipped channels, the one with the smaller *a* counts. *f* is therefore 0 where the second channel starts to clip and 1 where the third one does, so there is no step at either place. The ½ was chosen with [19 photos that have darker frames](../raw/highlights.md#highlight-error).
 
 **Estimate.** With the channels *u* that aren't clipped, a clipped channel *c* becomes
 
@@ -137,13 +153,15 @@ $$
 c = q_c \cdot \operatorname{mean}_u \frac{u}{q_u}
 $$
 
+In a lamp, this mean gives each channel the weight $q_u^{2k}$. The brighter one then counts more, as other light changes the darker one more.
+
 A clipped green is also at least
 
 $$
 \sqrt{\frac{R}{q_R} \cdot \frac{B}{q_B}}
 $$
 
-with the *R* and *B* that result from the step before. This matters when only red or only blue isn't clipped and the surroundings have another color. No clipped channel is less than the recorded value, or more than 8 times the limit. If all three are clipped, the largest of the three *u* / *q*ᵤ takes the place of the mean. The results are stored with 9 bits for each channel and a shared exponent, which rounds them to about 1/500 of the largest channel.
+with the *R* and *B* that result from the step before. This matters when only red or only blue isn't clipped and the surroundings have another color. No clipped channel is less than the recorded value, or more than 8 times the limit. If all three are clipped, each recorded channel is divided by its *q*, and the largest of the three takes the place of the mean. If two are clipped and that largest value is above *u* / *q*ᵤ, the share *f* of the difference is added, so the brightness has no step either. The results are stored with 9 bits for each channel and a shared exponent, which rounds them to about 1/500 of the largest channel.
 
 **White** cuts all channels at the lowest of the three limits after white balance.
 

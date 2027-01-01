@@ -1878,7 +1878,7 @@ function highlightText(raw: RawImage, c: RawClipped) {
   const some = [one && `${count(one)} pixels with one clipped channel`, two && `${count(two)} with two`].filter(Boolean).join(' and ');
   return `${what}Drawn rebuilt. ` +
     (some && `In ${some}, the other channels give the brightness, and the color of the bright surroundings gives the ratio. `) +
-    (three ? `In ${count(three)} pixels all three are clipped, so only a lower limit is known, drawn with half of the color around it. ` : '') +
+    (three ? `In ${count(three)} pixels all three are clipped, so only a lower limit is known, drawn with half of the color around it, or all of it in colored lamps. ` : '') +
     'These are estimates, not measurements';
 }
 

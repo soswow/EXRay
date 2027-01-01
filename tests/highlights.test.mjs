@@ -260,3 +260,37 @@ test('a converted color whose terms cancel is 0, not a rounding rest', () => {
   assert.notEqual(0.1 + 0.2 - 0.3, 0);
   assert.deepEqual(hl.convertDrawn([0.1, 0.2, -0.3, 1, 0, 0, 0, 0, 1], [1, 1, 1]), [0, 1, 1]);
 });
+
+// A blurred disc on black, with an orange lamp further away. Its color is the same everywhere in it.
+for (const [name, color, limits] of [
+  ['green', [0.23, 1, 0.47], [0.32, 0.6]],
+  ['red', [1, 0.08, 0.02], [0.12, 0.05]],
+  ['blue', [0.05, 0.15, 1], [0.1, 0.22]],
+]) {
+  test(`a ${name} lamp keeps its color through the clipped middle, without steps`, () => {
+    const W = 256, H = 128, clip = [2.16, 1, 2.01], data = new Float32Array(W * H * 4), mask = new Uint8Array(W * H);
+    const main = color.indexOf(1), others = [0, 1, 2].filter((c) => c !== main);
+    const truth = (x, y) => {
+      const g = 12 / (1 + Math.exp((Math.hypot(x - 64, y - 64) - 34) / 3)), o = 0.9 / (1 + Math.exp((Math.hypot(x - 200, y - 64) - 20) / 3));
+      return color.map((c, k) => c * g + [1, 0.5, 0.1][k] * o + 0.002);
+    };
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      truth(x, y).forEach((v, c) => {
+        data[(y * W + x) * 4 + c] = Math.min(v, clip[c]);
+        if (v >= clip[c]) mask[y * W + x] |= 1 << c;
+      });
+    }
+    const { plane } = hl.rebuildHighlights(data, mask, W, H, [1, 1], clip);
+    const at = (x) => (plane[64 * W + x] ? hl.unpackRgb(plane[64 * W + x]) : [...data.subarray((64 * W + x) * 4, (64 * W + x) * 4 + 3)]);
+    assert.ok(mask[64 * W + 64] & (1 << main));
+    let last = at(20);
+    for (let x = 21; x <= 64; x++) {
+      const v = at(x)[main], was = last[main];
+      assert.ok(v >= was * 0.97, `falls at ${x}: ${was} to ${v}`);
+      // No step is clearly larger than that of the real light.
+      assert.ok(v / was < (truth(x, 64)[main] / truth(x - 1, 64)[main]) * 1.1, `jumps at ${x}: ${was} to ${v}`);
+      last = at(x);
+    }
+    others.forEach((c, k) => assert.ok(last[c] / last[main] < limits[k], `middle ${last}`));
+  });
+}

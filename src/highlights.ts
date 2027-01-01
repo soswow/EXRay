@@ -116,6 +116,8 @@ const TILE = 8;
 const MAX_GAIN = 8;
 
 interface ColorMap { w: number; h: number; r: Float32Array; b: Float32Array }
+/** `lamp` has, in both of its channels, how sure it is that a place is part of a colored lamp, 0 to 1. */
+interface Around { near: ColorMap; far: ColorMap; lamp: ColorMap }
 
 /**
  * The color of the bright, unclipped pixels around each place: ln(R/G) and ln(B/G), relative to
@@ -126,14 +128,20 @@ interface ColorMap { w: number; h: number; r: Float32Array; b: Float32Array }
  *
  * `near` prefers the color close by, as a sky changes slowly over the image. `far` is an average over a
  * wide area. It is for fully clipped places, whose immediate neighbors are often fringes or other things.
+ *
+ * A lamp against a dark background has a rim so steep that it counts as an edge. So for lamps the color
+ * of the rim is used, which spreads a short way over all but the hardest edges. Elsewhere that would
+ * pick up colored fringes. Only pixels with all channels recorded count for it, and mostly those that
+ * almost clip, as further out other light mixes in.
  */
-function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: number, neutral: [number, number], unit: number): { far: ColorMap; near: ColorMap } {
+function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: number, neutral: [number, number], clip: number[]): Around {
   type Level = { w: number; h: number; s: Float32Array; r: Float32Array; b: Float32Array };
   const make = (w: number, h: number): Level => ({ w, h, s: new Float32Array(w * h), r: new Float32Array(w * h), b: new Float32Array(w * h) });
   const levels = [make(Math.ceil(W / TILE), Math.ceil(H / TILE))];
-  const [nr, nb] = neutral, base = levels[0], tiles = base.w * base.h;
-  // For spreading: weight and weighted ln(R/G), the same for ln(B/G), and the mean R, G and B of each tile.
-  const flow = new Float32Array(tiles * 4), mean = new Float32Array(tiles * 3), count = new Float32Array(tiles);
+  const unit = 1 / clip[1], [nr, nb] = neutral, base = levels[0], tiles = base.w * base.h;
+  // For spreading: weight and weighted ln(R/G), the same for ln(B/G), also for the rims of lamps, and the
+  // mean R, G and B of each tile.
+  const flow = new Float32Array(tiles * 4), rims = new Float32Array(tiles * 4), mean = new Float32Array(tiles * 3), count = new Float32Array(tiles);
   for (let y = 0; y < H; y += 2) {
     const row = Math.floor(y / TILE) * base.w;
     for (let x = 0; x < W; x += 2) {
@@ -152,6 +160,13 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
         flow[t * 4 + 3] += Math.log(b / g);
       }
       if (bits) continue;
+      if (r > 0.003 && g > 0.003 && b > 0.003) {
+        const close = Math.max(data[p * 4] / clip[0], data[p * 4 + 1] / clip[1], data[p * 4 + 2] / clip[2]) ** RIM_POWER;
+        rims[t * 4] += close;
+        rims[t * 4 + 1] += close * Math.log(r / g);
+        rims[t * 4 + 2] += close;
+        rims[t * 4 + 3] += close * Math.log(b / g);
+      }
       // Under 1/10 of a clipped neutral, noise and other surfaces say more than the light does.
       if (sum < 0.3 || r < 0.01 || g < 0.01 || b < 0.01) continue;
       const weight = (sum / 3) ** POWER, lr = Math.log(r / g), lb = Math.log(b / g), smooth = (sum / 3) ** 2;
@@ -190,19 +205,63 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
   }
   for (let t = 0; t < tiles; t++) {
     const n = Math.max(1, count[t]);
-    for (let c = 0; c < 4; c++) flow[t * 4 + c] /= n;
+    for (let c = 0; c < 4; c++) {
+      flow[t * 4 + c] /= n;
+      rims[t * 4 + c] /= n;
+    }
     for (let c = 0; c < 3; c++) mean[t * 3 + c] = Math.log(Math.max(0.02, mean[t * 3 + c] / n));
   }
-  // From far to near, each filling in where the next one finds nothing.
-  const maps = REACH.map((reach) => {
-    const some = spread(flow, mean, wide.w, wide.h, reach), map: ColorMap = { w: wide.w, h: wide.h, r: new Float32Array(tiles), b: new Float32Array(tiles) };
+  const fill = (from: Float32Array, reach: number, edge: number, other: ColorMap) => {
+    const some = spread(from, mean, other.w, other.h, reach, edge), map: ColorMap = { w: other.w, h: other.h, r: new Float32Array(tiles), b: new Float32Array(tiles) };
     for (let t = 0; t < tiles; t++) {
-      map.r[t] = (some[t * 4 + 1] + FALLBACK * wide.r[t]) / (some[t * 4] + FALLBACK);
-      map.b[t] = (some[t * 4 + 3] + FALLBACK * wide.b[t]) / (some[t * 4 + 2] + FALLBACK);
+      map.r[t] = (some[t * 4 + 1] + FALLBACK * other.r[t]) / (some[t * 4] + FALLBACK);
+      map.b[t] = (some[t * 4 + 3] + FALLBACK * other.b[t]) / (some[t * 4 + 2] + FALLBACK);
     }
-    return (wide = map);
-  });
-  return { far: maps[0], near: maps[maps.length - 1] };
+    return map;
+  };
+  // From far to near, each filling in where the next one finds nothing.
+  const maps: ColorMap[] = [];
+  for (const reach of REACH) maps.push(fill(flow, reach, EDGE, maps.length ? maps[maps.length - 1] : wide));
+  const far = maps[0], near = maps[maps.length - 1], rim = fill(rims, SOFT_REACH, SOFT_EDGE, wide), lamp = findLamps(data, mask, W, H, neutral, rim, mean);
+  for (let t = 0; t < tiles; t++) {
+    const k = lamp.r[t];
+    for (const map of [far, near]) {
+      map.r[t] += k * (rim.r[t] - map.r[t]);
+      map.b[t] += k * (rim.b[t] - map.b[t]);
+    }
+  }
+  return { far, near, lamp };
+}
+
+/**
+ * Finds colored lamps. Where one channel alone is clipped, the other two are still recorded. If the color
+ * at the rim is strong, and the ratio of these two is about the same there, the place very likely has the
+ * color of the rim too. This spreads to the clipped pixels beside it, where nothing can be compared.
+ */
+function findLamps(data: Float32Array, mask: Uint8Array, W: number, H: number, neutral: [number, number], rim: ColorMap, guide: Float32Array): ColorMap {
+  const { w, h } = rim, gray = [neutral[0], 1, neutral[1]], flow = new Float32Array(w * h * 4), lamp = new Float32Array(w * h);
+  const color = [0, 0, 0];
+  let any = false;
+  for (let y = 0; y < H; y += 2) {
+    for (let x = 0; x < W; x += 2) {
+      const p = y * W + x, bits = mask[p], c = bits === 1 ? 0 : bits === 2 ? 1 : bits === 4 ? 2 : -1;
+      if (c < 0) continue;
+      const i = c === 0 ? 1 : 0, j = c === 2 ? 1 : 2, vi = data[p * 4 + i] * gray[i], vj = data[p * 4 + j] * gray[j];
+      if (!(vi > 0 && vj > 0)) continue;
+      const t = Math.floor(y / TILE) * w + Math.floor(x / TILE);
+      [color[0], color[2]] = sample(rim, (x + 0.5) / TILE - 0.5, (y + 0.5) / TILE - 0.5);
+      flow[t * 4] += 4 / TILE ** 2;
+      const [from, to] = c === 1 ? STRONG_GREEN : STRONG, strong = Math.min(1, (color[c] - (color[i] + color[j]) / 2 - from) / (to - from));
+      if (strong <= 0) continue;
+      flow[t * 4 + 1] += (4 / TILE ** 2) * strong * Math.exp(-(((Math.log(vi / vj) - (color[i] - color[j])) / MATCH) ** 2));
+      any = true;
+    }
+  }
+  if (any) {
+    const some = spread(flow, guide, w, h, SOFT_REACH, SOFT_EDGE);
+    for (let t = 0; t < lamp.length; t++) lamp[t] = some[t * 4 + 1] / (some[t * 4] + FALLBACK);
+  }
+  return { w, h, r: lamp, b: lamp };
 }
 
 /**
@@ -211,7 +270,7 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
  * "Domain Transform for Edge-Aware Image and Video Processing" (2011), but a step counts by its square,
  * so that a smooth gradient doesn't add up to an edge.
  */
-function spread(from: Float32Array, guide: Float32Array, w: number, h: number, reach: number): Float32Array {
+function spread(from: Float32Array, guide: Float32Array, w: number, h: number, reach: number, edge: number): Float32Array {
   const values = from.slice();
   // Moves tile `to` toward tile `next`; at their places in the array.
   const mix = (v: Float32Array, to: number, next: number, a: number) => {
@@ -223,7 +282,7 @@ function spread(from: Float32Array, guide: Float32Array, w: number, h: number, r
   const across = (i: number, j: number) => {
     let step = 0;
     for (let c = 0; c < 3; c++) step = Math.max(step, Math.abs(guide[i * 3 + c] - guide[j * 3 + c]));
-    return 1 / reach + (step / EDGE) ** 2;
+    return 1 / reach + (step / edge) ** 2;
   };
   const dx = new Float32Array(w * h), dy = new Float32Array(w * h);
   for (let i = 0; i < dx.length; i++) {
@@ -261,6 +320,18 @@ const POWER = 6, ENOUGH = 4;
 const REACH = [128, 32, 8], EDGE = 0.15;
 /** What the color from further away counts for, against color that spread to a place. */
 const FALLBACK = 1e-3;
+/** The reach and the edge for lamps, whose blurred rims have to be crossed. */
+const SOFT_REACH = 16, SOFT_EDGE = 1;
+/** How much the pixels of a rim that are close to clipping count over others. */
+const RIM_POWER = 8;
+/**
+ * From where a color counts as that of a lamp, and where it does fully: ln of the clipped channel over the
+ * geometric mean of the others. Daylight and light bulbs vary between blue and orange, so those colors have to
+ * be much stronger than green. Weaker greens can be those of leaves beside a cloud.
+ */
+const STRONG = [1, 2], STRONG_GREEN = [0.25, 0.75];
+/** How far the ratio of the two recorded channels may be from that of the rim, as a natural logarithm. */
+const MATCH = 1;
 /** How much of the surroundings' green or magenta tint goes into the estimates. */
 const TINT = 0.5;
 /**
@@ -291,34 +362,52 @@ function sample(m: ColorMap, x: number, y: number): [number, number] {
 export function rebuildHighlights(
   data: Float32Array, mask: Uint8Array, W: number, H: number, neutral: [number, number], clip: number[],
 ): { plane: Uint32Array<ArrayBuffer>; pixels: [number, number, number] } {
-  const around = surroundingColor(data, mask, W, H, neutral, 1 / clip[1]);
+  const around = surroundingColor(data, mask, W, H, neutral, clip);
   const plane = new Uint32Array(W * H), pixels: [number, number, number] = [0, 0, 0];
-  const v = [0, 0, 0], ratio = [0, 1, 0];
+  const v = [0, 0, 0], ratio = [0, 1, 0], NONE = [0, 0];
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const p = y * W + x, bits = mask[p];
       if (!bits) continue;
-      // With two channels clipped, closer to what three get the closer the third is to its limit, so there
-      // is no edge where that one clips as well.
-      const left = bits === 6 ? 0 : bits === 5 ? 1 : bits === 3 ? 2 : -1;
-      const full = bits === 7 ? 1 : left < 0 ? 0 : Math.min(1, Math.max(0, data[p * 4 + left] / clip[left]));
       const tx = (x + 0.5) / TILE - 0.5, ty = (y + 0.5) / TILE - 0.5;
-      const [fr, fb] = full > 0 ? sample(around.far, tx, ty) : [0, 0], [nr, nb] = full < 1 ? sample(around.near, tx, ty) : [0, 0];
-      const r = full * fr + (1 - full) * nr, b = full * fb + (1 - full) * nb;
-      // Light varies from blue to orange, seldom from green to magenta; that part is mostly other surfaces.
-      const tint = ((1 - TINT) * (r + b)) / 2;
-      const color = 1 - (1 - COLOR) * full;
+      for (let c = 0; c < 3; c++) v[c] = Math.max(0, data[p * 4 + c]);
+      // Light varies from blue to orange, seldom from green to magenta; that part is mostly other surfaces,
+      // except in a colored lamp.
+      const lamp = sample(around.lamp, tx, ty)[0], less = (1 - TINT) * (1 - lamp);
+      const left = bits === 6 ? 0 : bits === 5 ? 1 : bits === 3 ? 2 : -1;
+      const near = bits === 7 ? NONE : sample(around.near, tx, ty);
+      // With two channels clipped, closer to what three get the closer the third is to its limit. `wide` is
+      // that for the source of the color. `full` is for how much of it is used: from 0 where the second one
+      // starts to clip to 1 where the third does, so there is no step at either border.
+      const wide = bits === 7 ? 1 : left < 0 ? 0 : Math.min(1, v[left] / clip[left]);
+      let full = bits === 7 ? 1 : 0;
+      if (left >= 0 && v[left] > 0) {
+        const t = (less * (near[0] + near[1])) / 2;
+        ratio[0] = Math.exp(near[0] - t) / neutral[0];
+        ratio[2] = Math.exp(near[1] - t) / neutral[1];
+        let over = Infinity;
+        for (let c = 0; c < 3; c++) if (c !== left) over = Math.min(over, Math.log(((v[left] / ratio[left]) * ratio[c]) / clip[c]));
+        over = Math.max(0, over);
+        full = over / (over + Math.max(0, Math.log(clip[left] / v[left])) + 1e-6);
+      }
+      const far = wide > 0 ? sample(around.far, tx, ty) : NONE;
+      const r = wide * far[0] + (1 - wide) * near[0], b = wide * far[1] + (1 - wide) * near[1];
+      const tint = (less * (r + b)) / 2, color = 1 - (1 - COLOR) * full * (1 - lamp);
       ratio[0] = Math.exp((r - tint) * color) / neutral[0];
       ratio[2] = Math.exp((b - tint) * color) / neutral[1];
-      let level = 0, n = 0, least = 0;
+      let level = 0, total = 0, n = 0, least = 0;
       for (let c = 0; c < 3; c++) {
-        v[c] = Math.max(0, data[p * 4 + c]);
         least = Math.max(least, v[c] / ratio[c]);
         if (bits & (1 << c)) continue;
-        level += v[c] / ratio[c];
+        // In a lamp, the brighter one counts more, as other light changes the darker one more.
+        const weight = lamp ? ratio[c] ** (2 * lamp) : 1;
+        level += (weight * v[c]) / ratio[c];
+        total += weight;
         n++;
       }
-      level = n ? level / n : least;
+      level = n ? level / total : least;
+      // The clipped ones are at least at their limits. That counts more the closer the last one is to its own.
+      if (n === 1) level += full * Math.max(0, least - level);
       for (let c = 0; c < 3; c++) if (bits & (1 << c)) v[c] = Math.max(v[c], Math.min(level * ratio[c], MAX_GAIN * clip[c]));
       // The surroundings can be another surface, such as the trees below a clipped sky. Their ratios can put
       // green below its limit, where it would stay, and the pixel pink. So it is at least the geometric mean

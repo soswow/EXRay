@@ -84,7 +84,11 @@ The color can still come from something else, such as the leaves around a small 
 
 Light often gets brighter toward a clipped area, so we tested continuing that slope into it. We compared 567 clipped areas in 18 photos with [darker frames](#highlight-error), and read the slope over 16 to 256 pixels. It said almost nothing about how bright the inside really was. Continuing it did lower the average error, but so did adding the same small rise everywhere, as real highlights are brighter than the lowest possible value. EXRay keeps that lowest value, because it is a limit and not a guess.
 
-It is only half of the color because the brightest things are often less colorful than what surrounds them. A clipped cloud isn't as blue as the sky beside it. If two channels are clipped, the color is reduced less, depending on how close the third one is to its limit. This avoids a visible edge where the third one clips too.
+It is only half of the color because the brightest things are often less colorful than what surrounds them. A clipped cloud isn't as blue as the sky beside it. If two channels are clipped, the color is reduced less: not at all where the second one starts to clip, and by half where the third one does. This avoids visible edges at both places.
+
+**Colored lamps keep their color.** In a red lamp, red clips first, and green and blue are still recorded for a while. If their ratio is about the same as at the rim of the lamp, the inside very likely has the color of the rim too. EXRay then uses all of that color, also in the middle, where all three may be clipped. It works the same way for green and blue lamps. Only strong colors count, so that skies, sunlit walls and leaves are not taken for lamps.
+
+With **White**, such a lamp changes its color. Red is cut where green would clip, while green goes on, so the inside of a red lamp turns orange or yellow. Choose **Rebuilt** for colored lights.
 
 [Formulas](../background/formulas.md#rebuilt-highlights) has the details. Programs such as [darktable](https://docs.darktable.org/usermanual/5.6/en/module-reference/processing-modules/highlight-reconstruction/) and [RawTherapee](https://rawpedia.rawtherapee.com/Exposure) offer more elaborate methods, which also continue texture into the clipped area.
 
@@ -95,8 +99,8 @@ We can't compare an estimate with light that wasn't recorded. We therefore took 
 
 | Clipped channels | Error of green, in stops | Middle photo | Three quarters of the photos | Worst photo |
 | --- | --- | --- | --- | --- |
-| One or two | Median | 0.05 | up to 0.10 | 0.34 |
-| | 95% of the pixels are below | 0.15 | up to 0.32 | 1.47 |
+| One or two | Median | 0.05 | up to 0.10 | 0.32 |
+| | 95% of the pixels are below | 0.15 | up to 0.31 | 1.43 |
 | All three | Median | 0.26 | up to 0.39 | 1.50 |
 | | 95% of the pixels are below | 0.66 | up to 0.90 | 2.57 |
 
@@ -110,13 +114,25 @@ We also compared 19 overexposed photos with darker frames of the same scene, 2 t
 
 | Clipped channels | Color, rebuilt | Green, rebuilt | Green, as recorded |
 | --- | --- | --- | --- |
-| One | 0.04 · 0.13 · 0.17 | 0.04 · 0.07 · 0.33 | 0.08 · 0.14 · 0.49 |
-| Two | 0.05 · 0.10 · 0.32 | 0.04 · 0.06 · 0.21 | 0.22 · 0.48 · 1.06 |
-| All three | 0.13 · 0.27 · 0.36 | 0.07 · 0.56 · 1.93 | 0.96 · 1.75 · 3.08 |
+| One | 0.04 · 0.13 · 0.17 | 0.04 · 0.07 · 0.26 | 0.08 · 0.14 · 0.49 |
+| Two | 0.06 · 0.08 · 0.31 | 0.03 · 0.07 · 0.18 | 0.22 · 0.48 · 1.06 |
+| All three | 0.13 · 0.28 · 0.36 | 0.07 · 0.56 · 1.93 | 0.96 · 1.75 · 3.08 |
 
-These photos were also used to choose the method. Two choices mattered most:
+These photos were also used to choose the method. Three choices mattered most:
 
 - **Half of the surrounding color for fully clipped areas.** With all of it, the error of their color went up to 0.56 stops, mostly in clouds that came out too blue. With half of it, 12 of 18 photos got better and 3 got worse. The one that got clearly worse is a night scene.
 - **Color that stops at edges.** If the closest bright pixels always give the color instead, a clipped sky near the horizon can turn tan like the trees and the ground. Where two channels are clipped, stopping at edges lowered the middle error of the color from 0.24 to 0.10 stops. 13 of 17 photos got better and none got worse.
+- **No edge where the second channel clips.** Reducing the color gradually from there lowered the same error from 0.10 to 0.08 stops. 14 of 17 photos got better and one got worse.
 
- Run [highlight-brackets.mjs](code:scripts/highlight-brackets.mjs) to compare your own brackets.
+The step for colored lamps hardly changed these photos, which have no such lights. We tested it with four photos of Christmas lights from a Sony camera. Here the limit of all photosites was lowered by 2 stops, so the real values are known. The table has the median error of the clipped channel where only one is clipped, in stops:
+
+| Lights | Photos | Without the step | With it |
+| --- | --- | --- | --- |
+| Green | 4 | 0.26 to 0.68 | 0.02 to 0.09 |
+| Blue | 2 | 0.13 and 0.32 | 0.07 and 0.24 |
+| Red | 2 | 0.36 and 0.61 | 0.23 and 0.50 |
+
+The version without the step also lacked the gradual change described above. Red lights are still drawn too dark, as their color gets stronger toward the middle. We chose the constants of the step with these four photos, so other lights may do worse. Run [highlight-lights.mjs](code:scripts/highlight-lights.mjs) to repeat it with yours.
+
+
+Run [highlight-brackets.mjs](code:scripts/highlight-brackets.mjs) to compare your own brackets.
