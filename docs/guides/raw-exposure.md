@@ -22,7 +22,7 @@ If the highest number equals the white level, or nearly so, and many photosites 
 
 ## Read the histogram
 
-Turn on the curves **R**, **G** and **B** in the row above the histogram and turn off **Y**. For RAW files these three curves count single photosites. A clipped channel ends in a spike at its white mark.
+Turn on the curves **R**, **G** and **B** in the row above the histogram and turn off **Y**. In the camera modes, these three curves count single photosites as recorded. The curve **Y** and the Rec.709 modes can contain [estimates](../raw/highlights.md#highlights-histogram). A clipped channel ends in a spike at its white mark.
 
 ```{figure} ../img/moon-hist.webp
 :alt: The histogram of a RAW photo of the moon with its R, G and B curves and white marks

@@ -129,7 +129,10 @@ export interface DecodedImage {
    * chromaticities; null when the file is already Rec.709 or has none, and for RAW files.
    */
   displayMatrix: number[] | null;
+  /** Of the values drawn. With rebuilt or white highlights that includes them, except in RAW photosite counts. */
   histograms: Record<ChannelKey, ChannelHistogram>;
+  /** RAW: the same of the recorded values, for the channels where rebuilt or white highlights make a difference. */
+  recorded?: Partial<Record<ChannelKey, ChannelHistogram>>;
   /** EXR: blocks that couldn't be read (cut off or damaged file); their pixels are NaN in `data`. */
   missing?: { blocks: number; of: number; pixels: number } | null;
   /** EXR: how many UINT values were rounded, being too large for float32 to hold exactly. */

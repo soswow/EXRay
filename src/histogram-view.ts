@@ -57,12 +57,17 @@ interface SplitLog {
   nStart: number | null;
 }
 
-const CHANNEL_STYLE: Record<ChannelKey, { stroke: string; fill: string }> = {
-  L: { stroke: 'rgba(235,235,235,0.9)', fill: 'rgba(235,235,235,0.22)' },
-  R: { stroke: 'rgba(255,90,90,0.95)', fill: 'rgba(255,90,90,0.2)' },
-  G: { stroke: 'rgba(90,230,110,0.95)', fill: 'rgba(90,230,110,0.2)' },
-  B: { stroke: 'rgba(100,150,255,0.95)', fill: 'rgba(100,150,255,0.2)' },
+const CHANNEL_STYLE: Record<ChannelKey, { stroke: string; fill: string; recorded: string }> = {
+  L: { stroke: 'rgba(235,235,235,0.9)', fill: 'rgba(235,235,235,0.22)', recorded: 'rgba(235,235,235,0.5)' },
+  R: { stroke: 'rgba(255,90,90,0.95)', fill: 'rgba(255,90,90,0.2)', recorded: 'rgba(255,90,90,0.5)' },
+  G: { stroke: 'rgba(90,230,110,0.95)', fill: 'rgba(90,230,110,0.2)', recorded: 'rgba(90,230,110,0.5)' },
+  B: { stroke: 'rgba(100,150,255,0.95)', fill: 'rgba(100,150,255,0.2)', recorded: 'rgba(100,150,255,0.5)' },
 };
+
+/** RAW: the recorded values of a channel whose curve has rebuilt or white highlights, drawn as a thin line. */
+type RecordedKey = `${ChannelKey}-recorded`;
+type CurveKey = ChannelKey | RecordedKey;
+const recordedKey = (k: ChannelKey): RecordedKey => `${k}-recorded`;
 
 /** A labeled vertical line on the histogram, e.g. a RAW white level or noise floor. */
 export interface HistMarker {
@@ -103,10 +108,10 @@ type Drag =
  * u = toU(value), which depend on xScale.
  */
 export class HistogramView {
-  private dist: Partial<Record<ChannelKey, Distribution>> = {};
+  private dist: Partial<Record<CurveKey, Distribution>> = {};
   /** Exact channels read from more than one photosite color (G and G2): the tooltip names it. */
   private mixedCells: Partial<Record<ChannelKey, boolean>> = {};
-  private stats: Partial<Record<ChannelKey, ChannelStats>> = {};
+  private stats: Partial<Record<CurveKey, ChannelStats>> = {};
   private total = 0;
   /** Values per channel; RAW photosite channels have fewer values than pixels. */
   private totals: Partial<Record<ChannelKey, number>> = {};
@@ -176,21 +181,32 @@ export class HistogramView {
     this.tooltip.hidden = true; // its readout belonged to the previous image
     this.total = img.width * img.height;
     let minPos = Infinity, max = -Infinity, floor = Infinity;
+    // The ends of what is drawn, without values that are only recorded.
+    let drawnMin = Infinity, drawnMax = -Infinity;
     this.nearNeg = Infinity;
     for (const k of ['L', 'R', 'G', 'B'] as ChannelKey[]) {
       const h = k === 'L' && l ? l : img.histograms[k];
-      this.nearNeg = Math.min(this.nearNeg, nearestNegative(h));
+      const rec = img.recorded?.[k], rk = recordedKey(k);
       this.dist[k] = distribution(h);
+      this.dist[rk] = rec && distribution(rec);
+      this.stats[rk] = rec?.stats;
       this.mixedCells[k] = new Set(h.exact?.sources?.flat().map((d) => d.cell)).size > 1;
       const st = (this.stats[k] = h.stats);
       this.totals[k] = st.pos + st.zero + st.neg + st.nan + st.inf || this.total;
-      if (st.pos) [minPos, max] = [Math.min(minPos, st.minPos), Math.max(max, st.maxPos)];
-      floor = Math.min(floor, st.neg ? st.minNeg : st.zero ? 0 : Infinity, h.exact?.values[0] ?? Infinity);
+      if (st.pos) [drawnMin, drawnMax] = [Math.min(drawnMin, st.minPos), Math.max(drawnMax, st.maxPos)];
+      for (const o of rec ? [h, rec] : [h]) {
+        const s = o.stats;
+        this.nearNeg = Math.min(this.nearNeg, nearestNegative(o));
+        if (s.pos) [minPos, max] = [Math.min(minPos, s.minPos), Math.max(max, s.maxPos)];
+        floor = Math.min(floor, s.neg ? s.minNeg : s.zero ? 0 : Infinity, o.exact?.values[0] ?? Infinity);
+      }
     }
     this.floor = Math.min(floor, minPos);
-    // Rebuilt highlights aren't counted, but the window has to reach them.
-    if (max > 0) max = Math.max(max, img.raw?.clipped?.max ?? 0);
+    // R, G and B of photosites don't count rebuilt highlights, but the window has to reach them.
+    if (drawnMax > 0) drawnMax = Math.max(drawnMax, img.raw?.clipped?.max ?? 0);
+    max = Math.max(max, drawnMax);
     this.bounds = Number.isFinite(minPos) ? { floor: this.floor, minPos, max } : null;
+    this.full = Number.isFinite(drawnMin) ? [drawnMin, drawnMax] : null;
     this.computeExtent();
     [this.v0, this.v1] = this.focus;
     this.fitView();
@@ -367,6 +383,11 @@ export class HistogramView {
 
   dataBounds() {
     return this.bounds;
+  }
+  /** Smallest and largest positive value drawn, in any channel; `bounds` also has those only recorded. */
+  private full: [number, number] | null = null;
+  fullRange() {
+    return this.full;
   }
 
   /** Prefix sums of channel k's positive bins, for percentiles. */
@@ -684,7 +705,7 @@ export class HistogramView {
    * Values of channel k over [u0, u1), as drawn (see Distribution.drawnBelow), per axis unit (per
    * stop on the log axis) or per unit value (on Sqrt, see CountPer).
    */
-  private density(k: ChannelKey, u0: number, u1: number, per: CountPer = this.per) {
+  private density(k: CurveKey, u0: number, u1: number, per: CountPer = this.per) {
     const n = this.drawnU(k, u1) - this.drawnU(k, u0);
     return n / Math.max(1e-300, per === 'value' ? this.fromU(u1) - this.fromU(u0) : u1 - u0);
   }
@@ -698,7 +719,7 @@ export class HistogramView {
    * log axis zeros spread evenly over the zero column, and each side holds only its own sign,
    * though an exact value's step may reach across 0.
    */
-  private drawnU(k: ChannelKey, u: number) {
+  private drawnU(k: CurveKey, u: number) {
     const d = this.dist[k]!, s = this.split;
     if (!s) return d.drawnBelow(this.fromU(u));
     const st = this.stats[k]!;
@@ -736,7 +757,7 @@ export class HistogramView {
    * per CountPer), so each step is flat and its edges vertical. Spread evenly in value, a step would slope on the log and
    * sqrt axes, and a column across an edge would average two steps into a notch.
    */
-  private columnDensity(k: ChannelKey, u0: number, u1: number) {
+  private columnDensity(k: CurveKey, u0: number, u1: number) {
     const ex = this.dist[k]!.exact;
     if (!ex) return this.density(k, u0, u1);
     const n = ex.values.length, cu = u1 - u0;
@@ -1124,19 +1145,26 @@ export class HistogramView {
     // bar) wider than a column reads as one flat step.
     const cols = Math.max(1, Math.round(w * dpr));
     const keys = this.shownKeys();
-    const dens: Record<string, Float64Array> = {};
-    let max = 0;
-    for (const k of keys) {
+    const densities = (k: CurveKey, total: number) => {
       const arr = new Float64Array(cols);
       for (let c = 0; c < cols; c++) {
         const u0 = this.v0 + (c / cols) * (this.v1 - this.v0);
         const u1 = this.v0 + ((c + 1) / cols) * (this.v1 - this.v0);
         // Each channel as a share of its own values, so photosite channels compare fairly.
-        arr[c] = this.columnDensity(k, u0, u1) * (this.total / this.totals[k]!);
-        if (arr[c] > max) max = arr[c];
+        arr[c] = this.columnDensity(k, u0, u1) * (this.total / total);
       }
-      dens[k] = arr;
+      return arr;
+    };
+    const top = (curves: Partial<Record<ChannelKey, Float64Array>>) =>
+      Object.values(curves).reduce((m, arr) => arr.reduce((a, b) => Math.max(a, b), m), 0);
+    const dens: Partial<Record<ChannelKey, Float64Array>> = {}, recorded: typeof dens = {};
+    for (const k of keys) {
+      dens[k] = densities(k, this.totals[k]!);
+      if (this.dist[recordedKey(k)]) recorded[k] = densities(recordedKey(k), this.totals[k]!);
     }
+    // What is drawn sets the height. The recorded values can pile up where channels clip: cut off at the
+    // top, that pile doesn't flatten everything else.
+    const max = top(dens) || top(recorded);
     const one = this.oneValue(keys);
     // Y grid (behind the curves; its labels go on top at the end).
     const yGrid = this.yGrid(max, one, plotTop, plotBottom);
@@ -1153,13 +1181,32 @@ export class HistogramView {
       g.lineTo(t.decade ? 7 : t.label ? 5 : 3, y);
       g.stroke();
     }
+    const yAt = (d: number) => Math.max(plotTop, plotBottom - this.yMap(d, max, one) * (plotH - 4));
     for (const k of keys) {
-      const arr = dens[k];
+      const arr = recorded[k];
+      if (!arr) continue;
+      g.beginPath();
+      for (let c = 0; c < cols; c++) {
+        // Only where there are values: along the bottom it would read as a second axis.
+        if (!arr[c]) {
+          if (arr[c - 1]) g.lineTo(c / dpr, plotBottom);
+          continue;
+        }
+        if (!arr[c - 1]) g.moveTo(c / dpr, plotBottom);
+        g.lineTo(c / dpr, yAt(arr[c]));
+        g.lineTo((c + 1) / dpr, yAt(arr[c]));
+      }
+      g.strokeStyle = CHANNEL_STYLE[k].recorded;
+      g.lineWidth = 1;
+      g.stroke();
+    }
+    for (const k of keys) {
+      const arr = dens[k]!;
       const style = CHANNEL_STYLE[k];
       g.beginPath();
       g.moveTo(0, plotBottom);
       for (let c = 0; c < cols; c++) {
-        const y = plotBottom - this.yMap(arr[c], max, one) * (plotH - 4);
+        const y = yAt(arr[c]);
         g.lineTo(c / dpr, y);
         g.lineTo((c + 1) / dpr, y);
       }
@@ -1288,7 +1335,7 @@ export class HistogramView {
     const gn = rawRefName();
     const xUnit = rawReadout() ? ` · x: ${gn} DN${this.xScale === 'log' ? ' above black' : ''}, × ${gn} white` : gn ? ` · x: × ${gn} white` : '';
     const per = this.per === 'value' ? ' per value' : '';
-    g.fillText(`${SHOW_STOPS && !per ? peak : ''}${this.yScale}${per} · y: % of peak${xUnit}`, 6, plotTop + 4);
+    g.fillText(`${SHOW_STOPS && !per ? peak : ''}${this.yScale}${per} · y: % of peak${xUnit}${Object.keys(recorded).length ? ' · thin line: as recorded' : ''}`, 6, plotTop + 4);
     // Special values, counted in the curves shown: named and in their colors when there are several.
     const specials: [string, 'zero' | 'neg' | 'nan' | 'inf', readonly number[]][] = [
       [rawReadout() ? 'at black' : 'zero', 'zero', CLIP_COLORS.under],
@@ -1475,6 +1522,11 @@ export class HistogramView {
       const cells = this.mixedCells[k] ? `${[...new Set(src.map((d) => d.cell))].join(', ')} ` : '';
       const dn = !src.length ? '' : one ? `${cells}DN ${src[0].dn} · ` : `${src.map((d) => `${d.cell} DN ${d.dn}`).join(' · ')} · `;
       lines.push(`<span class="k k${k}">${k === 'L' ? escapeHtml(this.lName) : k}</span> ${dn}${density}${pctBelow} below · ${at.toLocaleString()} here · ${above.toLocaleString()} above`);
+      const rec = this.dist[recordedKey(k)], rst = this.stats[recordedKey(k)];
+      if (rec && rst) {
+        const was = ka === kb ? rst.zero : Math.round(rec.below(kb) - rec.below(ka));
+        if (was !== at) lines.push(`<span class="k k${k}"></span> <span class="ev">as recorded: ${was.toLocaleString()} here</span>`);
+      }
     }
     const near = this.markers.filter((m) => Math.abs(this.xAt(this.toU(m.value)) - x) <= 4);
     // Marker notes wrap (the readout lines above stay on one line each).

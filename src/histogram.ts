@@ -105,6 +105,25 @@ export class HistogramAccumulator {
     this.maxNeg = maxNeg;
   }
 
+  /** Counts the values of another one too. */
+  merge(o: HistogramAccumulator): this {
+    for (let i = 0; i < NUM_BINS; i++) this.bins[i] += o.bins[i];
+    if (o.negBins) {
+      this.negBins ??= new Uint32Array(NUM_BINS);
+      for (let i = 0; i < NUM_BINS; i++) this.negBins[i] += o.negBins[i];
+    }
+    this.zero += o.zero;
+    this.neg += o.neg;
+    this.nan += o.nan;
+    this.inf += o.inf;
+    this.pos += o.pos;
+    this.minPosBits = Math.min(this.minPosBits, o.minPosBits);
+    this.maxPosBits = Math.max(this.maxPosBits, o.maxPosBits);
+    this.minNeg = Math.min(this.minNeg, o.minNeg);
+    this.maxNeg = Math.max(this.maxNeg, o.maxNeg);
+    return this;
+  }
+
   result(): ChannelHistogram {
     const scratch = new Uint32Array(1);
     const asFloat = new Float32Array(scratch.buffer);

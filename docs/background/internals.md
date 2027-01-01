@@ -22,7 +22,7 @@ Running totals of the bins make the count between any two values a single subtra
 
 The pixels are kept as 32-bit floats in a WebGL texture. One [fragment shader](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API) reads them without filtering and applies the window, the conversion and the marks. Moving the window or changing the display mode therefore only draws the image again. The levels and the color conversion of RAW files are different: they change the values, so the image is calculated anew.
 
-[Rebuilt highlights](../raw/highlights.md) are in a second texture, and the shader takes a pixel from it where there is one. The recorded values stay as they are for everything else.
+[Rebuilt highlights](../raw/highlights.md) are in a second texture, and the shader takes a pixel from it where there is one. The recorded values stay as they are. For the histogram, pixels are counted in three groups: those drawn as recorded, the recorded values of the others, and what is drawn instead of them. The first group plus the second gives the thin line, and the first plus the third gives the curve.
 
 ## HDR output
 

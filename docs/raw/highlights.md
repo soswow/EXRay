@@ -1,6 +1,6 @@
 # Clipped highlights
 
-Where too much light reached the sensor, its photosites stop at a limit, and the file doesn't say how much brighter the scene was. The **Highlights** menu sets how EXRay draws these places. It changes only the picture. The histogram, the statistics and the color samples always use the recorded values.
+Where too much light reached the sensor, its photosites stop at a limit, and the file doesn't say how much brighter the scene was. The **Highlights** menu sets how EXRay draws these places. The [histogram](#highlights-histogram) follows the picture, with a thin line for the recorded values. The photosite counts and the photosite table always use the recorded values, and the [color picker](../app/picker.md#raw-files) lists both.
 
 ```{figure} ../img/highlights.webp
 :alt: A bright reflection three times: with a pink center, white, and cream-colored with some texture
@@ -39,6 +39,24 @@ All three colors of a sensor usually stop at about the same number, but they don
 
 With **Rebuilt** and **White**, red [marks](../app/marks.md#marks-on-clipped-highlights) don't cover these places. Choose **As recorded** to see where the photo is clipped. EXRay remembers your choice for the next photo.
 
+(highlights-histogram)=
+## In the histogram
+
+```{figure} ../img/hist-highlights.webp
+:alt: The bright end of a histogram. A thin line rises to a hump near 1.1 and falls steeply, while the filled curve goes on to the right
+:width: 100%
+
+The brightest part of the spider photo in Rec.709. The thin line has the recorded luminance, and the filled curve has what is drawn.
+```
+
+With **Rebuilt** and **White**, the curves count the values that are drawn. A thin line in the same color shows the recorded values where they differ. This applies to **Y**, and in the Rec.709 modes also to **R**, **G** and **B**. In **Camera × WB**, those three count [photosites](../app/histogram.md#the-curves), which are never rebuilt.
+
+**The thin line often has a spike where all three colors are clipped.** All these pixels have the same recorded value, whatever the light was. There can be values to the right of the spike, because blue can have a negative weight in the luminance. For the Canon EOS R6 in **Camera × WB**, it is −0.20, calculated from LibRaw's matrix and listed in the info panel. A pixel whose blue isn't clipped yet can then have a higher luminance than one with all three colors at the limit. These pixels are mostly clipped as well, in green or red.
+
+**Auto** and **Full** set the [window](../app/window.md#auto-and-full) by what is drawn. Choose **As recorded** to have only the recorded values in the histogram.
+
+When you zoom in, the rebuilt part of a curve can look like a comb. The estimates are stored with [9 bits for each channel](../background/formulas.md#rebuilt-highlights), so they fall on fewer different values than recorded ones.
+
 ## Read the estimates
 
 ```{image} ../img/probe-highlights.webp
@@ -48,7 +66,7 @@ With **Rebuilt** and **White**, red [marks](../app/marks.md#marks-on-clipped-hig
 
 The [probe](../app/probe.md#raw-files) always shows the recorded values first. A line below them has what is drawn instead. Here the green photosites are at 16382 and 16383, so green is **clipped** at 1. The estimate is 1.16, and the sign ≈ marks it as such. Red and blue weren't clipped and are drawn as recorded. In the Rec.709 modes every channel is a mixture, so all three have the sign.
 
-**An estimate isn't a measurement.** Use it to look at the picture, and not to measure the light.
+**An estimate isn't a measurement.** Use it to look at the picture, and not to measure the light. This is also true for the part of the histogram that comes from estimates.
 
 The row **Highlights** in the info panel has the limits that were found, in DN, and how many pixels were rebuilt.
 
@@ -56,13 +74,15 @@ The row **Highlights** in the info panel has the limits that were found, in DN, 
 
 **1. Find the limit.** A sensor's limit can be lower than the [white level](levels.md) in use. EXRay therefore looks at the photo itself: if a pile of photosites lies at the end of a color's counts, that is the limit. If there is no pile, photosites count as clipped from 0.5% below the white level. The info panel says which of the two was used.
 
-**2. Look at the color around it.** The ratios between red, green and blue are measured in the bright, unclipped pixels nearby. Brighter pixels count more, as they more likely belong to the same object.
+**2. Look at the color around it.** The ratios between red, green and blue are measured in the bright, unclipped pixels nearby. Brighter pixels count more, as they more likely belong to the same object. "Nearby" means squares of 8 × 8 pixels. Where a square has too few bright pixels, such as in the middle of a large clipped area, squares twice as wide take over, and so on. Each highlight therefore gets a color of its own.
 
 **3. Calculate the missing channels.** The channels that aren't clipped give the brightness, and the ratios give the rest. In a neutral area, green gets the mean of red and blue after white balance.
 
 The pixels nearby can belong to something else, such as the trees below a clipped sky. Their color would leave green too low, and the sky pink. Green is therefore never lower than red and blue together suggest.
 
-**If all three channels are clipped, the brightness is unknown.** EXRay then draws the lowest brightness that is possible, in the color around it. The center of the sun therefore stays flat.
+**If all three channels are clipped, the brightness is unknown.** EXRay then draws the lowest brightness that is possible, with half of the color around it. The center of the sun therefore stays flat, and a large clipped area is usually drawn too dark.
+
+It is only half of the color because the brightest things are often less colorful than what surrounds them. A clipped cloud isn't as blue as the sky beside it. If two channels are clipped, the color is reduced less, depending on how close the third one is to its limit. This avoids a visible edge where the third one clips too.
 
 [Formulas](../background/formulas.md#rebuilt-highlights) has the details. Programs such as [darktable](https://docs.darktable.org/usermanual/5.6/en/module-reference/processing-modules/highlight-reconstruction/) and [RawTherapee](https://rawpedia.rawtherapee.com/Exposure) offer more elaborate methods, which also continue texture into the clipped area.
 
@@ -73,10 +93,10 @@ We can't compare an estimate with light that wasn't recorded. We therefore took 
 
 | Clipped channels | Error of green, in stops | Middle photo | Three quarters of the photos | Worst photo |
 | --- | --- | --- | --- | --- |
-| One or two | Median | 0.05 | up to 0.10 | 0.32 |
-| | 95% of the pixels are below | 0.15 | up to 0.29 | 1.53 |
-| All three | Median | 0.25 | up to 0.35 | 1.37 |
-| | 95% of the pixels are below | 0.66 | up to 0.81 | 2.45 |
+| One or two | Median | 0.05 | up to 0.10 | 0.34 |
+| | 95% of the pixels are below | 0.17 | up to 0.32 | 1.54 |
+| All three | Median | 0.25 | up to 0.38 | 1.48 |
+| | 95% of the pixels are below | 0.67 | up to 0.88 | 2.53 |
 
 The first two rows are from 51 of the photos and the others from 29, those with enough such pixels. We also used 19 of the 53 to choose the constants of the method, so other photos may do slightly worse. Repeat it with your own photos by running [highlight-error.mjs](code:scripts/highlight-error.mjs).
 
@@ -84,12 +104,12 @@ The first two rows are from 51 of the photos and the others from 29, those with 
 - **It is worst on small objects that differ from their surroundings.** The worst photo in the first two rows shows a color chart, where the neighbors of a patch say nothing about its color.
 - **Really clipped areas can be harder than this test.** In a photo of the sun, the light may be many stops above the limit, and no neighbor is close to it.
 
-We also compared six overexposed photos from a Canon EOS R6, most of them with a large clipped sky, with frames taken 3 stops darker less than a second before. The dark frames still have the real values. Pixels clipped there too were left out.
+We also compared 19 overexposed photos with darker frames of the same scene, 2 to 4 stops darker or more. The dark frames still have the real values. Pixels clipped there too were left out. 13 of the photos are from a Canon EOS R6 and 6 from a Samsung Gear 360. Most are outdoors with a large clipped sky. The table has the lowest, middle and highest of the median errors of the photos, in stops. The error of the color combines those of the ratios *R*/*G* and *B*/*G*.
 
-| Clipped channels | Median error of green, rebuilt | The same, as recorded |
-| --- | --- | --- |
-| One | 0.06 to 0.11 stops | 0.12 to 0.18 stops |
-| Two | 0.07 to 0.16 stops | 0.20 to 0.51 stops |
-| All three | 0.26 to 0.65 stops | 1.28 to 1.66 stops |
+| Clipped channels | Color, rebuilt | Green, rebuilt | Green, as recorded |
+| --- | --- | --- | --- |
+| One | 0.04 · 0.13 · 0.17 | 0.04 · 0.07 · 0.32 | 0.08 · 0.14 · 0.49 |
+| Two | 0.10 · 0.24 · 0.32 | 0.05 · 0.14 · 0.23 | 0.22 · 0.48 · 1.06 |
+| All three | 0.13 · 0.31 · 0.39 | 0.07 · 0.65 · 1.88 | 0.96 · 1.75 · 3.08 |
 
-Blue is harder than green in a blue sky, because it clips first. With two channels clipped, its median error was 0.22 to 0.39 stops. Such a sky comes out too pale.
+These photos were also used to choose how much of the surrounding color fully clipped areas get. With all of it, the error of their color went up to 0.56 stops, mostly in clouds that came out too blue. With half of it, 12 of 18 photos got better and 3 got worse. The one that got clearly worse is a night scene. Run [highlight-brackets.mjs](code:scripts/highlight-brackets.mjs) to compare your own brackets.

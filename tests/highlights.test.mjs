@@ -8,7 +8,7 @@ import { dng } from './dng.mjs';
 // Clipped highlights: finding them, and what is drawn in their place.
 const wasm = readFileSync(createRequire(import.meta.url).resolve('@colorhythm/libraw-wasm/libraw.wasm'));
 const realFetch = globalThis.fetch;
-let server, decodeRaw, hl, id = 0;
+let server, decodeRaw, decodeFile, hl, id = 0;
 
 before(async () => {
   server = await createServer({
@@ -19,9 +19,19 @@ before(async () => {
   globalThis.fetch = async () => new Response(wasm);
   ({ decodeRaw } = await server.ssrLoadModule('./src/raw-decode.ts'));
   hl = await server.ssrLoadModule('./src/highlights.ts');
+  // The worker, which adds the histograms.
+  let reply;
+  globalThis.self = { postMessage(message) { reply = message; } };
+  await server.ssrLoadModule('./src/decode.worker.ts');
+  decodeFile = async (buffer, layer, rawOptions) => {
+    await self.onmessage({ data: { type: 'decode', id: 1, fileId: ++id, buffer, name: 'x.dng', part: 0, layer, rawOptions, maxTextureSize: 4096 } });
+    assert.equal(reply.type, 'result', reply.message);
+    return reply.image;
+  };
 });
 after(async () => {
   globalThis.fetch = realFetch;
+  delete globalThis.self;
   await server.close();
 });
 
@@ -139,6 +149,26 @@ test('a clipped sky above trees does not turn pink', () => {
   }
 });
 
+test('fully clipped areas take half of the color around them, without an edge', () => {
+  // An orange lamp that gets brighter to the right: blue clips last, where all three are at their limits.
+  const W = 128, H = 32, lamp = [1.5, 1, 0.6], clip = [2, 1, 1.3], data = new Float32Array(W * H * 4), mask = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x;
+    lamp.forEach((k, c) => {
+      const v = (k * 3 * (x + 0.5)) / W;
+      data[p * 4 + c] = Math.min(v, clip[c]);
+      if (v >= clip[c]) mask[p] |= 1 << c;
+    });
+  }
+  const { plane } = hl.rebuildHighlights(data, mask, W, H, [1, 1], clip), at = (x) => hl.unpackRgb(plane[16 * W + x]);
+  const first = mask.subarray(16 * W, 17 * W).indexOf(7), strength = ([r, , b]) => Math.log(r / b) / Math.log(1.5 / 0.6);
+  assert.ok(first > 64 && first < 120);
+  // Slightly under half, as a little neutral goes into the color of so few pixels.
+  near(strength(at(124)), 0.5, 0.08, 'color kept');
+  assert.ok(strength(at(mask.subarray(16 * W, 17 * W).indexOf(3))) > 0.7, 'more of it while blue is far from its limit');
+  for (let x = first - 3; x < first + 3; x++) at(x).forEach((v, c) => near(v, at(x + 1)[c], 0.04, `step at ${x}, channel ${c}`));
+});
+
 test('an unusual white balance in the file does not color the estimates', async () => {
   // The same wall, in a file that says gains of 1, 1, 1 (UniWB). Daylight is then taken for gray.
   const pixel = (x, y) => Math.min(LIMIT, Math.round(wall(x) * CAM[site(x, y)]));
@@ -147,4 +177,60 @@ test('an unusual white balance in the file does not color the estimates', async 
   near(green, wall(45) / LIMIT, 0.05, 'green');
   near(red / green, CAM[0], 0.05);
   near(blue / green, CAM[2], 0.05);
+});
+
+test('the histogram counts what is drawn, and the recorded values separately', async () => {
+  const count = (h) => h.bins.reduce((a, b) => a + b, 0) + h.stats.neg + h.stats.zero;
+  for (const mode of ['wb', '709']) {
+    const plain = await decodeFile(photo(), mode, { highlights: 'recorded' });
+    assert.equal(plain.recorded, undefined);
+    for (const highlights of ['rebuilt', 'white']) {
+      const img = await decodeFile(photo(), mode, { highlights }), { plane, matrix: m, max } = img.raw.clipped;
+      // Photosites are never rebuilt, so only Y has two sets in camera RGB.
+      assert.deepEqual(Object.keys(img.recorded).sort(), mode === 'wb' ? ['L'] : ['B', 'G', 'L', 'R']);
+      if (mode === 'wb') assert.deepEqual(img.histograms.G, plain.histograms.G);
+      for (const k of Object.keys(img.recorded)) {
+        assert.deepEqual(img.recorded[k].stats, plain.histograms[k].stats, `${mode} ${highlights} ${k}`);
+        assert.deepEqual(img.recorded[k].bins, plain.histograms[k].bins);
+        assert.equal(count(img.histograms[k]), img.width * img.height);
+      }
+      const peak = [0, 0, 0, 0];
+      for (let p = 0; p < plane.length; p++) {
+        let v = plane[p] ? hl.unpackRgb(plane[p]) : [...img.data.subarray(p * 4, p * 4 + 3)];
+        if (plane[p] && m) v = [0, 3, 6].map((i) => m[i] * v[0] + m[i + 1] * v[1] + m[i + 2] * v[2]);
+        [...v, v.reduce((y, c, i) => y + c * img.lumaWeights[i], 0)].forEach((c, i) => (peak[i] = Math.max(peak[i], c)));
+      }
+      near(img.histograms.L.stats.maxPos, peak[3], 1e-6, 'Y');
+      if (mode === '709') ['R', 'G', 'B'].forEach((k, i) => near(img.histograms[k].stats.maxPos, peak[i], 1e-6, k));
+      // Full ends at the largest value drawn.
+      if (mode === '709' && highlights === 'rebuilt') near(Math.max(...Object.values(img.histograms).map((h) => h.stats.maxPos)), max, 1e-6, 'max');
+    }
+  }
+});
+
+test('the color of an area and its place on the gamut diagram are those drawn', async () => {
+  const { areaStats } = await server.ssrLoadModule('./src/samples.ts'), { areaCloud } = await server.ssrLoadModule('./src/gamut.ts');
+  const gray = (v) => Math.max(...v) / Math.min(...v);
+  const rebuilt = await open('709'), plain = await open('709', { highlights: 'recorded' });
+  // Only green is clipped here: recorded, a gray wall comes out pink.
+  const clipped = { x0: 42, x1: 46, y0: 20, y1: 24 }, dark = { x0: 4, x1: 8, y0: 20, y1: 24 };
+  const own = [1, 0, 0, 0, 1, 0, 0, 0, 1], s = areaStats(rebuilt, clipped, own), r = areaStats(plain, clipped, own);
+  const means = (list) => list.map((v) => v.mean);
+  assert.equal(s.replaced, 25);
+  assert.ok(gray(means([s.R, s.G, s.B])) > 1.2, 'the recorded values stay');
+  assert.deepEqual([s.R, s.G, s.B, s.L, s.dn], [r.R, r.G, r.B, r.L, r.dn]);
+  assert.ok(gray(means(s.drawn.slice(0, 3))) < 1.03, `drawn ${means(s.drawn)}`);
+  near(s.drawn[3].mean, wall(44) / LIMIT, 0.02, 'luminance');
+  s.screen.forEach((v, c) => near(v.mean, s.drawn[c].mean, 1e-6, 'on screen'));
+  assert.deepEqual(means(r.screen), means([r.R, r.G, r.B]));
+  for (const a of [areaStats(rebuilt, dark), r]) assert.deepEqual([a.drawn, a.replaced], [undefined, undefined]);
+  // The cloud moves from the recorded pink to gray.
+  const center = (c) => {
+    let x = 0, y = 0, n = 0;
+    c.cells.forEach((v, i) => ((x += v * (i % c.cols)), (y += v * Math.floor(i / c.cols)), (n += v)));
+    return [x / n, y / n];
+  };
+  const [white, a, b] = [[rebuilt, dark], [rebuilt, clipped], [plain, clipped]].map(([img, rect]) => center(areaCloud(img, rect, 'uv', 1)));
+  const from = (p) => Math.hypot(p[0] - white[0], p[1] - white[1]);
+  assert.ok(from(a) < 0.3 * from(b), `${from(a)} and ${from(b)} cells from gray`);
 });

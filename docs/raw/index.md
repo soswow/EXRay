@@ -80,4 +80,4 @@ In the Rec.709 modes, every value is a mixture of three colors, so there is no D
 
 ## What EXRay leaves out
 
-There is no lens correction, noise reduction, sharpening or tone curve. [Clipped highlights](highlights.md) are rebuilt in the picture, but not in the numbers. Your photo will look different from the camera's JPEG or a picture from a RAW developer.
+There is no lens correction, noise reduction, sharpening or tone curve. [Clipped highlights](highlights.md) are rebuilt in the picture and its histogram, but the recorded numbers stay. Your photo will look different from the camera's JPEG or a picture from a RAW developer.

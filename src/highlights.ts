@@ -24,6 +24,17 @@ export function unpackRgb(p: number): [number, number, number] {
   return [(p & 511) * s, ((p >>> 9) & 511) * s, ((p >>> 18) & 511) * s];
 }
 
+/**
+ * The RGB drawn in place of pixel `p` of `data`, in the units of `data`; null where the recorded values
+ * are drawn. `clipped` is RawImage's.
+ */
+export function drawnRgb(clipped: { plane: Uint32Array | null; matrix: number[] | null } | null | undefined, p: number): [number, number, number] | null {
+  const packed = clipped?.plane?.[p];
+  if (!packed) return null;
+  const v = unpackRgb(packed), m = clipped!.matrix, [r, g, b] = v;
+  return m ? [m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b] : v;
+}
+
 /** Fewer photosites than this at the top are no sign of a limit: they can be hot or tiny sparkles. */
 const MIN_SPIKE = 64;
 
@@ -152,6 +163,11 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
 const POWER = 6, ENOUGH = 4;
 /** How much of the surroundings' green or magenta tint goes into the estimates. */
 const TINT = 0.5;
+/**
+ * How much of the surroundings' color goes into pixels with all three channels clipped. The brightest
+ * things, such as clouds, lamps and reflections, are usually less colorful than what is around them.
+ */
+const COLOR = 0.5;
 
 /** Bilinear, in units of the map's squares from the center of the first one. */
 function sample(m: ColorMap, x: number, y: number): [number, number] {
@@ -166,7 +182,7 @@ function sample(m: ColorMap, x: number, y: number): [number, number] {
 /**
  * Estimates the clipped channels of demosaiced pixels. The channels that aren't clipped give the
  * brightness, and the color of the surroundings gives the ratio to the clipped ones. Where all
- * three are clipped, nothing is known but a lower limit, which then gets that color.
+ * three are clipped, nothing is known but a lower limit, which then gets half of that color.
  *
  * `data` is RGBA with rows as in `mask`: camera RGB with any gains. `neutral` turns its R and B into
  * those of a gray under the light of the photo (equal to G), `clip` is where each channel clips.
@@ -185,8 +201,13 @@ export function rebuildHighlights(
       const [r, b] = sample(around, (x + 0.5) / TILE - 0.5, (y + 0.5) / TILE - 0.5);
       // Light varies from blue to orange, seldom from green to magenta; that part is mostly other surfaces.
       const tint = ((1 - TINT) * (r + b)) / 2;
-      ratio[0] = Math.exp(r - tint) / neutral[0];
-      ratio[2] = Math.exp(b - tint) / neutral[1];
+      // With two channels clipped, less color the closer the third is to its limit, so there is no edge
+      // where that one clips as well.
+      const left = bits === 6 ? 0 : bits === 5 ? 1 : bits === 3 ? 2 : -1;
+      const near = bits === 7 ? 1 : left < 0 ? 0 : Math.min(1, Math.max(0, data[p * 4 + left] / clip[left]));
+      const color = 1 - (1 - COLOR) * near;
+      ratio[0] = Math.exp((r - tint) * color) / neutral[0];
+      ratio[2] = Math.exp((b - tint) * color) / neutral[1];
       let level = 0, n = 0, least = 0;
       for (let c = 0; c < 3; c++) {
         v[c] = Math.max(0, data[p * 4 + c]);

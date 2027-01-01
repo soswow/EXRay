@@ -41,7 +41,7 @@ uniform bool u_clip, u_isolate, u_bands;
 // any sign; x > y means off. R, G and B each have their own range (a RAW channel's own DN step).
 uniform vec2 u_hover[4];     // Y, R, G, B
 uniform bvec4 u_hoverOn;     // which of them the histogram shows
-uniform bool u_hoverSites;   // mosaic: the R, G, B curves count photosites, not demosaiced values
+uniform bool u_hoverSites;   // the R, G, B curves count recorded photosites, not demosaiced values
 uniform vec3 u_weights;
 uniform mat3 u_toDisplay;  // RGB as stored → the canvas's linear RGB, Rec.709 or P3 (identity when it already is)
 uniform vec3 u_screenY;    // luminance of the canvas's linear R, G and B
@@ -136,6 +136,13 @@ ivec2 mosaicSite(vec2 ip, ivec2 d) {
   return best;
 }
 
+// What is drawn for the recorded RGB of texel tc: its clipped highlights rebuilt or white, if asked for.
+vec3 withHighlights(ivec2 tc, vec3 rgb) {
+  if (!u_replace) return rgb;
+  vec3 drawn = texelFetch(u_highlights, tc, 0).rgb;
+  return drawn.r + drawn.g + drawn.b > 0.0 ? u_fromCamera * drawn : rgb;
+}
+
 // Screen color of image pixel p (rows top-down).
 vec3 shade(ivec2 p) {
   ivec2 tc = ivec2(p.x, int(u_size.y) - 1 - p.y);
@@ -154,10 +161,7 @@ vec3 shade(ivec2 p) {
     }
   } else {
     px = recorded = texelFetch(u_img, tc, 0);
-    if (u_replace) {
-      vec3 drawn = texelFetch(u_highlights, tc, 0).rgb;
-      if (drawn.r + drawn.g + drawn.b > 0.0) px.rgb = u_fromCamera * drawn;
-    }
+    px.rgb = withHighlights(tc, px.rgb);
   }
 
   // The scalar that drives clipping, isolation and hover tests.
@@ -238,7 +242,10 @@ vec3 shade(ivec2 p) {
     // The channels the histogram counts, whatever the image view shows. Y and Rec.709 values are
     // the demosaiced image's also in the mosaic view.
     vec4 stored = site < 0 ? recorded : texelFetch(u_img, tc, 0);
-    bool hit = u_hoverOn.x && inHover(0, dot(stored.rgb, u_weights));
+    // They count what is drawn, except that photosites are counted as recorded.
+    vec3 drawn = withHighlights(tc, stored.rgb);
+    if (!u_hoverSites) stored.rgb = drawn;
+    bool hit = u_hoverOn.x && inHover(0, dot(drawn, u_weights));
     if (site >= 0 && u_hoverSites) hit = hit || (u_hoverOn[site + 1] && inHover(site + 1, siteValue));
     else for (int k = 0; k < 3; k++) hit = hit || (u_hoverOn[k + 1] && inHover(k + 1, stored[k]));
     if (hit) color = c_hover;
@@ -466,7 +473,7 @@ export class Renderer {
     mosaic = false,
     toDisplay: number[] | null = null,
     gamutMarks = false,
-    /** Mosaic: the histogram's R, G, B are photosites (not demosaiced Rec.709 values). */
+    /** The histogram's R, G, B are photosites as recorded (not demosaiced Rec.709 values). */
     hoverSites = false,
   ) {
     const gl = this.gl;

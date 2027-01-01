@@ -43,7 +43,7 @@ This section says how the colors get to the screen, with the matrix if there is 
 :class: panel
 ```
 
-The upper list has the range of the luminance in values and stops. [How much range is in this image?](../guides/range.md) explains the three ranges. For data layers, the heading names the channel measured.
+The upper list has the range of the luminance in values and stops. [How much range is in this image?](../guides/range.md) explains the three ranges. For data layers, the heading names the channel measured. In RAW photos with rebuilt or white [highlights](../raw/highlights.md), the range is that of the values drawn, and the recorded maximum is listed beside the one drawn.
 
 The table below it has the numbers for each channel:
 

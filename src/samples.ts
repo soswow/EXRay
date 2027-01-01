@@ -1,4 +1,5 @@
 /** Color samples picked on an image: single pixels and areas, their statistics, and their storage. */
+import { drawnRgb } from './highlights';
 import type { DecodedImage } from './types';
 
 /** Pixels x0…x1 by y0…y1, both ends included. */
@@ -93,10 +94,13 @@ export interface AreaStats {
   L: Summary;
   /** EXR with other primaries: R, G and B of each pixel converted to linear Rec.709, as for the screen. */
   rec709?: Summary[];
-  /** The same in the canvas's own linear RGB, when areaStats was given a matrix to it. */
+  /** The colors drawn in the canvas's own linear RGB, when areaStats was given a matrix to it. */
   screen?: Summary[];
   /** Pixels where a channel is NaN or infinite; those values are left out. */
   bad: number;
+  /** RAW: R, G, B and Y as drawn, when that differs from the recorded values in `replaced` pixels: rebuilt or white highlights. */
+  drawn?: Summary[];
+  replaced?: number;
   /** RAW: the integers behind the pixels, per color R, G, B, G2 (G2 always empty for 'linear'). */
   dn?: Summary[];
   /** RAW 'cfa': the photosites' values (as in the mosaic) for R, G (both greens) and B. */
@@ -138,7 +142,8 @@ export function areaStats(img: DecodedImage, r: Rect, toScreen: number[] | null 
   const { data, width, height, raw, displayMatrix: m } = img;
   const [wr, wg, wb] = img.lumaWeights;
   const t = new Tally(5), conv = m && new Tally(3), s = toScreen, scr = s && new Tally(3);
-  let bad = 0;
+  const clipped = raw?.clipped?.plane ? raw.clipped : null, dr = clipped && new Tally(4);
+  let bad = 0, replaced = 0;
   for (let y = r.y0; y <= r.y1; y++) {
     const row = (height - 1 - y) * width;
     for (let x = r.x0; x <= r.x1; x++) {
@@ -149,13 +154,26 @@ export function areaStats(img: DecodedImage, r: Rect, toScreen: number[] | null 
       if (!okR || !okG || !okB || (img.hasAlpha && !okA)) bad++;
       t.add(4, wr * R + wg * G + wb * B);
       if (conv) for (let c = 0; c < 3; c++) conv.add(c, m[c * 3] * R + m[c * 3 + 1] * G + m[c * 3 + 2] * B);
-      if (scr) for (let c = 0; c < 3; c++) scr.add(c, s[c * 3] * R + s[c * 3 + 1] * G + s[c * 3 + 2] * B);
+      const d = clipped && drawnRgb(clipped, row + x);
+      if (d) replaced++;
+      const a = d ? d[0] : R, b = d ? d[1] : G, e = d ? d[2] : B;
+      if (dr) {
+        dr.add(0, a);
+        dr.add(1, b);
+        dr.add(2, e);
+        dr.add(3, wr * a + wg * b + wb * e);
+      }
+      if (scr) for (let c = 0; c < 3; c++) scr.add(c, s[c * 3] * a + s[c * 3 + 1] * b + s[c * 3 + 2] * e);
     }
   }
   const out: AreaStats = { R: t.get(0), G: t.get(1), B: t.get(2), A: t.get(3), L: t.get(img.luminanceOnly ? 0 : 4), bad };
   if (conv) out.rec709 = [0, 1, 2].map((c) => conv.get(c));
   if (scr) out.screen = [0, 1, 2].map((c) => scr.get(c));
   if (!raw) return out;
+  if (replaced) {
+    out.drawn = [0, 1, 2, 3].map((c) => dr!.get(c));
+    out.replaced = replaced;
+  }
 
   const dn = new Tally(4);
   if (raw.kind === 'linear') {

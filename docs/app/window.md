@@ -36,8 +36,8 @@ The window stays within the smallest and the largest value of the image. If you 
 **Auto** ignores the extremes:
 
 - For EXR files, it covers the [percentiles](https://en.wikipedia.org/wiki/Percentile) from 0.5% to 99.9% of the positive luminance values. Each end is moved outward to the next quarter of a stop.
-- For RAW files, it covers 0.001% to 99.999%, without rounding. The low end is at least the [noise](../raw/noise.md) measured in the masked border, or 1 DN above black if there is no measurement. Values below that say little about the scene, but would take up many stops in the Log₂ mode. In a dark photo, the noise raises the low end only until 1% of the pixels are below it. If [clipped highlights](../raw/highlights.md) are drawn **White**, the high end is at most where the first color clips.
+- For RAW files, it covers 0.001% to 99.999%, without rounding. The low end is at least the [noise](../raw/noise.md) measured in the masked border, or 1 DN above black if there is no measurement. Values below that say little about the scene, but would take up many stops in the Log₂ mode. In a dark photo, the noise raises the low end only until 1% of the pixels are below it. [Clipped highlights](../raw/highlights.md) count as they are drawn. If that is **White**, the high end is at most where the first color clips.
 
-**Full** covers all positive values, from the smallest to the largest in any channel, including rebuilt highlights. In an image with noise around zero, the smallest positive value can be extremely small, and the image then looks washed out in the Log₂ mode.
+**Full** covers all positive values that are drawn, from the smallest to the largest in any channel. This includes [rebuilt highlights](../raw/highlights.md). The largest value is often in red or blue, so the window can end far to the right of the curve **Y**. In an image with noise around zero, the smallest positive value can be extremely small, and the image then looks washed out in the Log₂ mode.
 
 The one that you pressed last is used for the next file.

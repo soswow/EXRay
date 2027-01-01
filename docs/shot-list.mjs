@@ -217,7 +217,11 @@ export const shots = [
   { name: 'raw-highlights-menu', file: SPIDER, size: WIDE, settings: { mode: 'linear' }, ...menu('highlights', 620, 290) },
   {
     name: 'highlights', file: SPIDER, size: [900, 900], settings: { mode: 'linear', rawModeChosen: '709', sensor: 'demosaic', histHeight: 140, clip: false },
-    frames: ['recorded', 'white', 'rebuilt'].map((highlights) => ({ settings: { highlights }, run: (p) => p.zoom(2749, 3364, 5), ...picture })), width: 2000,
+    frames: ['recorded', 'white', 'rebuilt'].map((highlights) => ({ settings: { highlights }, run: async (p) => { await p.window(null, 1.14); await p.zoom(2749, 3364, 5); }, ...picture })), width: 2000,
+  },
+  {
+    name: 'hist-highlights', file: SPIDER, clip: '#hist-panel', settings: { rawModeChosen: '709', histHeight: 260, mode: 'linear' },
+    run: async (p) => { await p.press('#yscale [data-v="log"]'); await zoomHist(p, 0.953, 7); const [x, y] = await p.hist(0.5, 0.6); await p.mouse('mouseWheel', x, y, { deltaX: 560, deltaY: 0 }); await zoomHist(p, 0.76, 3); await p.move(700, 20); },
   },
   { name: 'probe-highlights', file: SPIDER, settings: { mode: 'linear', sensor: 'demosaic' }, run: async (p) => { await p.zoom(2749, 3364, 24); await p.hover(2749, 3364); }, clip: '#probe' },
   {

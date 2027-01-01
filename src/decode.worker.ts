@@ -3,6 +3,7 @@ import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { displayMatrix, lumaWeights, parseExrLayout, pixelTypeName, remapLayer } from './exr-header';
 import { canDecodeNatively, decodeNative } from './exr-decode';
 import { HistogramAccumulator } from './histogram';
+import { unpackRgb } from './highlights';
 import { decodeRaw, isExr, releaseRaw } from './raw-decode';
 import type { ChannelHistogram, ChannelKey, DecodedImage, ExrPart, RawModeId, ReleaseRaw, WorkerRequest, WorkerResponse } from './types';
 
@@ -20,7 +21,7 @@ ctx.onmessage = async (e) => {
     const transfer: Transferable[] = [image.data.buffer];
     if (image.raw) transfer.push(image.raw.dn.buffer);
     if (image.raw?.clipped?.plane) transfer.push(image.raw.clipped.plane.buffer);
-    for (const h of Object.values(image.histograms)) {
+    for (const h of [...Object.values(image.histograms), ...Object.values(image.recorded ?? {})]) {
       transfer.push(h.bins.buffer);
       if (h.negBins) transfer.push(h.negBins.buffer);
     }
@@ -116,7 +117,10 @@ async function decodeRawImage({ buffer, name, fileId, layer, rawOptions }: Worke
   const t0 = performance.now();
   const r = await decodeRaw(buffer, fileId, mode, rawOptions);
   const t1 = performance.now();
-  const histograms = buildHistograms(r.data, r.width * r.height, r.lumaWeights, r.photositeHistograms);
+  const pixels = r.width * r.height, { clipped } = r.raw;
+  const { histograms, recorded } = clipped?.plane
+    ? buildDrawnHistograms(r.data, pixels, r.lumaWeights, clipped.plane, clipped.matrix, r.photositeHistograms)
+    : { histograms: buildHistograms(r.data, pixels, r.lumaWeights, r.photositeHistograms), recorded: undefined };
   const t2 = performance.now();
   return {
     name,
@@ -134,6 +138,7 @@ async function decodeRawImage({ buffer, name, fileId, layer, rawOptions }: Worke
     lumaWeights: r.lumaWeights,
     displayMatrix: null,
     histograms,
+    recorded,
     timings: { decodeMs: t1 - t0, histMs: t2 - t1 },
     raw: r.raw,
   };
@@ -170,4 +175,56 @@ function buildHistograms(
     acc.L.add(lum, lumBits, 0, 1, n);
   }
   return rgb ? { ...rgb, L: acc.L.result() } : { R: acc.R.result(), G: acc.G.result(), B: acc.B.result(), L: acc.L.result() };
+}
+
+/**
+ * The same for a RAW image with highlights that aren't drawn as recorded (`plane`, see RawClipped): one
+ * set of histograms of what is drawn and one of the recorded values. Photosites (`rgb`) have only the
+ * recorded ones, as a rebuilt pixel isn't a photosite. Most pixels are in both sets, and are counted once.
+ */
+function buildDrawnHistograms(
+  data: Float32Array,
+  pixels: number,
+  w: [number, number, number],
+  plane: Uint32Array,
+  m: number[] | null,
+  rgb?: { R: ChannelHistogram; G: ChannelHistogram; B: ChannelHistogram },
+): { histograms: Record<ChannelKey, ChannelHistogram>; recorded: Partial<Record<ChannelKey, ChannelHistogram>> } {
+  const CHUNK = 1 << 16, keys: ChannelKey[] = rgb ? ['L'] : ['R', 'G', 'B', 'L'];
+  // Values that are drawn as recorded, recorded values that aren't drawn, and what is drawn instead.
+  const sets = [0, 1, 2].map(() => keys.map(() => {
+    const values = new Float32Array(CHUNK);
+    return { values, bits: new Uint32Array(values.buffer), acc: new HistogramAccumulator() };
+  }));
+  const [kept, hidden, drawn] = sets;
+  const put = (set: typeof kept, j: number, r: number, g: number, b: number) => {
+    const y = w[0] * r + w[1] * g + w[2] * b;
+    if (rgb) set[0].values[j] = y;
+    else {
+      set[0].values[j] = r;
+      set[1].values[j] = g;
+      set[2].values[j] = b;
+      set[3].values[j] = y;
+    }
+  };
+  for (let p = 0; p < pixels; p += CHUNK) {
+    const end = Math.min(pixels, p + CHUNK);
+    let same = 0, other = 0;
+    for (let q = p; q < end; q++) {
+      const i = q * 4, packed = plane[q];
+      if (!packed) {
+        put(kept, same++, data[i], data[i + 1], data[i + 2]);
+        continue;
+      }
+      put(hidden, other, data[i], data[i + 1], data[i + 2]);
+      const [r, g, b] = unpackRgb(packed);
+      if (m) put(drawn, other, m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b);
+      else put(drawn, other, r, g, b);
+      other++;
+    }
+    for (const c of kept) c.acc.add(c.values, c.bits, 0, 1, same);
+    for (const c of [...hidden, ...drawn]) c.acc.add(c.values, c.bits, 0, 1, other);
+  }
+  const result = (set: typeof kept) => Object.fromEntries(keys.map((k, c) => [k, set[c].acc.merge(kept[c].acc).result()]));
+  return { histograms: { ...rgb, ...result(drawn) } as Record<ChannelKey, ChannelHistogram>, recorded: result(hidden) };
 }

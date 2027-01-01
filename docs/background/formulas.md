@@ -97,7 +97,7 @@ $$
 (rebuilt-highlights)=
 ## Rebuilt highlights
 
-This is the calculation behind [Rebuilt](../raw/highlights.md) in the **Highlights** menu. It happens after white balance and demosaicing, and before the matrix. The constants were chosen with 19 photos, by [lowering the limit](../raw/highlights.md#highlight-error) artificially.
+This is the calculation behind [Rebuilt](../raw/highlights.md) in the **Highlights** menu. It happens after white balance and demosaicing, and before the matrix. Unless noted, the constants were chosen with 19 photos, by [lowering the limit](../raw/highlights.md#highlight-error) artificially.
 
 **Limit.** For each color, EXRay counts how many photosites have each DN. Up to 7 photosites at the very top are ignored, since they may be hot. There is a pile if the last 1% of the range, from black to white, has at least 64 photosites and more than 4 times as many as an average 1% of the range just below. The data also has to reach 85% of the range. Everything in this last 1% is then clipped. Without a pile, the limit is 0.5% of the range below the white level, unless the data goes on more than 3% above white.
 
@@ -110,6 +110,14 @@ Light varies between blue and orange, but seldom between green and magenta. A gr
 $$
 q_R = \frac{R}{G}\, e^{-s/4},\quad q_G = 1,\quad q_B = \frac{B}{G}\, e^{-s/4},\qquad s = \ln\frac{R}{G} + \ln\frac{B}{G}
 $$
+
+The brightest things are often less colorful than what is around them. If all three channels are clipped, *q* for red and blue is therefore raised to the power of ½, which halves the color on a logarithmic scale. If two are clipped, the power is
+
+$$
+1 - \frac{1}{2} \cdot \frac{u}{L_u}
+$$
+
+where *u* is the channel that isn't clipped and *L*ᵤ is its limit. It is then close to ½ where the third channel is about to clip, so there is no step. With one clipped channel, *q* stays as it is. The ½ was chosen with [19 photos that have darker frames](../raw/highlights.md#highlight-error).
 
 **Estimate.** With the channels *u* that aren't clipped, a clipped channel *c* becomes
 

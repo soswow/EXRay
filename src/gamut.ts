@@ -2,6 +2,7 @@
  * Where colors sit on a chromaticity diagram, and which gamuts hold them. Everything starts from
  * linear Rec.709 RGB (D65 white), unclipped, so it holds every color whatever the screen's space is.
  */
+import { drawnRgb } from './highlights';
 import { srgbDecode, srgbEncode, type ScreenSpace } from './display';
 import { invert3, mul3, REC709_CHROMATICITIES, rgbToXyz } from './exr-header';
 import { pixelCount, type Rect } from './samples';
@@ -188,7 +189,7 @@ const COLS = 200;
 
 /** Counts an area's pixels per diagram cell and per gamut. `r` is in image coordinates, `meanY` the area's mean luminance. */
 export function areaCloud(img: DecodedImage, r: Rect, diagram: Diagram, meanY: number): Cloud {
-  const { data, width, height } = img;
+  const { data, width, height } = img, clipped = img.raw?.clipped;
   const [wr, wg, wb] = img.lumaWeights;
   const m = img.displayMatrix ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const [left, right, bottom, top] = FRAMES[diagram];
@@ -206,7 +207,8 @@ export function areaCloud(img: DecodedImage, r: Rect, diagram: Diagram, meanY: n
   for (let y = r.y0; y <= r.y1; y++) {
     const row = (height - 1 - y) * width;
     for (let x = r.x0; x <= r.x1; x++) {
-      const i = (row + x) * 4, a = data[i], b = data[i + 1], c = data[i + 2];
+      const i = (row + x) * 4, drawn = clipped && drawnRgb(clipped, row + x);
+      const a = drawn ? drawn[0] : data[i], b = drawn ? drawn[1] : data[i + 1], c = drawn ? drawn[2] : data[i + 2];
       const L = wr * a + wg * b + wb * c;
       if (!(L > 0) || L === Infinity) continue;
       const R = m[0] * a + m[1] * b + m[2] * c, G = m[3] * a + m[4] * b + m[5] * c, B = m[6] * a + m[7] * b + m[8] * c;

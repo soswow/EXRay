@@ -78,7 +78,7 @@ The axis changes only the histogram. The image keeps its display mode.
 The same curve with the count axis on **Lin**, **Sqrt** and **Log**. Only the last shows that some values are around −0.01.
 ```
 
-The labels are percentages of the tallest column in view. **Log** draws log₁₀(1 + n), where n is the number of values in a column of pixels, or in a single half-float value or DN when that is wider.
+The labels are percentages of the tallest column in view. The thin line of [recorded highlights](../raw/highlights.md#highlights-histogram) isn't considered, and is cut off at the top if it goes higher. **Log** draws log₁₀(1 + n), where n is the number of values in a column of pixels, or in a single half-float value or DN when that is wider.
 
 On the axes Log₂ and Lin, the area under a linear curve corresponds to the number of pixels, since Log₂ counts per stop and Lin per unit of value. On the Sqrt axis you can choose between two ways of counting:
 
@@ -100,6 +100,8 @@ The green photosites of the moon photo, **per value** above and **per x** below.
 **Y** is the luminance, calculated for every pixel. **R**, **G** and **B** are the channels in the file's own primaries. Each curve is drawn as a share of its own values. An image with one channel has only one curve.
 
 RAW files are special. Here R, G and B count the [photosites](../raw/index.md) themselves, one integer at a time, without interpolation. When you zoom in, every DN has its own step. The pixels highlighted are exactly those counted as long as the [mosaic](../raw/mosaic.md) is shown. The demosaiced image highlights by its interpolated values instead.
+
+If a RAW photo has [clipped highlights](../raw/highlights.md#highlights-histogram) that are drawn rebuilt or white, the curves count the values drawn. A thin line then shows the recorded ones, and the tooltip has their number. Curves of photosites always count what was recorded.
 
 ```{figure} ../img/hist-dn.webp
 :alt: A RAW histogram near black, with the axis in DN above black
