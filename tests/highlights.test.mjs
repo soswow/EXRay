@@ -294,3 +294,22 @@ for (const [name, color, limits] of [
     others.forEach((c, k) => assert.ok(last[c] / last[main] < limits[k], `middle ${last}`));
   });
 }
+
+test('the color of a red lamp gets stronger toward the clipped middle, as in its rim', () => {
+  // Weak white light on everything, so the rim is less red than the middle, and the more so the darker it is.
+  const W = 128, H = 128, clip = [2.16, 1, 2.01], data = new Float32Array(W * H * 4), mask = new Uint8Array(W * H);
+  const truth = (x, y) => {
+    const g = 8 / (1 + Math.exp((Math.hypot(x - 64, y - 64) - 34) / 4));
+    return [g, 0.06 * g, 0.012 * g].map((v) => v + 0.03);
+  };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    truth(x, y).forEach((v, c) => {
+      data[(y * W + x) * 4 + c] = Math.min(v, clip[c]);
+      if (v >= clip[c]) mask[y * W + x] |= 1 << c;
+    });
+  }
+  const { plane } = hl.rebuildHighlights(data, mask, W, H, [1, 1], clip), p = 64 * W + 64, [r] = hl.unpackRgb(plane[p]);
+  assert.equal(mask[p], 1);
+  // With only the color of the rim it would be 0.17 stops too dark.
+  assert.ok(Math.abs(Math.log2(r / truth(64, 64)[0])) < 0.1, `red ${r} instead of ${truth(64, 64)[0]}`);
+});

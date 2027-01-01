@@ -155,6 +155,14 @@ $$
 
 In a lamp, this mean gives each channel the weight $q_u^{2k}$. The brighter one then counts more, as other light changes the darker one more.
 
+The color of a lamp gets stronger toward the middle. Its strongest channel *c* is therefore also multiplied by
+
+$$
+\exp\left(k \cdot \min\left(0.3, \max\left(-0.3,\; \frac{m}{1 - m}\,(\ln j - \ln j_0)\right)\right)\right)
+$$
+
+Here *j* is the second strongest channel, as the mean above gives it, and *j*₀ is its value at the rim. *m* is the slope of a line through the unclipped pixels around the lamp, with ln *c* across and ln(*c*/*j*) up. It is at most ½. The line is fitted over *c* because *j* is darker and has more noise, and *m* / (1 − *m*) turns the slope into one over ln *j*. Pixels above 10% of the limit count, with the square of their share of the limit as the weight. 0.02 is added to the variance of ln *c*, which keeps the line flat where all pixels are about equally bright. The 0.3 is 0.43 stops, and was chosen with the same four photos.
+
 A clipped green is also at least
 
 $$

@@ -117,7 +117,12 @@ const MAX_GAIN = 8;
 
 interface ColorMap { w: number; h: number; r: Float32Array; b: Float32Array }
 /** `lamp` has, in both of its channels, how sure it is that a place is part of a colored lamp, 0 to 1. */
-interface Around { near: ColorMap; far: ColorMap; lamp: ColorMap }
+interface Around { near: ColorMap; far: ColorMap; lamp: ColorMap; trend: Trend | null }
+/**
+ * How the color of lamps gets stronger toward the middle. In `r`, by how much ln(1st/2nd channel) rises when
+ * the second brightest channel gets brighter by 1, as a natural logarithm. In `b`, ln of that second channel at the rim.
+ */
+type Trend = ColorMap;
 
 /**
  * The color of the bright, unclipped pixels around each place: ln(R/G) and ln(B/G), relative to
@@ -139,9 +144,9 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
   const make = (w: number, h: number): Level => ({ w, h, s: new Float32Array(w * h), r: new Float32Array(w * h), b: new Float32Array(w * h) });
   const levels = [make(Math.ceil(W / TILE), Math.ceil(H / TILE))];
   const unit = 1 / clip[1], [nr, nb] = neutral, base = levels[0], tiles = base.w * base.h;
-  // For spreading: weight and weighted ln(R/G), the same for ln(B/G), also for the rims of lamps, and the
-  // mean R, G and B of each tile.
-  const flow = new Float32Array(tiles * 4), rims = new Float32Array(tiles * 4), mean = new Float32Array(tiles * 3), count = new Float32Array(tiles);
+  // For spreading: weight and weighted ln(R/G), the same for ln(B/G), also for the rims of lamps, the
+  // sums for the trend in them, and the mean R, G and B of each tile.
+  const flow = new Float32Array(tiles * 4), rims = new Float32Array(tiles * 4), line = new Float32Array(tiles * 4), rest = new Float32Array(tiles * 4), mean = new Float32Array(tiles * 3), count = new Float32Array(tiles);
   for (let y = 0; y < H; y += 2) {
     const row = Math.floor(y / TILE) * base.w;
     for (let x = 0; x < W; x += 2) {
@@ -161,7 +166,18 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
       }
       if (bits) continue;
       if (r > 0.003 && g > 0.003 && b > 0.003) {
-        const close = Math.max(data[p * 4] / clip[0], data[p * 4 + 1] / clip[1], data[p * 4 + 2] / clip[2]) ** RIM_POWER;
+        const share = Math.max(data[p * 4] / clip[0], data[p * 4 + 1] / clip[1], data[p * 4 + 2] / clip[2]), close = share ** RIM_POWER;
+        const first = Math.max(r, g, b), second = sum - first - Math.min(r, g, b), ls = Math.log(second);
+        if (share > 0.1) {
+          const x = Math.log(first), w = share * share;
+          line[t * 4] += w;
+          line[t * 4 + 1] += w * x;
+          line[t * 4 + 2] += w * (x - ls);
+          line[t * 4 + 3] += w * x * x;
+          rest[t * 4] += w * x * (x - ls);
+        }
+        rest[t * 4 + 1] += close;
+        rest[t * 4 + 2] += close * ls;
         rims[t * 4] += close;
         rims[t * 4 + 1] += close * Math.log(r / g);
         rims[t * 4 + 2] += close;
@@ -208,6 +224,8 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
     for (let c = 0; c < 4; c++) {
       flow[t * 4 + c] /= n;
       rims[t * 4 + c] /= n;
+      line[t * 4 + c] /= n;
+      rest[t * 4 + c] /= n;
     }
     for (let c = 0; c < 3; c++) mean[t * 3 + c] = Math.log(Math.max(0.02, mean[t * 3 + c] / n));
   }
@@ -230,7 +248,26 @@ function surroundingColor(data: Float32Array, mask: Uint8Array, W: number, H: nu
       map.b[t] += k * (rim.b[t] - map.b[t]);
     }
   }
-  return { far, near, lamp };
+  return { far, near, lamp, trend: lamp.r.some((k) => k > 0) ? lampTrend(line, rest, mean, wide.w, wide.h) : null };
+}
+
+/**
+ * Fits a line to the unclipped pixels around each tile: ln(1st/2nd channel) over ln(1st). Close to a lamp's
+ * limit its own light outshines the rest more, so its color gets stronger.
+ *
+ * The line is over the brightest channel and then turned around, as the second one is darker and noisier.
+ */
+function lampTrend(line: Float32Array, rest: Float32Array, guide: Float32Array, w: number, h: number): Trend {
+  const a = spread(line, guide, w, h, SOFT_REACH, SOFT_EDGE), b = spread(rest, guide, w, h, SOFT_REACH, SOFT_EDGE);
+  const trend: Trend = { w, h, r: new Float32Array(w * h), b: new Float32Array(w * h) };
+  for (let t = 0; t < w * h; t++) {
+    const n = a[t * 4] + 1e-9, x = a[t * 4 + 1] / n, y = a[t * 4 + 2] / n;
+    // The 0.02 keeps the line flat where all pixels are about equally bright.
+    const slope = Math.min(0.5, (b[t * 4] / n - x * y) / (a[t * 4 + 3] / n - x * x + 0.02));
+    trend.r[t] = slope / (1 - slope);
+    trend.b[t] = b[t * 4 + 2] / (b[t * 4 + 1] + 1e-12);
+  }
+  return trend;
 }
 
 /**
@@ -332,6 +369,8 @@ const RIM_POWER = 8;
 const STRONG = [1, 2], STRONG_GREEN = [0.25, 0.75];
 /** How far the ratio of the two recorded channels may be from that of the rim, as a natural logarithm. */
 const MATCH = 1;
+/** How far the color of a lamp may be continued beyond that of its rim, as a natural logarithm: 0.43 stops. */
+const MAX_TREND = 0.3;
 /** How much of the surroundings' green or magenta tint goes into the estimates. */
 const TINT = 0.5;
 /**
@@ -408,7 +447,15 @@ export function rebuildHighlights(
       level = n ? level / total : least;
       // The clipped ones are at least at their limits. That counts more the closer the last one is to its own.
       if (n === 1) level += full * Math.max(0, least - level);
-      for (let c = 0; c < 3; c++) if (bits & (1 << c)) v[c] = Math.max(v[c], Math.min(level * ratio[c], MAX_GAIN * clip[c]));
+      // The color of a lamp gets stronger toward the middle, as it does in the rim.
+      let first = -1, stronger = 1;
+      if (lamp > 0 && around.trend) {
+        first = r > 0 && r >= b ? 0 : b > 0 ? 2 : 1;
+        const second = Math.max(first === 0 ? -Infinity : r, first === 1 ? -Infinity : 0, first === 2 ? -Infinity : b);
+        const [rise, from] = sample(around.trend, tx, ty), more = rise * (Math.log(level / clip[1]) + second - from);
+        stronger = Math.exp(lamp * Math.max(-MAX_TREND, Math.min(MAX_TREND, more)));
+      }
+      for (let c = 0; c < 3; c++) if (bits & (1 << c)) v[c] = Math.max(v[c], Math.min(level * ratio[c] * (c === first ? stronger : 1), MAX_GAIN * clip[c]));
       // The surroundings can be another surface, such as the trees below a clipped sky. Their ratios can put
       // green below its limit, where it would stay, and the pixel pink. So it is at least the geometric mean
       // of the other two, by the same ratios.

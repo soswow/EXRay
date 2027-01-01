@@ -86,7 +86,11 @@ Light often gets brighter toward a clipped area, so we tested continuing that sl
 
 It is only half of the color because the brightest things are often less colorful than what surrounds them. A clipped cloud isn't as blue as the sky beside it. If two channels are clipped, the color is reduced less: not at all where the second one starts to clip, and by half where the third one does. This avoids visible edges at both places.
 
-**Colored lamps keep their color.** In a red lamp, red clips first, and green and blue are still recorded for a while. If their ratio is about the same as at the rim of the lamp, the inside very likely has the color of the rim too. EXRay then uses all of that color, also in the middle, where all three may be clipped. It works the same way for green and blue lamps. Only strong colors count, so that skies, sunlit walls and leaves are not taken for lamps.
+**Colored lamps keep their color.** In a red lamp, red clips first, and green and blue are still recorded for a while. If their ratio is about the same as at the rim of the lamp, the inside very likely has the color of the rim too. EXRay then uses all of that color, also in the middle, where all three may be clipped. It works the same way for green and blue lamps.
+
+The color of a lamp usually gets stronger toward its middle, because there its own light outshines all other light more. EXRay reads from the rim how fast the color changes with brightness, and continues this into the clipped part, by 0.43 stops at most. This is not the same as the slope that didn't work above. That one had to guess the brightness where nothing was recorded. Here the other channels still record the brightness, and only the color is estimated.
+
+Only strong colors count, so that skies, sunlit walls and leaves are not taken for lamps.
 
 With **White**, such a lamp changes its color. Red is cut where green would clip, while green goes on, so the inside of a red lamp turns orange or yellow. Choose **Rebuilt** for colored lights.
 
@@ -128,11 +132,11 @@ The step for colored lamps hardly changed these photos, which have no such light
 
 | Lights | Photos | Without the step | With it |
 | --- | --- | --- | --- |
-| Green | 4 | 0.26 to 0.68 | 0.02 to 0.09 |
-| Blue | 2 | 0.13 and 0.32 | 0.07 and 0.24 |
-| Red | 2 | 0.36 and 0.61 | 0.23 and 0.50 |
+| Green | 4 | 0.26 to 0.68 | 0.03 to 0.07 |
+| Blue | 2 | 0.13 and 0.32 | 0.02 and 0.22 |
+| Red | 2 | 0.36 and 0.61 | 0.10 and 0.36 |
 
-The version without the step also lacked the gradual change described above. Red lights are still drawn too dark, as their color gets stronger toward the middle. We chose the constants of the step with these four photos, so other lights may do worse. Run [highlight-lights.mjs](code:scripts/highlight-lights.mjs) to repeat it with yours.
+The version without the step also lacked the gradual change described above. Without continuing the color of the rim, the errors for red were 0.23 and 0.50. In the second photo, red lights are still drawn too dark, and the further a light is above the limit, the larger the error gets. We chose the constants of the step with these four photos, so other lights may do worse. Run [highlight-lights.mjs](code:scripts/highlight-lights.mjs) to repeat it with yours.
 
 
 Run [highlight-brackets.mjs](code:scripts/highlight-brackets.mjs) to compare your own brackets.
