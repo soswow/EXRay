@@ -56,9 +56,10 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
   padding: 6px 12px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
-  flex-wrap: wrap;
   min-width: 0;
 }
+/* One line: toolbar-fit.ts measures whether everything fits, so nothing may shrink by itself. */
+.toolbar > :not(.spacer) { flex: none; }
 .filename { color: var(--muted); max-width: 240px; padding: 0 6px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spacer { flex: 1; }
 .group { display: flex; align-items: center; gap: 4px; margin-left: 2px; padding-left: 8px; border-left: 1px solid var(--border); }
@@ -117,7 +118,7 @@ button.tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color
 .picker-menu .icon { width: 24px; height: 24px; }
 .picker-menu .swatch { width: 60px; height: 16px; }
 .toolbar .picker-menu.compact button { padding: 5px 10px; }
-.picker-menu.compact button > span { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; }
+.picker-menu.compact button > span:not(.switch) { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; }
 .picker-menu.compact b { font-weight: normal; }
 .picker-menu.compact small { font-variant-numeric: tabular-nums; }
 .picker-group { padding: 8px 10px 4px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
@@ -132,7 +133,9 @@ button.tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color
 .seg.icons button { min-width: 32px; height: 28px; padding: 0 6px; font-weight: 600; color: #c9cdd3; }
 .seg.icons button + button { border-left: 0; }
 .seg.divided button + button { border-left: 1px solid var(--border); }
-.seg.icons .kR { color: #ff7a7a; } .seg.icons .kG { color: #7ae68a; } .seg.icons .kB { color: #85a8ff; }
+.glyph { min-width: 20px; font-weight: 600; text-align: center; }
+.picker-menu .glyph { min-width: 24px; }
+.glyph.kR { color: #ff7a7a; } .glyph.kG { color: #7ae68a; } .glyph.kB { color: #85a8ff; }
 .seg.small button, .chan-toggles button { height: 24px; padding: 2px 8px; font-size: 12px; }
 
 .workspace { display: flex; min-height: 0; }
@@ -347,14 +350,16 @@ body:has(> .hist.collapsed) { grid-template-rows: auto 1fr auto; }
 
 [hidden] { display: none !important; }
 
-/* Keeps the longest toolbar, of a RAW file in the linear mode, on one line on a 1440 px screen. */
-@media (max-width: 1700px) {
-  .toolbar { gap: 4px; padding-inline: 8px; }
-  .toolbar .picker-button { gap: 4px; padding: 0 6px 0 4px; }
-  .toolbar button.tool { width: 30px; }
-  .toolbar #hdr { width: 36px; }
-  .group { gap: 2px; margin-left: 0; padding-left: 4px; }
-}
+/* What the toolbar gives up when it is too long, in this order. See toolbar-fit.ts. */
+.toolbar.tight { gap: 4px; padding-inline: 6px; }
+.tight .logo { margin-right: 0; }
+.tight .filename { padding: 0 2px; }
+.tight .picker-button { gap: 4px; padding: 0 6px 0 4px; }
+.tight button.tool { width: 30px; }
+.tight #hdr { width: 36px; }
+.tight .group { gap: 2px; margin-left: 0; padding-left: 4px; }
+.no-names .picker-name, .no-file .filename, .screen-icon #screen .picker-value, .icons .picker-button :is(.icon, .swatch) ~ .picker-value { display: none; }
+.toolbar.wrap { flex-wrap: wrap; }
 @media (max-width: 900px) {
   .hint { display: none; }
   .info { position: absolute; right: 0; top: 0; bottom: 0; z-index: 4; width: min(var(--info-w, 320px), 90vw); }

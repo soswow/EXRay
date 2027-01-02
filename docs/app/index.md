@@ -13,12 +13,14 @@ EXRay with a RAW file open. Some controls appear only for files that need them.
 2. For RAW files, the **Values** menu, which sets how sensor values become [RGB](../raw/color.md). Beside it is the [**WB**](../raw/color.md#wb) menu for the white balance. With **Rec.709 from sensor sensitivities**, it is replaced by the [**Light**](../raw/color.md#light) menu. For EXR files, the [Layer](viewing.md#parts-and-layers) menu is here, and the Part menu to its left.
 3. RAW only: show the [mosaic](../raw/mosaic.md) or the demosaiced image. If the photo has [clipped highlights](../raw/highlights.md), the **Highlights** menu follows.
 4. RAW only: the **Levels** menu at the end of this group, which sets the [black level, white level](../raw/levels.md#change-the-levels) and [sensor area](../raw/areas.md). When you change one of them, the button names it.
-5. The three [display modes](display.md): **Log₂**, **Linear** and **False color**.
-6. The options of the display mode, which change with it, the [Gamut](display.md#screen-gamut) menu and [HDR](display.md#hdr).
-7. The [channel](viewing.md#channels) shown: all colors, luminance or one channel.
+5. The menu for the [display mode](display.md): **Log₂** (`1`), **Linear** (`2`) or **False color** (`3`). Its button shows the icon of the current one.
+6. The options of the display mode, which change with it, the [Screen](display.md#screen-menu) menu and [HDR](display.md#hdr).
+7. The menu for the [channel](viewing.md#channels) shown: all colors, luminance or one channel.
 8. **Clipping** and **Isolate**, which [mark or dim](marks.md) pixels outside the window.
 9. **Color picker** and **Info** open the sidebar with the [color picker](picker.md) or the [file information](info.md). The last button of the group shows or hides it.
 10. **Help**, the question mark, has links to this documentation, the [keyboard and mouse](shortcuts.md) page, [troubleshooting](../help/troubleshooting.md) and the source code. They open in a new tab, so your file stays open. Press `?` to go straight to the keyboard shortcuts.
+
+The toolbar stays on one line. When the window is too narrow for it, the names of the menus disappear first, then the name of the file and finally the text on the menu buttons. Hold the cursor over a button to see its full text. Only a very narrow window gets a second line.
 
 **Image**
 

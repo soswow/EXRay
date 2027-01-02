@@ -1,4 +1,5 @@
 import { escapeHtml } from './format';
+import { TOOLBAR_FIT } from './toolbar-fit';
 
 export interface PickItem {
   id: string;
@@ -14,6 +15,8 @@ export interface PickItem {
   icon?: string;
   /** CSS background of a color strip, in place of an icon. */
   swatch?: string;
+  /** A few letters in place of an icon, and a class for their color. */
+  glyph?: { text: string; class: string };
   /** Marks the button while this item is picked: something about it needs attention. */
   warn?: boolean;
 }
@@ -31,6 +34,7 @@ export interface PickToggle {
 export const iconSvg = (id: string) => `<svg class="icon" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 const visual = (it: PickItem, fallback?: string) =>
   it.swatch ? `<span class="swatch" style="background:${it.swatch}"></span>`
+  : it.glyph ? `<span class="glyph ${it.glyph.class}">${escapeHtml(it.glyph.text)}</span>`
   : it.icon ?? fallback ? iconSvg((it.icon ?? fallback)!)
   : '';
 
@@ -65,6 +69,15 @@ const textHtml = (it: { label: string; note?: string }) =>
 const itemHtml = (it: PickItem, attrs = '') =>
   `<button type="button" role="menuitemradio" tabindex="-1" data-id="${escapeHtml(it.id)}"${attrs} title="${escapeHtml(it.title ?? '')}">` +
   `${visual(it)}${textHtml(it)}</button>`;
+
+const toggleHtml = (t: PickToggle) =>
+  `<hr><button type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="${t.on}" aria-disabled="${!!t.fixed}" title="${escapeHtml(t.title ?? '')}">${textHtml(t)}<span class="switch"></span></button>`;
+
+/** The switch that was clicked, unless it can't be changed now. */
+function clickedToggle(e: Event) {
+  const el = (e.target as HTMLElement).closest('[role="menuitemcheckbox"]');
+  return el?.ariaDisabled === 'true' ? null : el;
+}
 
 /**
  * A toolbar button that opens a menu of `[data-id]` options. Works like a native select: arrows,
@@ -110,6 +123,13 @@ abstract class ToolbarMenu {
     });
     // The menu doesn't follow the button, so close it when the layout moves.
     window.addEventListener('resize', () => menu.hidePopover());
+    // A pick can change the button's text, and with it the place of every button. An open menu stays
+    // where it is as long as it is still under its button, so that options can be compared.
+    root.closest('.toolbar')?.addEventListener(TOOLBAR_FIT, () => {
+      if (!menu.matches(':popover-open')) return;
+      const b = button.getBoundingClientRect(), m = menu.getBoundingClientRect();
+      if (b.left < m.left - 40 || b.right > m.right) this.place();
+    });
   }
 
   /** An option was clicked, or Enter was pressed on it. */
@@ -155,14 +175,15 @@ export class Picker extends ToolbarMenu {
   private current = '';
 
   /**
-   * @param root may also have `data-icon`, the button's icon for items without one of their own, and
-   *   `data-show-name`, to put the name on the button before the value
+   * @param root may also have `data-icon`, the button's icon for items without one of their own,
+   *   `data-show-name`, to put the name on the button before the value, and `data-icon-only`, to
+   *   leave out the value
    */
   constructor(root: HTMLElement, private readonly onPick: (id: string) => void, onToggle?: (on: boolean) => void) {
     super(root);
     this.menu.addEventListener('click', (e) => {
-      const toggle = (e.target as HTMLElement).closest('[role="menuitemcheckbox"]');
-      if (!toggle || toggle.ariaDisabled === 'true') return;
+      const toggle = clickedToggle(e);
+      if (!toggle) return;
       this.menu.hidePopover();
       onToggle?.(toggle.ariaChecked !== 'true');
     });
@@ -180,9 +201,7 @@ export class Picker extends ToolbarMenu {
   setItems(items: PickItem[], value: string, toggle?: PickToggle) {
     this.items = items;
     this.current = value;
-    this.menu.innerHTML = items.map((it) => itemHtml(it)).join('') + (toggle
-      ? `<hr><button type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="${toggle.on}" aria-disabled="${!!toggle.fixed}" title="${escapeHtml(toggle.title ?? '')}">${textHtml(toggle)}<span class="switch"></span></button>`
-      : '');
+    this.menu.innerHTML = items.map((it) => itemHtml(it)).join('') + (toggle ? toggleHtml(toggle) : '');
     this.sync();
   }
 
@@ -198,9 +217,9 @@ export class Picker extends ToolbarMenu {
     for (const el of this.options()) el.setAttribute('aria-checked', String(el.dataset.id === this.current));
     const it = this.items.find((i) => i.id === this.current);
     if (!it) return;
-    const { name, icon, showName } = this.root.dataset;
+    const { name, icon, showName, iconOnly } = this.root.dataset;
     this.menu.setAttribute('aria-label', name ?? '');
-    this.button.innerHTML = `${visual(it, icon)}${showName === undefined || it.short === name ? '' : `<span class="picker-name">${escapeHtml(name ?? '')}:</span>`}<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span>${CARET}`;
+    this.button.innerHTML = `${visual(it, icon)}${showName === undefined || it.short === name ? '' : `<span class="picker-name">${escapeHtml(name ?? '')}:</span>`}${iconOnly === undefined ? `<span class="picker-value">${escapeHtml(it.short ?? it.label)}</span>` : ''}${CARET}`;
     this.button.classList.toggle('warn', !!it.warn);
     this.button.title = `${name}: ${it.label}${it.title ? `\n\n${it.title}` : ''}`;
     this.button.setAttribute('aria-label', `${name}: ${it.label}`);
@@ -217,38 +236,42 @@ export interface PickGroup<K extends string = string> {
 /**
  * One button for several choices, each a group in its menu. The menu stays open after a pick, so
  * options can be compared and more than one changed. Each option is one line, its note at the right,
- * to leave the image and histogram in view.
+ * to leave the image and histogram in view. A switch can follow the groups.
  */
 export class GroupPicker<K extends string> extends ToolbarMenu {
-  constructor(root: HTMLElement, private readonly onPick: (key: K, id: string) => void) {
+  constructor(root: HTMLElement, private readonly onPick: (key: K, id: string) => void, onToggle?: (on: boolean) => void) {
     super(root);
+    this.menu.addEventListener('click', (e) => {
+      const toggle = clickedToggle(e);
+      if (toggle) onToggle?.(toggle.ariaChecked !== 'true');
+    });
     this.menuWidth = 510;
     this.menu.classList.add('compact');
     this.menu.setAttribute('aria-label', root.dataset.name ?? '');
   }
 
-  setGroups(groups: PickGroup<K>[]) {
+  setGroups(groups: PickGroup<K>[], toggle?: PickToggle) {
     // Replacing the options drops the focus, and with it the arrow keys, so put it back.
     const at = this.options().indexOf(document.activeElement as HTMLElement);
+    const onToggle = this.menu.contains(document.activeElement) && document.activeElement!.role === 'menuitemcheckbox';
     const { group, id } = at < 0 ? {} as DOMStringMap : this.options()[at].dataset;
     const top = this.menu.scrollTop;
     this.menu.innerHTML = groups
       .map((g) =>
         `<div role="group" aria-label="${escapeHtml(g.label)}"><div class="picker-group" aria-hidden="true">${escapeHtml(g.label)}</div>` +
         `${g.items.map((it) => itemHtml(it, ` data-group="${escapeHtml(g.key)}" aria-checked="${it.id === g.value}"`)).join('')}</div>`)
-      .join('');
+      .join('') + (toggle ? toggleHtml(toggle) : '');
     this.menu.scrollTop = top;
+    if (onToggle) this.menu.querySelector<HTMLElement>('[role="menuitemcheckbox"]')?.focus({ preventScroll: true });
     if (at >= 0) this.options().find((el) => el.dataset.group === group && el.dataset.id === id)?.focus({ preventScroll: true });
   }
 
   /** @param html the button's text, already escaped */
   setButton(html: string, title: string, ariaLabel: string) {
-    const { icon } = this.root.dataset;
-    this.button.innerHTML = `${icon ? iconSvg(icon) : ''}<span class="picker-value">${html}</span>${CARET}`;
+    const { icon, name, showName } = this.root.dataset;
+    this.button.innerHTML = `${icon ? iconSvg(icon) : ''}${showName === undefined ? '' : `<span class="picker-name">${escapeHtml(name ?? '')}:</span>`}<span class="picker-value">${html}</span>${CARET}`;
     this.button.title = title;
     this.button.setAttribute('aria-label', ariaLabel);
-    // The new text can wrap the toolbar and move the button away from its open menu.
-    if (this.menu.matches(':popover-open')) this.place();
   }
 
   protected pick(el: HTMLElement) {

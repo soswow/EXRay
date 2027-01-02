@@ -4,7 +4,7 @@
 
 ```{admonition} Try it
 :class: tip
-Open [CandleGlass.exr](try:ScanLines/CandleGlass.exr) and press the **A** button in the toolbar to see only the alpha.
+Open [CandleGlass.exr](try:ScanLines/CandleGlass.exr) and choose **Alpha** in the [channel menu](../app/viewing.md#channels), the three colored circles in the toolbar, to see only the alpha.
 ```
 
 ```{figure} ../img/alpha.webp

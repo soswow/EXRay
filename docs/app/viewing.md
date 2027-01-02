@@ -16,7 +16,7 @@ When an image is shown smaller than its size, each pixel of the screen shows the
 
 ## Channels
 
-The buttons **RGB**, **Y**, **R**, **G**, **B** and **A** select what is shown. A single channel is displayed as gray, or in the chosen colormap in false color.
+The menu with the three colored circles in the toolbar selects what is shown: **RGB**, **Luminance (Y)**, **Red**, **Green**, **Blue** or **Alpha**. Its button shows the letter of the channel while you look at a single one. A single channel is displayed as gray, or in the chosen colormap in false color.
 
 ```{figure} ../img/channels.webp
 :alt: A photo in color, and its red, green and blue channels in gray
@@ -25,7 +25,7 @@ The buttons **RGB**, **Y**, **R**, **G**, **B** and **A** select what is shown. 
 RGB, R, G and B. The blue channel of the carrots is dark because they reflect little blue light.
 ```
 
-Buttons appear only for channels that exist. A layer with a single channel has one button with the name of that channel, such as **Z**. A single channel named `Y` is taken as luminance. Layers of [data](../guides/layers.md#data-is-treated-differently-from-light) have no **Y**.
+The menu lists only channels that exist. For a layer with a single channel it has the name of that channel, such as **Z**, in place of the luminance. A single channel named `Y` is taken as luminance. Layers of [data](../guides/layers.md#data-is-treated-differently-from-light) have no luminance.
 
 In the RGB view, colors are converted from the file's primaries to those of the screen. Single channels are shown as they are in the file.
 

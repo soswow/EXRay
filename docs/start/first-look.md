@@ -10,7 +10,7 @@ Open [Desk.exr in EXRay](try:ScanLines/Desk.exr). The link starts the app and lo
 :alt: EXRay with the desk photo above and its histogram below
 :width: 100%
 
-The image is on top and its histogram is below. Here the menu next to the display modes is set to **Y, keep hue**.
+The image is on top and its histogram is below. Here the menu next to the display mode is set to **Y, keep hue**.
 ```
 
 The photo shows a desk under a stained-glass window. The colors may look flat at first. By default EXRay shows the logarithm of each value, which fits a very large range of brightness on the screen at the price of contrast and saturation. To get the picture above, open the **Each channel** menu in the toolbar and choose **Y, keep hue**.
@@ -25,7 +25,7 @@ The part of the axis at and to the left of 0 is for zero and negative values. A 
 
 ## Change the exposure
 
-Now press the **Linear** button, the second of the three display modes, or the `2` key. In this mode the picture behaves like a photograph: values are shown in proportion to the light, up to a chosen white.
+Now press the `2` key for the **Linear** mode, or choose it in the display mode menu, the small graph in the toolbar. In this mode the picture behaves like a photograph: values are shown in proportion to the light, up to a chosen white.
 
 That white is the right edge of the **window**, the range marked by two orange lines in the histogram. Drag the right line to the left and the picture gets brighter. You can also type a number in the second **Window** field.
 

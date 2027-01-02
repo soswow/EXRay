@@ -60,7 +60,7 @@ t = \frac{v}{\mathit{hi}}
 t = \frac{v - \mathit{lo}}{\mathit{hi} - \mathit{lo}}
 $$
 
-*t* is limited to 0 … 1 for each channel, and then encoded with the choice in the [**Curve**](../app/display.md#curve) menu. With [HDR](../app/display.md#hdr) only the lower limit remains. The sRGB encoding is
+*t* is limited to 0 … 1 for each channel, and then encoded with the [**Curve**](../app/display.md#curve) chosen in the **Screen** menu. With [HDR](../app/display.md#hdr) only the lower limit remains. The sRGB encoding is
 
 $$
 \text{sRGB}(t) =

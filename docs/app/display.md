@@ -9,6 +9,8 @@ A display mode is the rule that turns a value into a color on the screen. All th
 Log₂, Linear and False color with the same window.
 ```
 
+Choose the mode in the menu to the left of its options, or press `1`, `2` or `3`.
+
 None of the modes is a view transform like the ones of [ACES](https://en.wikipedia.org/wiki/Academy_Color_Encoding_System) or [OpenColorIO](https://opencolorio.org/). There is no tone curve, and values above the window clip separately in each channel, unless [HDR](#hdr) shows them. A bright, saturated color therefore changes its hue when one of its channels reaches the limit before the others.
 
 [Formulas](../background/formulas.md) has the exact arithmetic.
@@ -19,7 +21,7 @@ None of the modes is a view transform like the ones of [ACES](https://en.wikiped
 
 Use it to get an overview of an image with a large range, and to look into shadows and highlights together. It is a plain base-2 logarithm, not one of the log curves used by film cameras.
 
-The menu beside the modes sets what the logarithm is taken of:
+The menu beside the display mode sets what the logarithm is taken of:
 
 **Each channel**
 : Red, green and blue separately. This shows every channel over its whole range, but colors lose saturation and shift in hue, as in log footage without a [lookup table](https://en.wikipedia.org/wiki/3D_lookup_table).
@@ -44,7 +46,7 @@ Use it to judge how an image looks at a certain exposure, and for anything that 
 
 ### Curve
 
-A screen expects encoded values. The **Curve** menu offers four ways to do it:
+A screen expects encoded values. Under **Curve**, the [**Screen** menu](#screen-menu) offers four ways to do it:
 
 | Choice | Meaning |
 | --- | --- |
@@ -65,7 +67,7 @@ The last three aren't alternatives for viewing. They show how an image looks whe
 (black-point)=
 ### Black point
 
-By default the low end of the window has no influence on the picture in this mode. It only decides which pixels are marked as under. Turn on **Black point** to subtract it from every channel, so that it becomes black.
+By default the low end of the window has no influence on the picture in this mode. It only decides which pixels are marked as under. Turn on **Black point** in the [**Screen** menu](#screen-menu) to subtract it from every channel, so that it becomes black.
 
 This increases the contrast of hazy pictures, and it also makes dark colors more saturated, since the same amount is taken from each channel.
 
@@ -78,13 +80,27 @@ This increases the contrast of hazy pictures, and it also makes dark colors more
 
 With the black point on, the low end of the window can also go below zero, down to the lowest value in the image. Negative values then show up as dark tones instead of marks. This helps with normals and motion vectors, and with the noise around black in RAW files.
 
-(screen-gamut)=
-## Gamut
+(screen-menu)=
+## The Screen menu
 
-The **Gamut** menu sets which red, green and blue the picture is drawn with. This is the *screen gamut*, the one that the [out-of-gamut marks](marks.md), the [probe](probe.md) and the [color picker](picker.md) test.
+The **Screen** menu in the toolbar has the settings for how the picture is drawn on your screen: the [gamut](#screen-gamut), and in the Linear mode also the [curve](#curve) and the [black point](#black-point). None of them changes a value.
+
+```{figure} ../img/screen-menu.webp
+:alt: The open Screen menu with the choices for gamut, curve and black point
+:width: 70%
+
+The Screen menu in the Linear mode. It stays open after a choice, so you can compare several.
+```
+
+The button names the gamut and then the curve, such as **P3 · sRGB**. It says only **sRGB** when both are sRGB, or when the gamut has no effect. If the black point is on, the button says so too.
+
+(screen-gamut)=
+### Gamut
+
+**Gamut** sets which red, green and blue the picture is drawn with. This is the *screen gamut*, the one that the [out-of-gamut marks](marks.md), the [probe](probe.md) and the [color picker](picker.md) test.
 
 **Auto**
-: Display P3 if the screen reports that it covers about that gamut, and sRGB otherwise. It follows the window to another screen. The button shows the result, such as **P3 (auto)**.
+: Display P3 if the screen reports that it covers about that gamut, and sRGB otherwise. It follows the window to another screen. The menu says which one is used now. So does the button, such as **P3 (auto)** in the Log₂ mode.
 
 **sRGB**
 : The primaries of Rec.709, on every screen. Choose it to compare marks between screens.
@@ -92,15 +108,16 @@ The **Gamut** menu sets which red, green and blue the picture is drawn with. Thi
 **Display P3**
 : The primaries of [P3](https://en.wikipedia.org/wiki/DCI-P3) with a D65 white, and the curve of sRGB. On a screen that shows less, the browser reduces the colors to what the screen has.
 
-The choice never changes the values, the histogram or the statistics. Colors that fit sRGB look the same either way. The menu is missing in browsers that can't draw in P3.
+The choice never changes the values, the histogram or the statistics. Colors that fit sRGB look the same either way. The choice is missing in browsers that can't draw in P3.
 
-It affects the color view of the Log₂ and Linear modes. Single channels, false color and the mosaic of a RAW file are always drawn as sRGB, and so are the camera modes of RAW files, which have no primaries to convert from. The menu is dimmed when it has no effect because of the file or its mode.
+It affects the color view of the Log₂ and Linear modes. Single channels, false color and the mosaic of a RAW file are always drawn as sRGB, and so are the camera modes of RAW files, which have no primaries to convert from. The menu says **no effect now** when the file or its mode is the reason, and outside the Linear mode the button is dimmed.
 
+(values-gamut-and-curve)=
 ### Values, Gamut and Curve
 
-The toolbar can show three menus with similar names in them. Each one answers a different question:
+Three settings have similar names in them. **Values** is a menu of its own, and the other two are in the **Screen** menu. Each one answers a different question:
 
-| Menu | Question | Shown for |
+| Setting | Question | Shown for |
 | --- | --- | --- |
 | [**Values**](../raw/color.md) | What do the numbers mean? The probe, the histogram and the statistics follow it. | RAW files |
 | **Gamut** | Which red, green and blue is the picture drawn with? | All files |
@@ -108,7 +125,7 @@ The toolbar can show three menus with similar names in them. Each one answers a 
 
 The **WB** and **Light** menus, which appear for RAW files, belong to **Values** and not to the picture on the screen. **WB** sets the [white balance](../raw/color.md#wb). **Light** selects the light that a [camera matrix](../raw/color.md#light) and the white balance are for, so it changes the numbers. The [**Highlights**](../raw/highlights.md) menu is different: it changes what is drawn in the places where the sensor clipped, and the histogram with it. The recorded values stay the same.
 
-"sRGB" is in two of them because it names a whole color space, which has both primaries and a curve. Display P3 has other primaries, but [the same curve](https://www.w3.org/TR/css-color-4/#predefined-display-p3). **Gamut: P3** together with **Curve: sRGB** is therefore correct.
+"sRGB" is a choice for both gamut and curve because it names a whole color space, which has both primaries and a curve. Display P3 has other primaries, but [the same curve](https://www.w3.org/TR/css-color-4/#predefined-display-p3). **P3 · sRGB** on the button is therefore correct.
 
 (hdr)=
 ## HDR
@@ -140,7 +157,7 @@ The browser decodes the picture with the sRGB curve, and continues this curve ab
 | **x^(1/2.2)** | 2.06 × |
 | **None** | 4.95 × |
 
-The numbers are calculated from the [formulas](../background/formulas.md#linear-mode). The menu also shows them while HDR is on.
+The numbers are calculated from the [formulas](../background/formulas.md#linear-mode). The **Screen** menu also shows them while HDR is on.
 
 ### When the button is disabled
 

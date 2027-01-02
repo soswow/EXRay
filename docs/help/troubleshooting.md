@@ -29,7 +29,7 @@
 ## The picture looks wrong
 
 **It is gray and flat**
-: This is how the Log₂ mode looks. Press `2` for **Linear**, or choose **Y, keep hue** in the menu beside the modes.
+: This is how the Log₂ mode looks. Press `2` for **Linear**, or choose **Y, keep hue** in the menu beside the display mode.
 
 **It is all white or all black**
 : Press `A` for the automatic window. A few extreme pixels can make **Full** useless.

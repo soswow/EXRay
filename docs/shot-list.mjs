@@ -29,7 +29,7 @@ const picture = {
 };
 const PANEL = { info: true, infoWidth: 400 };
 const TALL = [1280, 1800];
-/** For RAW files, so that their toolbar stays on one line with the longest labels, without the Light menu. */
+/** For RAW files, so that their toolbar has room for the longest labels, without the Light menu. */
 const WIDE = [1680, 900];
 /** Part of the info panel, from one heading to another. */
 const info = (from, to) => ({ settings: PANEL, size: TALL, clip: (p) => p.section(from, to) });
@@ -120,6 +120,14 @@ export const shots = [
   {
     name: 'log-of', file: STILL, size: [1100, 1000], settings: { histHeight: 140, clip: false },
     frames: ['channel', 'luminance'].map((logOf) => ({ settings: { logOf }, ...picture })), width: 2000,
+  },
+  {
+    name: 'screen-menu', file: DESK, size: [1280, 800], settings: { mode: 'linear', clip: false },
+    run: (p) => p.press('#screen .picker-button'),
+    clip: async (p) => {
+      const r = await p.rect('#screen .picker-menu');
+      return { x: r.x - 70, y: 0, width: r.width + 78, height: r.y + r.height + 20 };
+    },
   },
   {
     name: 'black-point', file: 'samples/MultiResolution/Kapaa.exr', size: [1100, 1000], settings: { mode: 'linear', histHeight: 140, clip: false },

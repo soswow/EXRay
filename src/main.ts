@@ -19,6 +19,7 @@ import { areaStats, isPixel, nextName, pixelCount, sampleOrigin, sameRect, shift
 import { drawnRgb, type HighlightId } from './highlights';
 import { demosaicAt, demosaicOffsets } from './raw-process';
 import { showTips, tip } from './tips';
+import { fitToolbar } from './toolbar-fit';
 import { isRec709, LIGHTS, RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type LightChoice, type LightId, type RawClipped, type RawFit, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse, type WbId } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -627,7 +628,6 @@ function setImage(img: DecodedImage, keepView: boolean, stored: Sample[]) {
   // Offer only the channels the image has. RAW never has alpha (its alpha lane holds photosites).
   const offered = (c: ViewChannel) =>
     c === 'a' ? img.hasAlpha : c === 'l' ? !dataRgb(img) : !img.luminanceOnly || c === 'rgb';
-  for (const b of channelButtons) b.hidden = !offered(b.dataset.v as ViewChannel);
   if (!offered(params.channel)) params.channel = 'rgb';
   // Say which R, G, B these are: a camera's own channels, or Rec.709 primaries.
   const rgbName = img.raw ? (isRec709(img.raw.mode) ? 'Rec.709 ' : 'Camera ') : '';
@@ -641,13 +641,13 @@ function setImage(img: DecodedImage, keepView: boolean, stored: Sample[]) {
   const chName = (c: string) => (xyz ? `${'XYZ'['RGB'.indexOf(c)]} (stored as ${c})` : rgbName + c);
   const shortN = grayN.slice(grayN.lastIndexOf('.') + 1);
   const shortGray = shortN.length <= 6 ? shortN : `${shortN.slice(0, 5)}…`;
-  for (const b of channelButtons) {
-    const v = b.dataset.v!;
-    if (v === 'l') {
-      b.textContent = shortGray;
-      b.title = yName;
-    } else if (v !== 'rgb' && v !== 'a') b.title = chName(v.toUpperCase());
-  }
+  channelPick.setItems(
+    channelItems(
+      { text: shortGray, label: yName },
+      (c) => (xyz ? { label: chName(c) } : rgbName ? { note: rgbName + c } : {}),
+    ).filter((it) => offered(it.id as ViewChannel)),
+    params.channel,
+  );
   const photosites = img.raw?.kind === 'cfa' && !isRec709(img.raw.mode) ? ' photosites (exact)' : '';
   histChannels.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
     b.title = b.dataset.v === 'L'
@@ -1778,8 +1778,8 @@ function showRawLevels(raw: RawImage | undefined) {
     ['black', usedLabel(raw.blacks, options.black), options.black !== raw.defaultBlack],
     ['white', usedLabel(raw.whites, options.white), options.white !== 'libraw'],
   ];
-  // Short on purpose, so a pick rarely wraps the toolbar: one change is named with its value,
-  // several by name only. The tooltip has all three values.
+  // Short on purpose, so a pick rarely costs the toolbar other labels: one change is named with
+  // its value, several by name only. The tooltip has all three values.
   const changed = parts.filter((p) => p[2]);
   const all = parts.map(([k, v]) => `${k}: ${v}`);
   levelsPick.setButton(
@@ -1901,7 +1901,7 @@ const screenTarget = (img: DecodedImage) => (spaceOf(img) === 'p3' ? 'linear P3-
 /** Why the canvas has the space it has. */
 const screenWhy = () =>
   !renderer.canP3 ? "this browser can't draw P3"
-  : screenChoice !== 'auto' ? 'picked in the Gamut menu'
+  : screenChoice !== 'auto' ? 'picked in the Screen menu'
   : p3Screen.matches ? 'this screen reports P3' : 'this screen does not report P3';
 
 /** For the info panel while HDR is on: what the screen gets above the window. */
@@ -2296,7 +2296,6 @@ function bindSeg(id: string, get: () => string, set: (v: string) => void) {
   return () => el.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === get())));
 }
 
-const syncMode = bindSeg('mode', () => params.mode, (v) => (params.mode = v as DisplayMode));
 const syncY = bindSeg('yscale', () => hist.yScale, (v) => (hist.yScale = v as YScale));
 const syncPer = bindSeg('countper', () => hist.countPer, (v) => (hist.countPer = v as CountPer));
 const syncX = bindSeg('xscale', () => hist.xScale, (v) => hist.setXScale((xScaleChosen = v as XScale)));
@@ -2322,7 +2321,15 @@ const viewPicker = (id: string, set: (v: string) => void) =>
     syncControls();
     requestRender();
   });
-const transferPick = viewPicker('transfer', (v) => (params.transfer = v as Transfer));
+const modePick = viewPicker('mode', (v) => (params.mode = v as DisplayMode));
+modePick.setItems(
+  [
+    { id: 'log', icon: 'log', label: 'Log₂', note: 'Every stop gets the same share (key 1)', title: 'log2 of the value, spread linearly across the window: every stop gets the same width. Not a camera log curve or a view transform' },
+    { id: 'linear', icon: 'linear', label: 'Linear', note: 'In proportion to light, as in a photo (key 2)', title: 'Exposure: the window high becomes white, then the curve picked in the Screen menu. No tone curve or view transform: each channel clips on its own above the window, unless HDR is on' },
+    { id: 'false', icon: 'false', label: 'False color', note: 'Luminance shown as a color (key 3)', title: 'log2 of the value through a colormap' },
+  ],
+  params.mode,
+);
 const logOfPick = viewPicker('log-of', (v) => (params.logOf = v as LogOf));
 logOfPick.setItems(LOG_OF, params.logOf);
 const colormapPick = viewPicker('colormap', (v) => {
@@ -2336,6 +2343,22 @@ colormapPick.setItems(
   }),
   params.colormap,
 );
+const channelPick = viewPicker('channel', (v) => (params.channel = v as ViewChannel));
+/**
+ * @param gray how the luminance, or the only channel of a layer, is called
+ * @param more what to add about R, G or B
+ */
+function channelItems(gray = { text: 'Y', label: 'Luminance (Y)' }, more: (c: 'R' | 'G' | 'B') => Partial<PickItem> = () => ({})): PickItem[] {
+  return [
+    { id: 'rgb', label: 'RGB', note: 'All channels together', icon: 'rgb' },
+    { id: 'l', label: gray.label, glyph: { text: gray.text, class: 'kL' } },
+    { id: 'r', label: 'Red', glyph: { text: 'R', class: 'kR' }, ...more('R') },
+    { id: 'g', label: 'Green', glyph: { text: 'G', class: 'kG' }, ...more('G') },
+    { id: 'b', label: 'Blue', glyph: { text: 'B', class: 'kB' }, ...more('B') },
+    { id: 'a', label: 'Alpha', glyph: { text: 'A', class: 'kA' } },
+  ];
+}
+channelPick.setItems(channelItems(), params.channel);
 const sensorPick = viewPicker('sensor', (v) => (sensorView = v as SensorView));
 sensorPick.setItems(
   [
@@ -2345,9 +2368,20 @@ sensorPick.setItems(
   ],
   sensorView,
 );
-const screenPick = new Picker($('screen'), (v) => {
-  screenChoice = v as ScreenChoice;
-  screenChanged();
+/** How the picture is drawn: these never change a value. Curve and black point exist in Linear only. */
+const screenPick = new GroupPicker<'gamut' | 'curve'>($('screen'), (key, id) => {
+  if (key === 'gamut') {
+    screenChoice = id as ScreenChoice;
+    screenChanged();
+    return;
+  }
+  params.transfer = id as Transfer;
+  syncControls();
+  requestRender();
+}, (on) => {
+  params.blackPoint = on;
+  syncControls();
+  requestRender();
 });
 /** After another choice, or when the window moved to a screen with another gamut. */
 function screenChanged() {
@@ -2359,25 +2393,63 @@ p3Screen.addEventListener('change', () => {
   if (screenChoice === 'auto') screenChanged();
   else syncControls();
 });
+/** The choices of the curve. With HDR they say where values above the window end up. */
+const curveItems = (hdr: boolean): PickItem[] =>
+  TRANSFERS.map((t) => {
+    if (!hdr) return t;
+    const x = lightAt(2, t.id).toFixed(2);
+    return {
+      ...t,
+      note: `${t.note}. HDR: 2× the high is ${x}× SDR white`,
+      title: `${t.title}\n\nHDR: the same formula goes on above the window high, and the browser decodes it with the sRGB curve, continued too. Without a black point, 2× the window high becomes ${x}× SDR white${t.id === 'srgb' ? ', exactly in proportion' : ', so highlights are not in proportion'}`,
+    };
+  });
 let screenKey = '';
 function syncScreen() {
-  // Without P3 canvases there is nothing to pick.
-  screenPick.hidden = !renderer.canP3;
+  // Without P3 canvases there is no gamut to pick.
+  const linear = params.mode === 'linear', gamut = renderer.canP3, hdr = hdrShown();
+  screenPick.hidden = !gamut && !linear;
   const idle = !!image && !hasPrimaries(image), p3 = p3Screen.matches;
-  const key = [screenChoice, idle, p3, !!image?.raw, !!image?.raw?.fit].join();
+  const key = [screenChoice, idle, p3, !!image?.raw, !!image?.raw?.fit, linear, hdr, params.transfer, params.blackPoint].join();
   if (key === screenKey) return;
   screenKey = key;
-  $('screen').classList.toggle('idle', idle);
+  $('screen').classList.toggle('idle', idle && !linear);
+  const why = idle
+    ? `No effect now: ${image!.raw ? `camera RGB has no primaries to convert from, so it is drawn as sRGB. Pick ${rec709Choices(image!.raw)} in the Values menu` : 'this layer has no color to convert'}.`
+    : '';
   const title =
     'The color space the RGB view is drawn in, and the gamut that the out-of-gamut marks, probe and picker test. Values and histograms never change with it.' +
-    (idle ? `\n\nNo effect now: ${image!.raw ? `camera RGB has no primaries to convert from, so it is drawn as sRGB. Pick ${rec709Choices(image!.raw)} in the Values menu` : 'this layer has no color to convert'}.` : '');
-  screenPick.setItems(
+    (why && `\n\n${why}`);
+  const gamuts: PickItem[] = [
+    { id: 'auto', label: 'Auto', note: `Follows the screen the window is on, now ${p3 ? 'P3' : 'sRGB'}`, title },
+    { id: 'srgb', label: 'sRGB', note: 'Rec.709 primaries, the same on every screen', title },
+    { id: 'p3', label: 'Display P3', note: p3 ? 'P3 primaries, with the sRGB curve' : "P3 primaries, reduced by the browser: this screen doesn't report P3", title },
+  ];
+  const curves = curveItems(hdr), curve = curves.find((t) => t.id === params.transfer)!;
+  screenPick.setGroups(
     [
-      { id: 'auto', icon: 'screen', label: 'Auto', short: `${p3 ? 'P3' : 'sRGB'} (auto)`, note: `Follows the screen the window is on, now ${p3 ? 'P3' : 'sRGB'}`, title },
-      { id: 'srgb', icon: 'screen', label: 'sRGB', note: 'Rec.709 primaries, the same on every screen', title },
-      { id: 'p3', icon: 'screen', label: 'Display P3', short: 'P3', note: p3 ? 'P3 primaries, with the sRGB curve' : "P3 primaries. This screen doesn't report P3, so the browser reduces the colors to what it has", title },
+      ...(gamut ? [{ key: 'gamut' as const, label: `Gamut${idle ? ' · no effect now' : ''}`, items: gamuts, value: screenChoice }] : []),
+      ...(linear ? [{ key: 'curve' as const, label: 'Curve', items: curves, value: params.transfer }] : []),
     ],
-    screenChoice,
+    linear ? {
+      label: 'Black point',
+      note: 'Makes the window low black',
+      on: params.blackPoint,
+      title: 'Makes the window low black by subtracting it from every channel. Stretches contrast, and makes dark colors more saturated. Off: exposure only, the window low just marks values as under',
+    } : undefined,
+  );
+  const shownGamut = screenChoice === 'srgb' || (screenChoice === 'auto' && !p3) ? 'sRGB' : 'P3', auto = screenChoice === 'auto' ? ' (auto)' : '';
+  const all = [
+    ...(gamut ? [`Gamut: ${shownGamut}${auto}`] : []),
+    ...(linear ? [`Curve: ${curve.label}`, `Black point: ${params.blackPoint ? 'on' : 'off'}`] : []),
+  ];
+  // Next to a curve the gamut is named alone, to keep it short, and only where it has an effect.
+  // sRGB names both.
+  const text = !linear ? [`${shownGamut}${auto}`] : [...new Set([...(gamut && !idle ? [shownGamut] : []), curve.short ?? curve.label]), ...(params.blackPoint ? ['black point'] : [])];
+  screenPick.setButton(
+    escapeHtml(text.join(' · ')),
+    `How the picture is drawn on the screen\n${all.join('\n')}\n\nValues and statistics never change with it.${why && `\n\nGamut: ${why}`}`,
+    `Screen, ${all.join(', ')}`,
   );
 }
 
@@ -2435,18 +2507,6 @@ function syncHdr() {
     'The window high is SDR white, and twice that is one stop brighter.\n\n' +
     "A page only knows brightness relative to SDR white. The real level depends on the screen and its brightness setting, and highlights beyond the screen's current headroom may be clipped or compressed by the browser or the system.";
   $('isolate').title = `Isolate: dim everything outside the window (I)${shown ? '. With HDR, values above the window are shown and not dimmed' : ''}`;
-  transferPick.setItems(
-    TRANSFERS.map((t) => {
-      if (!shown) return t;
-      const x = lightAt(2, t.id).toFixed(2);
-      return {
-        ...t,
-        note: `${t.note}. HDR: 2× the high is ${x}× SDR white`,
-        title: `${t.title}\n\nHDR: the same formula goes on above the window high, and the browser decodes it with the sRGB curve, continued too. Without a black point, 2× the window high becomes ${x}× SDR white${t.id === 'srgb' ? ', exactly in proportion' : ', so highlights are not in proportion'}`,
-      };
-    }),
-    params.transfer,
-  );
 }
 // The Values menu updates immediately. A second edit before decoding finishes must keep that
 // selection. Otherwise preserve the preferred mode even if this camera had to fall back to 709.
@@ -2558,9 +2618,7 @@ const syncPanel = bindSeg('panel', () => ($('sidebar').hidden ? '' : panel), (v)
   panel = v as Panel;
   $('sidebar').hidden = false;
 });
-const syncChannel = bindSeg('channel', () => params.channel, (v) => (params.channel = v as ViewChannel));
-const channelButtons = $('channel').querySelectorAll<HTMLButtonElement>('button');
-const TOGGLES = ['bands', 'clip', 'isolate', 'blackPoint'] as const;
+const TOGGLES = ['bands', 'clip', 'isolate'] as const;
 for (const id of TOGGLES) {
   $(id).addEventListener('click', () => {
     params[id] = !params[id];
@@ -2710,7 +2768,7 @@ function syncLegend() {
 }
 
 function syncControls() {
-  syncMode();
+  modePick.value = params.mode;
   syncY();
   syncPer();
   $('countper').hidden = hist.xScale !== 'sqrt';
@@ -2721,8 +2779,6 @@ function syncControls() {
   );
   colormapPick.hidden = $('bands').hidden = params.mode !== 'false';
   colormapPick.value = params.colormap;
-  transferPick.hidden = $('blackPoint').hidden = params.mode !== 'linear';
-  transferPick.value = params.transfer;
   // Log of Y only differs from log of each channel in the RGB view.
   logOfPick.hidden = params.mode !== 'log' || params.channel !== 'rgb' || (!!image && dataRgb(image));
   logOfPick.value = params.logOf;
@@ -2734,7 +2790,7 @@ function syncControls() {
   syncPanel();
   $('info').hidden = panel !== 'info';
   $('color-picker').hidden = panel !== 'picker';
-  syncChannel();
+  channelPick.value = params.channel;
   sensorPick.value = sensorView;
   if (document.activeElement !== winLo) winLo.value = valueToInput(params.lo);
   if (document.activeElement !== winHi) winHi.value = valueToInput(params.hi);
@@ -2913,6 +2969,7 @@ window.addEventListener('keydown', (e) => {
 
 syncControls();
 syncFiles();
+fitToolbar(document.querySelector<HTMLElement>('.toolbar')!);
 openHdr();
 
 // ?url=<exr url> on startup.
