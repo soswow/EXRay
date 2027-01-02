@@ -2,10 +2,9 @@ import { FloatType } from 'three';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { displayMatrix, lumaWeights, parseExrLayout, pixelTypeName, remapLayer } from './exr-header';
 import { canDecodeNatively, decodeNative } from './exr-decode';
-import { HistogramAccumulator } from './histogram';
-import { convertDrawn, unpackRgb } from './highlights';
+import { buildHistograms } from './image-histograms';
 import { decodeRaw, isExr, releaseRaw } from './raw-decode';
-import type { ChannelHistogram, ChannelKey, DecodedImage, ExrPart, RawModeId, ReleaseRaw, WorkerRequest, WorkerResponse } from './types';
+import type { DecodedImage, ExrPart, RawModeId, ReleaseRaw, WorkerRequest, WorkerResponse } from './types';
 
 // Typed view of the worker global, without pulling the WebWorker lib into the DOM build.
 const ctx = self as unknown as {
@@ -13,15 +12,20 @@ const ctx = self as unknown as {
   onmessage: ((e: MessageEvent<WorkerRequest | ReleaseRaw>) => void) | null;
 };
 
+/** The last image asked for. The page ignores the answers to earlier requests. */
+let latest = 0;
+/** Lets messages in that arrived during a calculation. */
+const nextTask = () => new Promise((resolve) => setTimeout(resolve));
+
 ctx.onmessage = async (e) => {
   const req = e.data;
   if (req.type === 'releaseRaw') return releaseRaw();
+  latest = req.id;
   try {
-    const image = await decode(req);
+    if (!req.buffer || !isExr(req.buffer)) return await developRaw(req);
+    const image = await decode(req, req.buffer);
     const transfer: Transferable[] = [image.data.buffer];
-    if (image.raw) transfer.push(image.raw.dn.buffer);
-    if (image.raw?.clipped?.plane) transfer.push(image.raw.clipped.plane.buffer);
-    for (const h of [...Object.values(image.histograms), ...Object.values(image.recorded ?? {})]) {
+    for (const h of Object.values(image.histograms)) {
       transfer.push(h.bins.buffer);
       if (h.negBins) transfer.push(h.negBins.buffer);
     }
@@ -31,9 +35,30 @@ ctx.onmessage = async (e) => {
   }
 };
 
-async function decode(req: WorkerRequest): Promise<DecodedImage> {
-  const { buffer, name, part, layer: layerId, maxTextureSize } = req;
-  if (!isExr(buffer)) return decodeRawImage(req);
+/** Answers with the image, twice if the highlights follow later. */
+async function developRaw(req: WorkerRequest) {
+  // Several settings changed in a row: only the last one counts.
+  if (!req.buffer) {
+    await nextTask();
+    if (req.id !== latest) return;
+  }
+  const first = await decodeRawImage(req);
+  if (!first) return ctx.postMessage({ type: 'needFile', id: req.id });
+  const { keys, clipped, timings } = first.image.raw!;
+  ctx.postMessage({ type: 'result', id: req.id, image: first.image }, first.transfer);
+  if (!clipped?.pending) return;
+  await nextTask();
+  if (req.id !== latest) return;
+  const last = await decodeRawImage({ ...req, have: keys, preview: false });
+  if (!last) return ctx.postMessage({ type: 'needFile', id: req.id });
+  const { image } = last, raw = image.raw!;
+  image.timings = { decodeMs: first.image.timings.decodeMs + image.timings.decodeMs, histMs: first.image.timings.histMs + image.timings.histMs };
+  raw.timings = { unpackMs: timings.unpackMs, developMs: timings.developMs + raw.timings.developMs };
+  ctx.postMessage({ type: 'result', id: req.id, image }, last.transfer);
+}
+
+async function decode(req: WorkerRequest, buffer: ArrayBuffer): Promise<DecodedImage> {
+  const { name, part, layer: layerId, maxTextureSize } = req;
   const layout = parseExrLayout(buffer);
   const parts = layout.parts;
   const header: ExrPart | undefined = parts[part];
@@ -112,19 +137,15 @@ async function decode(req: WorkerRequest): Promise<DecodedImage> {
   };
 }
 
-async function decodeRawImage({ buffer, name, fileId, layer, rawOptions }: WorkerRequest): Promise<DecodedImage> {
+/** Null if the file is needed for this. */
+async function decodeRawImage({ buffer, name, fileId, layer, rawOptions, have, preview }: WorkerRequest): Promise<{ image: DecodedImage; transfer: Transferable[] } | null> {
   const mode = (layer as RawModeId | undefined) ?? 'wb';
   const t0 = performance.now();
-  const r = await decodeRaw(buffer, fileId, mode, rawOptions);
-  const t1 = performance.now();
-  const pixels = r.width * r.height, { clipped } = r.raw;
-  const { histograms, recorded } = clipped?.plane
-    ? buildDrawnHistograms(r.data, pixels, r.lumaWeights, clipped.plane, clipped.matrix, r.photositeHistograms)
-    : { histograms: buildHistograms(r.data, pixels, r.lumaWeights, r.photositeHistograms), recorded: undefined };
-  const t2 = performance.now();
-  return {
+  const r = await decodeRaw(buffer, fileId, mode, rawOptions, have, preview);
+  if (!r) return null;
+  const image: DecodedImage = {
     name,
-    byteSize: buffer.byteLength,
+    byteSize: r.byteSize,
     width: r.width,
     height: r.height,
     data: r.data,
@@ -137,93 +158,10 @@ async function decodeRawImage({ buffer, name, fileId, layer, rawOptions }: Worke
     parts: [],
     lumaWeights: r.lumaWeights,
     displayMatrix: null,
-    histograms,
-    recorded,
-    timings: { decodeMs: t1 - t0, histMs: t2 - t1 },
+    histograms: r.histograms,
+    recorded: r.recorded,
+    timings: { decodeMs: performance.now() - t0 - r.histMs, histMs: r.histMs },
     raw: r.raw,
   };
-}
-
-
-/**
- * Histograms for R, G, B and luminance. Luminance is computed in chunks to bound memory.
- * `rgb` supplies ready-made R/G/B histograms (RAW photosites) instead of reading them from `data`.
- */
-function buildHistograms(
-  data: Float32Array,
-  pixels: number,
-  w: [number, number, number],
-  rgb?: { R: ChannelHistogram; G: ChannelHistogram; B: ChannelHistogram },
-): Record<ChannelKey, ChannelHistogram> {
-  const u32 = new Uint32Array(data.buffer, data.byteOffset, data.length);
-  const acc = { R: new HistogramAccumulator(), G: new HistogramAccumulator(), B: new HistogramAccumulator(), L: new HistogramAccumulator() };
-  if (!rgb) {
-    acc.R.add(data, u32, 0, 4, pixels);
-    acc.G.add(data, u32, 1, 4, pixels);
-    acc.B.add(data, u32, 2, 4, pixels);
-  }
-
-  const CHUNK = 1 << 16;
-  const lum = new Float32Array(CHUNK);
-  const lumBits = new Uint32Array(lum.buffer);
-  for (let p = 0; p < pixels; p += CHUNK) {
-    const n = Math.min(CHUNK, pixels - p);
-    for (let j = 0; j < n; j++) {
-      const i = (p + j) * 4;
-      lum[j] = w[0] * data[i] + w[1] * data[i + 1] + w[2] * data[i + 2];
-    }
-    acc.L.add(lum, lumBits, 0, 1, n);
-  }
-  return rgb ? { ...rgb, L: acc.L.result() } : { R: acc.R.result(), G: acc.G.result(), B: acc.B.result(), L: acc.L.result() };
-}
-
-/**
- * The same for a RAW image with highlights that aren't drawn as recorded (`plane`, see RawClipped): one
- * set of histograms of what is drawn and one of the recorded values. Photosites (`rgb`) have only the
- * recorded ones, as a rebuilt pixel isn't a photosite. Most pixels are in both sets, and are counted once.
- */
-function buildDrawnHistograms(
-  data: Float32Array,
-  pixels: number,
-  w: [number, number, number],
-  plane: Uint32Array,
-  m: number[] | null,
-  rgb?: { R: ChannelHistogram; G: ChannelHistogram; B: ChannelHistogram },
-): { histograms: Record<ChannelKey, ChannelHistogram>; recorded: Partial<Record<ChannelKey, ChannelHistogram>> } {
-  const CHUNK = 1 << 16, keys: ChannelKey[] = rgb ? ['L'] : ['R', 'G', 'B', 'L'];
-  // Values that are drawn as recorded, recorded values that aren't drawn, and what is drawn instead.
-  const sets = [0, 1, 2].map(() => keys.map(() => {
-    const values = new Float32Array(CHUNK);
-    return { values, bits: new Uint32Array(values.buffer), acc: new HistogramAccumulator() };
-  }));
-  const [kept, hidden, drawn] = sets;
-  const put = (set: typeof kept, j: number, r: number, g: number, b: number) => {
-    const y = w[0] * r + w[1] * g + w[2] * b;
-    if (rgb) set[0].values[j] = y;
-    else {
-      set[0].values[j] = r;
-      set[1].values[j] = g;
-      set[2].values[j] = b;
-      set[3].values[j] = y;
-    }
-  };
-  for (let p = 0; p < pixels; p += CHUNK) {
-    const end = Math.min(pixels, p + CHUNK);
-    let same = 0, other = 0;
-    for (let q = p; q < end; q++) {
-      const i = q * 4, packed = plane[q];
-      if (!packed) {
-        put(kept, same++, data[i], data[i + 1], data[i + 2]);
-        continue;
-      }
-      put(hidden, other, data[i], data[i + 1], data[i + 2]);
-      const v = unpackRgb(packed), [r, g, b] = m ? convertDrawn(m, v) : v;
-      put(drawn, other, r, g, b);
-      other++;
-    }
-    for (const c of kept) c.acc.add(c.values, c.bits, 0, 1, same);
-    for (const c of [...hidden, ...drawn]) c.acc.add(c.values, c.bits, 0, 1, other);
-  }
-  const result = (set: typeof kept) => Object.fromEntries(keys.map((k, c) => [k, set[c].acc.merge(kept[c].acc).result()]));
-  return { histograms: { ...rgb, ...result(drawn) } as Record<ChannelKey, ChannelHistogram>, recorded: result(hidden) };
+  return { image, transfer: r.transfer };
 }

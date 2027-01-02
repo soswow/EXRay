@@ -57,6 +57,8 @@ Open the **Levels** menu in the toolbar. It has the black levels, the white leve
 
 The menu stays open, so you can go from one level to another and compare the image and the histogram. Hold the cursor over a level to read where it comes from.
 
+If the photo has [rebuilt highlights](highlights.md), the image with the new level appears first and the highlights follow, which can take a few seconds in a large photo. Until then, clipped places are drawn as recorded and can look pink. You don't have to wait before you choose something else.
+
 The button names every setting that isn't the default, so that you don't overlook it later. Its tooltip lists all three settings.
 
 (marks-in-the-histogram)=

@@ -10,6 +10,8 @@ Files are decoded in a [web worker](https://developer.mozilla.org/en-US/docs/Web
 - B44, DWA and deep files go to the `EXRLoader` of [three.js](https://threejs.org/). It knows only the channel names R, G, B, A and Y. To show another layer, EXRay renames its channels in a copy of the header.
 - RAW files are unpacked by [LibRaw](https://www.libraw.org/), compiled to WebAssembly. EXRay does everything after that itself, except for the [layouts it can't handle](../raw/mosaic.md#when-the-mosaic-isnt-available).
 
+The worker keeps the unpacked RAW file, the last rebuilt highlights and a map of the clipped pixels. When you change a setting, only what depends on it is calculated again. Another choice in the **Highlights** menu leaves the recorded values as they are, and another color space uses the same rebuilt highlights with a different matrix. A new black level, white level or white balance changes the highlights too, so the image is sent first without them.
+
 The sensor areas and optical-black regions of Canon files are read from LibRaw's memory at fixed offsets, because version 1.1.1 of the package [libraw-wasm](https://github.com/colorhythm/libraw-wasm) decodes these fields wrongly. They are used only if the sensor size stored beside them matches the image.
 
 ## Histogram

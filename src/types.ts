@@ -275,6 +275,21 @@ export interface RawClipped {
   limit: number;
   /** The largest value drawn from `plane`, in any channel. */
   max: number;
+  /** The highlights are still to be rebuilt: another image follows, and until then they are as recorded. */
+  pending: boolean;
+}
+
+/**
+ * What the large arrays of a developed RAW image were made from. Equal keys mean equal arrays, so what
+ * the page already has isn't made, sent or uploaded again.
+ */
+export interface RawKeys {
+  /** DecodedImage.data. */
+  data: string;
+  /** RawImage.dn. */
+  dn: string;
+  /** RawClipped.plane, null when there is none. */
+  plane: string | null;
 }
 
 export interface RawImage {
@@ -363,6 +378,7 @@ export interface RawImage {
   rgbCam: number[];
   /** For mode 'fit'; null when the camera isn't covered or the file has no mosaic, so the mode isn't offered. */
   fit: RawFit | null;
+  keys: RawKeys;
   /** LibRaw unpack (0 when reused from the previous decode) and our own processing. */
   timings: { unpackMs: number; developMs: number };
 }
@@ -373,11 +389,16 @@ export type WorkerRequest = {
   /** First request for this file. Only re-developing the same file reuses its ID. */
   fileId: number;
   maxTextureSize: number;
-  buffer: ArrayBuffer;
+  /** The file. Null to develop a RAW file again: the worker asks for it if it no longer has it unpacked. */
+  buffer: ArrayBuffer | null;
   name: string;
   part: number;
   layer?: string;
   rawOptions?: Partial<RawOptions>;
+  /** RAW: the arrays of this file that the page has. Those come back empty (length 0) if they stay the same. */
+  have?: RawKeys;
+  /** RAW: if highlights have to be rebuilt, send the image without them first. */
+  preview?: boolean;
 };
 
 /** Sent once an image that isn't RAW is on screen: the unpacked sensor data won't be asked for again. */
@@ -385,4 +406,5 @@ export type ReleaseRaw = { type: 'releaseRaw' };
 
 export type WorkerResponse =
   | { type: 'result'; id: number; image: DecodedImage }
+  | { type: 'needFile'; id: number }
   | { type: 'error'; id: number; message: string };

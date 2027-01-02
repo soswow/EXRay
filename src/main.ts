@@ -310,7 +310,8 @@ const spaceOf = (img: DecodedImage): ScreenSpace => (hasPrimaries(img) ? screenS
  */
 const overHidden = () => {
   const c = image?.raw?.clipped;
-  return !!c?.plane && !mosaicShown() && params.hi >= Math.min(c.limit, autoRange(image!, false)?.[1] ?? Infinity) * (1 - 1e-6);
+  // Also while they are still being rebuilt, or the picture would turn red for that time.
+  return !!c && (!!c.plane || c.pending) && !mosaicShown() && params.hi >= Math.min(c.limit, autoRange(image!, false)?.[1] ?? Infinity) * (1 - 1e-6);
 };
 /** Whether red is left out unless it is asked for: HDR shows the values above the window, or see overHidden. */
 const overOptional = () => !!image && (hdrShown() || overHidden());
@@ -387,16 +388,28 @@ function showError(msg: string | null) {
 $('error').title = 'Click to dismiss';
 $('error').addEventListener('click', () => showError(null));
 
-function decodeInWorker(req: WorkerRequest, transfer: Transferable[] = []): Promise<DecodedImage> {
+/** Null if the worker needs the file for it. `preview` gets an image whose highlights follow later. */
+function decodeInWorker(req: WorkerRequest, preview?: (img: DecodedImage) => void): Promise<DecodedImage | null> {
   return new Promise((resolve, reject) => {
     worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
       if (e.data.id !== req.id) return; // the answer to an earlier request
-      if (e.data.type === 'result') resolve(e.data.image);
-      else reject(new Error(e.data.message));
+      if (e.data.type === 'needFile') resolve(null);
+      else if (e.data.type === 'error') reject(new Error(e.data.message));
+      else if (e.data.image.raw?.clipped?.pending) preview?.(e.data.image);
+      else resolve(e.data.image);
     };
     worker.onerror = (e) => reject(new Error(e.message || 'Worker failed'));
-    worker.postMessage(req, transfer);
+    worker.postMessage(req, req.buffer ? [req.buffer] : []);
   });
+}
+
+/** Fills in the arrays that the worker left out because the image on screen has them: see RawKeys. */
+function fillFrom(shown: DecodedImage | null, img: DecodedImage) {
+  const raw = img.raw, clipped = raw?.clipped;
+  if (!raw || !shown?.raw) return;
+  if (!img.data.length) img.data = shown.data;
+  if (!raw.dn.length) raw.dn = shown.raw.dn;
+  if (clipped?.plane?.length === 0) clipped.plane = shown.raw.clipped!.plane;
 }
 
 /** Counts loads, so a slower earlier one can't replace what was asked for last. */
@@ -413,16 +426,33 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
     worker.terminate();
     worker = makeWorker();
   }
-  setBusy(`Reading ${name}…`);
-  try {
-    const buffer = await getBuffer();
-    if (id !== loads) return;
-    setBusy(`Decoding ${name} (${fmtBytes(buffer.byteLength)})…`);
-    const img = await decodeInWorker({
-      type: 'decode', id, fileId, maxTextureSize: renderer.maxTextureSize, buffer, name, part, layer, rawOptions: { ...rawOptions, highlights },
-    }, [buffer]);
-    if (id !== loads) return;
+  // Another setting for the RAW file on screen: the worker still has it unpacked.
+  const have = keepView ? image?.raw?.keys : undefined;
+  const req: WorkerRequest = {
+    type: 'decode', id, fileId, maxTextureSize: renderer.maxTextureSize, buffer: null, name, part, layer, rawOptions: { ...rawOptions, highlights }, have, preview: !!have,
+  };
+  const show = (img: DecodedImage) => {
+    fillFrom(image, img);
     setImage(img, keepView);
+  };
+  const preview = (img: DecodedImage) => {
+    if (id !== loads) return;
+    show(img);
+    setBusy('Rebuilding highlights…');
+  };
+  setBusy(have ? `Updating ${name}…` : `Reading ${name}…`);
+  try {
+    let img = have ? await decodeInWorker(req, preview) : null;
+    if (id !== loads) return;
+    if (!img) {
+      const buffer = await getBuffer();
+      if (id !== loads) return;
+      setBusy(`Decoding ${name} (${fmtBytes(buffer.byteLength)})…`);
+      img = await decodeInWorker({ ...req, buffer }, preview);
+      if (id !== loads) return;
+      if (!img) throw new Error('the decoder lost the file');
+    }
+    show(img);
     reload = (p, l) => load(name, getBuffer, p, l, fileId);
     // Only now: had this failed, the RAW image would still be on screen, its modes a click away.
     if (!img.raw) worker.postMessage({ type: 'releaseRaw' } satisfies ReleaseRaw);
@@ -581,7 +611,8 @@ function setImage(img: DecodedImage, keepView: boolean) {
     else autoWindow();
     fitImage();
   } else {
-    setWindow(params.lo, params.hi, true); // the new layer may have a different range
+    // The new layer may have a different range. Without its highlights, the range isn't known yet.
+    if (!img.raw?.clipped?.pending) setWindow(params.lo, params.hi, true);
     refit?.();
   }
   if (img.missing) {
@@ -1232,14 +1263,14 @@ function placed(img: DecodedImage, rect: Rect): Rect | null {
 }
 
 /** Statistics by area, for each decoded image. */
-const statsCache = new WeakMap<Float32Array, Map<string, AreaStats>>();
+const statsCache = new WeakMap<DecodedImage, Map<string, AreaStats>>();
 /** Measuring more pixels than this takes long enough to make dragging stutter. */
 const SLOW_AREA = 1e6;
 let measureTimer = 0;
 /** The statistics of `r`; null while a large area is still being dragged, until the pointer rests. */
 function measured(img: DecodedImage, r: Rect, dragging = false): AreaStats | null {
-  let cache = statsCache.get(img.data);
-  if (!cache) statsCache.set(img.data, (cache = new Map()));
+  let cache = statsCache.get(img);
+  if (!cache) statsCache.set(img, (cache = new Map()));
   const space = spaceOf(img), key = `${space},${r.x0},${r.y0},${r.x1},${r.y1}`;
   const known = cache.get(key);
   if (known) return known;
@@ -1401,10 +1432,10 @@ gamutNow.el.open = pick('gamut', isBool, false);
 $('gamut').append(gamutNow.el);
 const diagrams = new WeakMap<Sample, GamutDiagram>();
 
-const cloudCache = new WeakMap<Float32Array, Map<string, Cloud>>();
+const cloudCache = new WeakMap<DecodedImage, Map<string, Cloud>>();
 function cloudOf(img: DecodedImage, r: Rect, meanY: number): Cloud {
-  let cache = cloudCache.get(img.data);
-  if (!cache) cloudCache.set(img.data, (cache = new Map()));
+  let cache = cloudCache.get(img);
+  if (!cache) cloudCache.set(img, (cache = new Map()));
   const key = `${diagram},${r.x0},${r.y0},${r.x1},${r.y1}`;
   let cloud = cache.get(key);
   if (!cloud) {

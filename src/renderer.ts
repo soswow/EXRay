@@ -370,7 +370,11 @@ export class Renderer {
     return this.uniforms.get(name)!;
   }
 
+  /** What the textures hold. An array that is there already isn't uploaded again: RAW settings often leave some as they are. */
+  private uploaded: { data?: Float32Array; dn?: Uint16Array; plane?: Uint32Array } = {};
+
   setImage(width: number, height: number, data: Float32Array) {
+    if (data === this.uploaded.data) return;
     if (width > this.maxTextureSize || height > this.maxTextureSize) {
       throw new Error(`Image is ${width}×${height}, but this GPU's texture limit is ${this.maxTextureSize}px`);
     }
@@ -378,6 +382,7 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.imgTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, data);
+    this.uploaded.data = data;
     this.size = [width, height];
   }
 
@@ -387,9 +392,12 @@ export class Renderer {
     this.period = m ? [m.cellW, m.cellH] : [0, 0];
     // 1 × 1 placeholders, so the integer sampler always has a matching texture bound.
     m ??= { width: 1, height: 1, dn: new Uint16Array(1), cellW: 1, cellH: 1, cell: new Float32Array(4) };
-    gl.bindTexture(gl.TEXTURE_2D, this.cfaTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, m.width, m.height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, m.dn);
+    if (m.dn !== this.uploaded.dn) {
+      gl.bindTexture(gl.TEXTURE_2D, this.cfaTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, m.width, m.height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, m.dn);
+      this.uploaded.dn = m.dn;
+    }
     gl.bindTexture(gl.TEXTURE_2D, this.cellTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, m.cellW, m.cellH, 0, gl.RGBA, gl.FLOAT, m.cell);
@@ -400,6 +408,8 @@ export class Renderer {
     const gl = this.gl;
     this.fromCamera = h && (h.matrix ?? IDENTITY);
     h ??= { width: 1, height: 1, plane: new Uint32Array(1), matrix: null };
+    if (h.plane === this.uploaded.plane) return;
+    this.uploaded.plane = h.plane;
     gl.bindTexture(gl.TEXTURE_2D, this.highTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB9_E5, h.width, h.height, 0, gl.RGB, gl.UNSIGNED_INT_5_9_9_9_REV, h.plane);

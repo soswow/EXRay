@@ -36,4 +36,4 @@ JPEG, PNG and TIFF pictures can't be opened, and neither can Radiance HDR files.
 
 ## The first RAW file takes longer
 
-LibRaw is a separate program module that EXRay downloads when you open a RAW file for the first time. A large RAW file also needs memory, as much as 16 bytes for each pixel while it is on screen, or about 400 MB for 24 megapixels.
+LibRaw is a separate program module that EXRay downloads when you open a RAW file for the first time. A large RAW file also needs memory, as much as 16 bytes for each pixel while it is on screen, or about 400 MB for 24 megapixels. If highlights are [rebuilt](../raw/highlights.md), EXRay keeps 5 more bytes per pixel, about 120 MB, so that other settings can use them again.

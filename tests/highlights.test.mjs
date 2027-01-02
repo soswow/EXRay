@@ -97,7 +97,7 @@ test('a clipped channel is estimated from the others, and the recorded values st
   assert.equal(plain.raw.clipped.plane, null);
   assert.equal(plain.raw.clipped.photosites, c.photosites);
   assert.deepEqual(plain.data, r.data);
-  assert.deepEqual(plain.photositeHistograms.G.stats, r.photositeHistograms.G.stats);
+  assert.deepEqual(plain.histograms.G.stats, r.histograms.G.stats);
 });
 
 test('white cuts all channels where the first one clips', async () => {

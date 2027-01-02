@@ -13,12 +13,14 @@ import wasmUrl from '@colorhythm/libraw-wasm/libraw.wasm?url';
 import type { LibRaw as LibRawClass } from '@colorhythm/libraw-wasm';
 import { matchCamera, resolveFit, type CameraMatch } from './camera-fits';
 import { exactHistogram } from './histogram';
-import { clipLevel, clippedChannels, convertDrawn, cutHighlights, rebuildHighlights, unpackRgb, type HighlightId } from './highlights';
+import { buildDrawnHistograms, buildHistograms } from './image-histograms';
+import { clipLevel, clippedChannels, cutHighlights, rebuildHighlights } from './highlights';
 import { demosaic, FLIP_NAMES, lcm, maskedNoise, maskedRegions, minimalPeriod, orientCell, orientPixels, patternName, shiftCell, uprightOrigin, type MaskedNoise } from './raw-process';
 import { isRec709, LIGHTS } from './types';
 import type {
   BlackSource,
   ChannelHistogram,
+  ChannelKey,
   CropId,
   DnSource,
   ExrAttribute,
@@ -26,6 +28,7 @@ import type {
   RawArea,
   RawClipped,
   RawImage,
+  RawKeys,
   RawModeId,
   RawOptions,
   WbCandidate,
@@ -104,7 +107,27 @@ interface Unpacked {
   fileIntegers: boolean;
 }
 
-let cache: Unpacked | null = null;
+/** Histograms of one developed image, and the largest value drawn in place of a clipped one. */
+interface Measured {
+  histograms: Record<ChannelKey, ChannelHistogram>;
+  recorded?: Partial<Record<ChannelKey, ChannelHistogram>>;
+  max: number;
+}
+
+/**
+ * Results that many settings leave as they are, each with what it was made from. They are about 5 bytes
+ * per pixel: the developed image itself (16) is made again when needed, which is quick in comparison.
+ */
+interface Results {
+  counts: { key: string; counts: Uint32Array[] } | null;
+  mask: { key: string; mask: Uint8Array } | null;
+  rebuilt: { key: string; plane: Uint32Array<ArrayBuffer>; pixels: [number, number, number] } | null;
+  /** The last few, oldest first. */
+  measured: Map<string, Measured>;
+}
+const KEEP_MEASURED = 6;
+
+let cache: { file: Unpacked; byteSize: number; results: Results } | null = null;
 let releases = 0;
 
 /** Frees the unpacked file, and keeps a file still being unpacked from taking its place. */
@@ -116,12 +139,15 @@ export function releaseRaw() {
 export interface RawDecoded {
   width: number;
   height: number;
-  /** RGBA float32, rows bottom-up. */
+  /** RGBA float32, rows bottom-up. Like `raw.dn` and the highlights, empty if the page has it: see RawKeys. */
   data: Float32Array;
   raw: RawImage;
   lumaWeights: [number, number, number];
-  /** Exact R/G/B histograms of the photosites themselves (before interpolation), when they apply. */
-  photositeHistograms?: { R: ChannelHistogram; G: ChannelHistogram; B: ChannelHistogram };
+  histograms: Record<ChannelKey, ChannelHistogram>;
+  recorded?: Partial<Record<ChannelKey, ChannelHistogram>>;
+  histMs: number;
+  /** The arrays that aren't kept here, so they can be handed over instead of copied. */
+  transfer: Transferable[];
 }
 
 const REC709: [number, number, number] = [0.2126, 0.7152, 0.0722];
@@ -132,20 +158,29 @@ export function isExr(buffer: ArrayBuffer): boolean {
   return new DataView(buffer).getUint32(0, true) === 20000630;
 }
 
-export async function decodeRaw(buffer: ArrayBuffer, fileId: number, mode: RawModeId, options: Partial<RawOptions> = {}): Promise<RawDecoded> {
+/**
+ * Develops a RAW file, unpacking it first unless it is the one unpacked last. Null if it isn't and there is
+ * no `buffer`. `have` is what the page has of this file, and with `preview` the image comes without
+ * highlights if they would have to be rebuilt (see RawClipped.pending).
+ */
+export async function decodeRaw(
+  buffer: ArrayBuffer | null, fileId: number, mode: RawModeId, options: Partial<RawOptions> = {}, have?: RawKeys, preview = false,
+): Promise<(RawDecoded & { byteSize: number }) | null> {
   let unpackMs = 0;
-  let file = cache;
-  if (file?.fileId !== fileId) {
-    file = cache = null; // free the previous file before unpacking the next
+  let current = cache;
+  if (current?.file.fileId !== fileId) {
+    if (!buffer) return null;
+    current = cache = null; // free the previous file before unpacking the next
     const t0 = performance.now(), before = releases;
-    file = await unpack(buffer, fileId);
-    if (releases === before) cache = file;
+    const file = await unpack(buffer, fileId);
+    current = { file, byteSize: buffer.byteLength, results: { counts: null, mask: null, rebuilt: null, measured: new Map() } };
+    if (releases === before) cache = current;
     unpackMs = performance.now() - t0;
   }
   const t1 = performance.now();
-  const r = develop(file, mode, options);
-  r.raw.timings = { unpackMs, developMs: performance.now() - t1 };
-  return r;
+  const r = develop(current.file, current.results, mode, options, have, preview);
+  r.raw.timings = { unpackMs, developMs: performance.now() - t1 - r.histMs };
+  return { ...r, byteSize: current.byteSize };
 }
 
 // ---------- unpacking ----------
@@ -660,6 +695,24 @@ function read(lr: LibRawClass, fileId: number): Unpacked {
 
 // ---------- developing ----------
 
+/** Exact DN counts per cell, before any processing. */
+function countDn(dn: Uint16Array, W: number, H: number, cfa: boolean, cellW: number, cellH: number, cells: number): Uint32Array[] {
+  const counts = Array.from({ length: cells }, () => new Uint32Array(65536));
+  if (cfa) {
+    for (let y = 0; y < H; y++) {
+      const row = y * W, cy = (y % cellH) * cellW;
+      for (let x = 0; x < W; x++) counts[cy + (x % cellW)][dn[row + x]]++;
+    }
+  } else {
+    for (let i = 0; i < W * H * 3; i += 3) {
+      counts[0][dn[i]]++;
+      counts[1][dn[i + 1]]++;
+      counts[2][dn[i + 2]]++;
+    }
+  }
+  return counts;
+}
+
 /** Default area: the camera's own crop when known, else LibRaw's visible area. */
 export const defaultCrop = (areas: RawArea[]): CropId => areas[0]?.id ?? 'libraw';
 
@@ -675,7 +728,7 @@ export function defaultBlack(u: Pick<Unpacked, 'cellBlacks'>): BlackSource {
   return m && l && m.every((v, i) => Math.abs(v - l[i]) < 1) ? 'masked' : 'libraw';
 }
 
-function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawDecoded {
+function develop(u: Unpacked, results: Results, asked: RawModeId, opts: Partial<RawOptions>, have: RawKeys | undefined, preview: boolean): RawDecoded {
   // Options fall back to LibRaw's choices when a source isn't available for this file.
   const area = u.areas.find((a) => a.id === opts.crop) ?? u.areas.find((a) => a.id === defaultCrop(u.areas))!;
   const blackId: BlackSource = opts.black && u.cellBlacks[opts.black] ? opts.black : defaultBlack(u);
@@ -691,31 +744,19 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
 
   // Crop (unrotated); the cell is re-anchored at the area's top-left.
   let W = area.w, H = area.h;
-  let dn: Uint16Array<ArrayBuffer>;
-  if (area.x === 0 && area.y === 0 && area.w === u.srcW && area.h === u.srcH) dn = u.src.slice();
-  else {
-    dn = new Uint16Array(W * H * n);
-    for (let y = 0; y < H; y++) dn.set(u.src.subarray(((y + area.y) * u.srcW + area.x) * n, ((y + area.y) * u.srcW + area.x + W) * n), y * W * n);
-  }
+  const dnKey = [area.x, area.y, W, H].join();
+  const crop = () => {
+    if (area.x === 0 && area.y === 0 && area.w === u.srcW && area.h === u.srcH) return u.src.slice();
+    const out = new Uint16Array(area.w * area.h * n);
+    for (let y = 0; y < area.h; y++) out.set(u.src.subarray(((y + area.y) * u.srcW + area.x) * n, ((y + area.y) * u.srcW + area.x + area.w) * n), y * area.w * n);
+    return out;
+  };
   const shift = <T>(cell: T[]) => (cfa ? shiftCell(cell, u.cellW, u.cellH, area.x, area.y) : cell);
   const cellColor = shift(u.cellColor);
   const cellBlack = shift(u.cellBlacks[blackId]!);
   const cells = cellColor.length;
-
-  // Exact DN counts per cell, before any processing.
-  const counts = Array.from({ length: cells }, () => new Uint32Array(65536));
-  if (cfa) {
-    for (let y = 0; y < H; y++) {
-      const row = y * W, cy = (y % u.cellH) * u.cellW;
-      for (let x = 0; x < W; x++) counts[cy + (x % u.cellW)][dn[row + x]]++;
-    }
-  } else {
-    for (let i = 0; i < W * H * 3; i += 3) {
-      counts[0][dn[i]]++;
-      counts[1][dn[i + 1]]++;
-      counts[2][dn[i + 2]]++;
-    }
-  }
+  if (results.counts?.key !== dnKey) results.counts = { key: dnKey, counts: countDn(crop(), W, H, cfa, u.cellW, u.cellH, cells) };
+  const { counts } = results.counts;
 
   // Data maximum per color (the 'data' white candidate) and per-channel integer stats.
   const dataMax = [0, 0, 0, 0], atMax = [0, 0, 0, 0];
@@ -794,8 +835,8 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
   });
 
   // Exact photosite histograms of the values shown (not in the Rec.709 modes, where R/G/B are mixed).
-  let photositeHistograms: RawDecoded['photositeHistograms'];
-  if (!isRec709(mode)) {
+  const photositeHistograms = () => {
+    if (isRec709(mode)) return undefined;
     const per = [0, 1, 2].map((k) => {
       const vals: number[] = [], cnt: number[] = [], steps: number[] = [], sources: DnSource[] = [];
       counts.forEach((h, i) => {
@@ -811,12 +852,11 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
       const f = (a: number[]) => Float64Array.from(a);
       return exactHistogram(f(vals), f(cnt), f(steps), sources);
     });
-    photositeHistograms = { R: per[0], G: per[1], B: per[2] };
-  }
+    return { R: per[0], G: per[1], B: per[2] };
+  };
 
   // Orientation.
   const rotated = (u.flip & 4) !== 0;
-  dn = orientPixels(dn, W, H, n, u.flip);
   let cellW = u.cellW, cellH = u.cellH;
   let oc: [number, number, number, number][] = cellColor.map((c, i) => [c, cellBlack[i], cellScale[i], cellWhite[i]]);
   if (cfa) ({ cell: oc, cw: cellW, ch: cellH } = orientCell(oc, cellW, cellH, W, H, u.flip));
@@ -829,44 +869,109 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
   const lumaWeights: [number, number, number] =
     isRec709(mode) ? REC709 : mode === 'wb' ? [yCam[0], yCam[1], yCam[2]] : [yCam[0] * balance[0], yCam[1] * balance[1], yCam[2] * balance[2]];
 
-  const data = new Float32Array(W * H * 4);
-  if (cfa) {
-    // Normalized photosites go into the alpha lane (rows top-down), so no extra plane is needed.
-    for (let y = 0; y < H; y++) {
-      const row = y * W, cy = (y % cellH) * cellW;
-      for (let x = 0; x < W; x++) {
-        const c = cy + (x % cellW);
-        data[(row + x) * 4 + 3] = (dn[row + x] - oBlack[c]) * oScale[c];
-      }
-    }
-    demosaic(data, 4, 3, W, H, oColor.map(chOf), cellW, cellH, data);
-    for (let i = 3; i < data.length; i += 4) data[i] = 1;
-  } else {
-    for (let y = 0; y < H; y++) {
-      const out = (H - 1 - y) * W * 4;
-      for (let x = 0; x < W; x++) {
-        const s = (y * W + x) * 3, o = out + x * 4;
-        for (let c = 0; c < 3; c++) data[o + c] = (dn[s + c] - oBlack[c]) * oScale[c];
-        data[o + 3] = 1;
-      }
-    }
-  }
-
   const matrix = !isRec709(mode) ? null : mode === 'fit' ? fit!.matrix : u.rgbCam;
   const highlights = opts.highlights ?? 'rebuilt';
   // In camera RGB a clipped white is white as it is, and LibRaw's output no longer shows what clipped.
-  const clipped = mode === 'cam' || !u.fileIntegers ? null
-    : drawClipped(u, highlights, { dn, data, W, H, cellW, cellH, color: oColor, black: oBlack, scale: oScale, white: oWhite, counts, cellColor, cellBlack, cellWhite, wb, matrix, lumaWeights });
+  const found = mode === 'cam' || !u.fileIntegers ? null
+    : findClipped({ counts, cellColor, cellBlack, cellWhite, color: oColor, black: oBlack, scale: oScale, white: oWhite });
+  // A gray under the light of the photo, whatever balance is applied: an unusual one in the file says nothing about it.
+  const light0 = (u.wbOdd !== null && u.wbs.find((c) => c.id === 'libraw')?.gains) || u.wb;
+  const neutral: [number, number] = [light0[0] / wb[0], light0[2] / wb[2]];
 
-  if (matrix) {
-    const m = matrix;
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i], g = data[i + 1], b = data[i + 2];
-      data[i] = m[0] * r + m[1] * g + m[2] * b;
-      data[i + 1] = m[3] * r + m[4] * g + m[5] * b;
-      data[i + 2] = m[6] * r + m[7] * g + m[8] * b;
+  // What each result is made from. The numbers count and not their source, as two sources often agree.
+  const values = [dnKey, cellBlack, cellScale], dataKey = JSON.stringify([values, matrix]);
+  let planeKey = !found || highlights === 'recorded' ? null
+    : highlights === 'white' ? JSON.stringify(['white', values, found.limit])
+    : JSON.stringify(['rebuilt', values, found.cellLevel, neutral, found.clipAt]);
+  const pending = preview && highlights === 'rebuilt' && planeKey !== null && results.rebuilt?.key !== planeKey && have?.data !== dataKey;
+  if (pending) planeKey = null;
+  const measuredKey = (plane: string | null) => JSON.stringify([mode, lumaWeights, dataKey, plane]);
+  let measured = results.measured.get(measuredKey(planeKey));
+  const kept = planeKey !== null && results.rebuilt?.key === planeKey ? results.rebuilt : null;
+  const draw = planeKey !== null && !kept && !(measured && have?.plane === planeKey);
+
+  let dn = new Uint16Array(0), data = new Float32Array(0);
+  let plane: Uint32Array<ArrayBuffer> | null = kept?.plane ?? null, pixels = kept?.pixels ?? null;
+  const calculate = have?.data !== dataKey || draw || !measured;
+  if (calculate || have?.dn !== dnKey) dn = orientPixels(crop(), area.w, area.h, n, u.flip);
+  if (calculate) {
+    data = new Float32Array(W * H * 4);
+    if (cfa) {
+      // Normalized photosites go into the alpha lane (rows top-down), so no extra plane is needed.
+      for (let y = 0; y < H; y++) {
+        const row = y * W, cy = (y % cellH) * cellW;
+        for (let x = 0; x < W; x++) {
+          const c = cy + (x % cellW);
+          data[(row + x) * 4 + 3] = (dn[row + x] - oBlack[c]) * oScale[c];
+        }
+      }
+      demosaic(data, 4, 3, W, H, oColor.map(chOf), cellW, cellH, data);
+      for (let i = 3; i < data.length; i += 4) data[i] = 1;
+    } else {
+      for (let y = 0; y < H; y++) {
+        const out = (H - 1 - y) * W * 4;
+        for (let x = 0; x < W; x++) {
+          const s = (y * W + x) * 3, o = out + x * 4;
+          for (let c = 0; c < 3; c++) data[o + c] = (dn[s + c] - oBlack[c]) * oScale[c];
+          data[o + 3] = 1;
+        }
+      }
+    }
+    if (draw && highlights === 'white') plane = cutHighlights(data, W, H, found!.limit);
+    else if (draw) {
+      const maskKey = JSON.stringify([dnKey, found!.cellLevel]);
+      if (results.mask?.key !== maskKey) results.mask = { key: maskKey, mask: clippedMask(dn, W, H, cfa, oColor.map(chOf), cellW, cellH, found!.cellLevel) };
+      results.rebuilt = null; // free the previous one first
+      results.rebuilt = { key: planeKey!, ...rebuildHighlights(data, results.mask.mask, W, H, neutral, found!.clipAt) };
+      ({ plane, pixels } = results.rebuilt);
+    }
+    if (matrix) {
+      const m = matrix;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        data[i] = m[0] * r + m[1] * g + m[2] * b;
+        data[i + 1] = m[3] * r + m[4] * g + m[5] * b;
+        data[i + 2] = m[6] * r + m[7] * g + m[8] * b;
+      }
     }
   }
+
+  let histMs = 0;
+  if (!measured) {
+    const t0 = performance.now(), rgb = photositeHistograms();
+    if (plane) {
+      measured = buildDrawnHistograms(data, W * H, lumaWeights, plane, matrix, rgb);
+      if (highlights === 'white') measured.max = 0;
+      // The recorded values were counted too.
+      results.measured.set(measuredKey(null), { histograms: { ...measured.histograms, ...measured.recorded }, max: 0 });
+    } else measured = { histograms: buildHistograms(data, W * H, lumaWeights, rgb), max: 0 };
+    histMs = performance.now() - t0;
+  }
+  // Used just now, so the last to go.
+  results.measured.delete(measuredKey(planeKey));
+  results.measured.set(measuredKey(planeKey), measured);
+  for (const key of results.measured.keys()) {
+    if (results.measured.size <= KEEP_MEASURED) break;
+    results.measured.delete(key);
+  }
+
+  if (have?.data === dataKey) data = new Float32Array(0);
+  if (have?.dn === dnKey) dn = new Uint16Array(0);
+  if (planeKey !== null && have?.plane === planeKey) plane = new Uint32Array(0);
+  const clipped: RawClipped | null = found && {
+    cellLevel: found.cellLevel,
+    levels: found.levels,
+    photosites: found.photosites,
+    of: W * H * n,
+    plane,
+    matrix,
+    pixels,
+    limit: found.limit,
+    max: measured.max,
+    pending,
+  };
+  const transfer: Transferable[] = [data.buffer, dn.buffer];
+  if (plane && plane !== results.rebuilt?.plane) transfer.push(plane.buffer);
 
   const notes = [...u.notes];
   if (asked === 'fit' && mode === '709' && u.modes.includes('fit')) {
@@ -881,7 +986,10 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
     height: H,
     data,
     lumaWeights,
-    photositeHistograms,
+    histograms: measured.histograms,
+    recorded: measured.recorded,
+    histMs,
+    transfer,
     raw: {
       mode,
       modes: u.modes.filter((m) => m !== 'fit' || fit),
@@ -926,37 +1034,27 @@ function develop(u: Unpacked, asked: RawModeId, opts: Partial<RawOptions>): RawD
       wbFallback: u.wbAsShot ? null : u.wbSource,
       rgbCam: u.rgbCam,
       fit,
+      keys: { data: dataKey, dn: dnKey, plane: planeKey },
       timings: { unpackMs: 0, developMs: 0 },
     },
   };
 }
 
-
-/** What develop has worked out when the highlights are due. `counts` and the `cell…` lists are in sensor orientation, the rest upright. */
-interface Developed {
-  dn: Uint16Array;
-  /** Demosaiced camera RGB × WB. */
-  data: Float32Array;
-  W: number;
-  H: number;
-  cellW: number;
-  cellH: number;
-  color: number[];
-  black: number[];
-  scale: number[];
-  white: number[];
+/** The levels in use, per cell: `counts` and the `cell…` lists in sensor orientation, the rest upright. */
+interface Levels {
   counts: Uint32Array[];
   cellColor: number[];
   cellBlack: number[];
   cellWhite: number[];
-  wb: [number, number, number];
-  matrix: number[] | null;
-  lumaWeights: [number, number, number];
+  color: number[];
+  black: number[];
+  scale: number[];
+  white: number[];
 }
 
-/** Finds the clipped photosites, and what to draw in their place. Null when there are none. */
-function drawClipped(u: Unpacked, id: HighlightId, d: Developed): RawClipped | null {
-  const chOf = (c: number) => (c === 3 ? 1 : c), { W, H } = d;
+/** Where the photosites clip, and how many do. Null when none does. */
+function findClipped(d: Levels) {
+  const chOf = (c: number) => (c === 3 ? 1 : c);
   // Per CFA color, so that the cells of a large pattern (X-Trans) share one level.
   const byColor = [0, 1, 2, 3].map((c) => {
     const cells = d.cellColor.flatMap((k, i) => (k === c ? [i] : []));
@@ -970,48 +1068,27 @@ function drawClipped(u: Unpacked, id: HighlightId, d: Developed): RawClipped | n
   });
   const photosites = byColor.reduce((n, l) => n + (l?.n ?? 0), 0);
   if (!photosites) return null;
-  const cellLevel = d.color.map((c) => byColor[c]?.dn ?? 65536);
-
-  const site = d.color.map(chOf);
-  let mask: Uint8Array;
-  if (u.kind === 'cfa') mask = clippedChannels(d.dn, W, H, site, d.cellW, d.cellH, cellLevel)!;
-  else {
-    mask = new Uint8Array(W * H);
-    for (let y = 0, i = 0; y < H; y++) {
-      for (let x = 0, p = (H - 1 - y) * W; x < W; x++, p++, i += 3) {
-        mask[p] = (d.dn[i] >= cellLevel[0] ? 1 : 0) | (d.dn[i + 1] >= cellLevel[1] ? 2 : 0) | (d.dn[i + 2] >= cellLevel[2] ? 4 : 0);
-      }
-    }
-  }
   // Where each channel clips, in displayed units; a channel that doesn't clip here, at its white level.
   const clipAt = [0, 1, 2].map((k) =>
     Math.min(...d.color.flatMap((c, i) => (chOf(c) === k ? [((byColor[c]?.dn ?? d.white[i]) - d.black[i]) * d.scale[i]] : []))));
-  const limit = Math.min(...clipAt);
-
-  let plane: Uint32Array<ArrayBuffer> | null = null, pixels: RawClipped['pixels'] = null, max = 0;
-  if (id === 'white') plane = cutHighlights(d.data, W, H, limit);
-  else if (id === 'rebuilt') {
-    // A gray under the light of the photo, whatever balance is applied: an unusual one in the file says nothing about it.
-    const gray = (u.wbOdd !== null && u.wbs.find((c) => c.id === 'libraw')?.gains) || u.wb;
-    const built = rebuildHighlights(d.data, mask, W, H, [gray[0] / d.wb[0], gray[2] / d.wb[2]], clipAt);
-    ({ plane, pixels } = built);
-    const m = d.matrix, w = d.lumaWeights;
-    for (const packed of built.plane) {
-      if (!packed) continue;
-      const v = unpackRgb(packed), [r, g, b] = m ? convertDrawn(m, v) : v;
-      max = Math.max(max, r, g, b, w[0] * r + w[1] * g + w[2] * b);
-    }
-  }
   const lower = (a: typeof byColor[number], b: typeof byColor[number]) => (a && b ? (a.dn <= b.dn ? a : b) : a ?? b);
   return {
-    cellLevel,
+    cellLevel: d.color.map((c) => byColor[c]?.dn ?? 65536),
     levels: [byColor[0], lower(byColor[1], byColor[3]), byColor[2]].map((l) => l && { dn: l.dn, pile: l.pile }),
     photosites,
-    of: d.dn.length,
-    plane,
-    matrix: d.matrix,
-    pixels,
-    limit,
-    max,
+    clipAt,
+    limit: Math.min(...clipAt),
   };
+}
+
+/** Which channels are clipped, per pixel, in the order of `data`. */
+function clippedMask(dn: Uint16Array, W: number, H: number, cfa: boolean, site: number[], cellW: number, cellH: number, level: number[]): Uint8Array {
+  if (cfa) return clippedChannels(dn, W, H, site, cellW, cellH, level)!;
+  const mask = new Uint8Array(W * H);
+  for (let y = 0, i = 0; y < H; y++) {
+    for (let x = 0, p = (H - 1 - y) * W; x < W; x++, p++, i += 3) {
+      mask[p] = (dn[i] >= level[0] ? 1 : 0) | (dn[i + 1] >= level[1] ? 2 : 0) | (dn[i + 2] >= level[2] ? 4 : 0);
+    }
+  }
+  return mask;
 }
