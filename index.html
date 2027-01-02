@@ -9,9 +9,8 @@
   </head>
   <body>
     <header class="toolbar">
-      <span class="logo" role="img" aria-label="EXRay" title="EXRay"></span>
-      <button id="open" class="tool" aria-label="Open file" title="Open an EXR or camera RAW file (O)"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg></button>
-      <input id="file" type="file" accept=".exr,image/x-exr,.dng,.cr2,.cr3,.crw,.nef,.nrw,.arw,.srf,.sr2,.raf,.orf,.rw2,.rwl,.pef,.srw,.x3f,.3fr,.fff,.iiq,.mos,.mrw,.erf,.kdc,.dcr,.raw,.gpr" hidden />
+      <button id="toggle-files" class="tool" aria-label="Files" title="Show or hide the list of files and folders"><svg class="icon" aria-hidden="true"><use href="#i-files"/></svg></button>
+      <input id="file" type="file" multiple accept=".exr,image/x-exr,.dng,.cr2,.cr3,.crw,.nef,.nrw,.arw,.srf,.sr2,.raf,.orf,.rw2,.rwl,.pef,.srw,.x3f,.3fr,.fff,.iiq,.mos,.mrw,.erf,.kdc,.dcr,.raw,.gpr" hidden />
       <span id="filename" class="filename"></span>
       <div class="picker" id="part" data-name="Part" data-icon="parts" hidden></div>
       <div class="picker" id="layer" data-name="Layer" data-icon="layers" hidden></div>
@@ -68,6 +67,17 @@
     </header>
 
     <main class="workspace">
+      <aside class="files" id="files" aria-label="Files" hidden>
+        <div class="files-head">
+          <h2>Files</h2>
+          <button id="open" class="tool" aria-label="Add files" title="Add EXR or camera RAW files, and open the first (O)"><svg class="icon" aria-hidden="true"><use href="#i-file-plus"/></svg></button>
+          <button id="add-folder" class="tool" aria-label="Add a folder" title="Add a folder: its EXR and RAW files appear in the list"><svg class="icon" aria-hidden="true"><use href="#i-folder-plus"/></svg></button>
+          <button id="clear-files" class="tool" aria-label="Clear the list" title="Clear the list, with its previews and color samples. The files stay on your disk"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+        </div>
+        <ul id="files-list"></ul>
+        <p class="note" id="files-note"></p>
+      </aside>
+      <div class="files-resize" id="files-resize" title="Drag to resize, double-click to reset"></div>
       <div class="viewport" id="viewport" data-pan>
         <canvas id="image"></canvas>
         <canvas id="image-hdr" hidden></canvas>
@@ -77,8 +87,8 @@
         <div class="empty" id="empty">
           <h1>EXRay</h1>
           <p>Explore the full dynamic range of OpenEXR and camera RAW images.<br />Everything runs locally in your browser — nothing is uploaded.</p>
-          <p><button id="empty-open">Open an EXR or RAW…</button></p>
-          <p class="muted">or drop a file anywhere</p>
+          <p><button id="reopen" hidden></button> <button id="empty-open">Open an EXR or RAW…</button></p>
+          <p class="muted">or drop files and folders anywhere</p>
           <p class="muted"><a href="https://soswow.github.io/EXRay/docs/">Documentation</a> · <a href="https://github.com/soswow/EXRay">Source on GitHub</a> · GPL-3.0</p>
         </div>
         <div class="busy" id="busy" hidden><span class="spinner"></span><span id="busy-text">Decoding…</span></div>
@@ -140,10 +150,14 @@
       </div>
     </section>
 
-    <div class="drop" id="drop" hidden><div>Drop EXR or RAW to open</div></div>
+    <div class="drop" id="drop" hidden><div>Drop EXR or RAW files, or folders</div></div>
     <!-- Toolbar icons on a 20 × 20 grid, 1.5 stroke. R, G and B are colored; the rest takes the text color. -->
     <svg class="sprite" aria-hidden="true">
       <symbol id="i-open" viewBox="0 0 20 20"><path d="M2.75 15.25V5.75a1.5 1.5 0 0 1 1.5-1.5h3.4l2 2.25h6.1a1.5 1.5 0 0 1 1.5 1.5v7.25a1.5 1.5 0 0 1-1.5 1.5H4.25a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+      <symbol id="i-files" viewBox="0 0 20 20"><rect x="2.25" y="3.25" width="15.5" height="13.5" rx="2"/><path d="M8.5 3.25H4.25a2 2 0 0 0-2 2v9.5a2 2 0 0 0 2 2H8.5z" fill="currentColor" fill-opacity=".35"/></symbol>
+      <symbol id="i-file-plus" viewBox="0 0 20 20"><path d="M11.5 2.75H5.75a1.5 1.5 0 0 0-1.5 1.5v11.5a1.5 1.5 0 0 0 1.5 1.5h8.5a1.5 1.5 0 0 0 1.5-1.5V7z"/><path d="M11.5 2.75V7h4.25M10 9.5v4.5M7.75 11.75h4.5"/></symbol>
+      <symbol id="i-folder-plus" viewBox="0 0 20 20"><path d="M2.75 15.25V5.75a1.5 1.5 0 0 1 1.5-1.5h3.4l2 2.25h6.1a1.5 1.5 0 0 1 1.5 1.5v7.25a1.5 1.5 0 0 1-1.5 1.5H4.25a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M10 9.25v4.5M7.75 11.5h4.5"/></symbol>
+      <symbol id="i-close" viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></symbol>
       <symbol id="i-parts" viewBox="0 0 20 20"><rect x="2.75" y="6.25" width="9.5" height="11" rx="1.5"/><path d="M6.75 2.75h9a1.5 1.5 0 0 1 1.5 1.5v9.5"/></symbol>
       <symbol id="i-layers" viewBox="0 0 20 20"><path d="M10 2.75 17.25 6.5 10 10.25 2.75 6.5z"/><path d="M2.75 10.25 10 14l7.25-3.75"/><path d="M2.75 13.75 10 17.5l7.25-3.75"/></symbol>
       <symbol id="i-cam" viewBox="0 0 20 20"><rect x="2.5" y="9.5" width="4" height="8" rx="1" fill="#ff7a7a" stroke="none"/><rect x="8" y="2.5" width="4" height="15" rx="1" fill="#7ae68a" stroke="none"/><rect x="13.5" y="7" width="4" height="10.5" rx="1" fill="#85a8ff" stroke="none"/></symbol>

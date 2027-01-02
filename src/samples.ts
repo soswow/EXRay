@@ -53,11 +53,13 @@ function parseSample(v: unknown): Sample | null {
   return { name, rect: { x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y1 }, corner: [corner?.[0] !== false, corner?.[1] !== false] };
 }
 
-/** The samples kept for a file name. */
+/** Samples as they were stored, without any that aren't valid. */
+export const parseSamples = (list: unknown): Sample[] => (Array.isArray(list) ? list.map(parseSample).filter((s) => s !== null) : []);
+
+/** The samples kept for a file name: for files that aren't in the list of files, such as from the web. */
 export function loadSamples(file: string): Sample[] {
   try {
-    const list = JSON.parse(localStorage.getItem(storageKey(file)) ?? '[]');
-    return Array.isArray(list) ? list.map(parseSample).filter((s) => s !== null) : [];
+    return parseSamples(JSON.parse(localStorage.getItem(storageKey(file)) ?? '[]'));
   } catch {
     return [];
   }

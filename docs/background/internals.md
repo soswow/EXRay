@@ -14,6 +14,14 @@ The worker keeps the unpacked RAW file, the last rebuilt highlights and a map of
 
 The sensor areas and optical-black regions of Canon files are read from LibRaw's memory at fixed offsets, because version 1.1.1 of the package [libraw-wasm](https://github.com/colorhythm/libraw-wasm) decodes these fields wrongly. They are used only if the sensor size stored beside them matches the image.
 
+## The list of files
+
+In Chrome and Edge, a dropped file or folder comes with a [handle](https://developer.chrome.com/docs/capabilities/web-apis/file-system-access), a reference that the browser can use to read it again. Handles can't be turned into text, so they can't be in local storage. EXRay keeps them in an [IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API) database named `exray`, with the previews and color samples. It only asks for permission to read. In a test with Chrome 159, a refresh always ended the permission, and the page could ask for it again only after a click.
+
+Safari and Firefox give the page the dropped file itself, which is gone after a refresh.
+
+A preview is made from the values of the decoded image, with at most 16 pixels averaged for each of its own. Its white is the luminance that 97% of these averages stay below. It uses the sRGB curve and doesn't depend on the display settings.
+
 ## Histogram
 
 A 32-bit float is stored as an exponent and a mantissa. The exponent gives the stop, and the first ten bits of the mantissa give one of 1,024 bins inside it. No logarithm has to be calculated for a pixel. The bins cover the whole range of 32-bit floats.

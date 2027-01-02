@@ -59,14 +59,6 @@ input[type='checkbox'] { height: auto; accent-color: var(--accent); margin: 0 5p
   flex-wrap: wrap;
   min-width: 0;
 }
-.logo {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  margin-right: 4px;
-  border-radius: 5px;
-  background: linear-gradient(90deg, #30123b, #4686fb, #1ae4b6, #a2fc3c, #faba39, #e4460a, #7a0403);
-}
 .filename { color: var(--muted); max-width: 240px; padding: 0 6px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spacer { flex: 1; }
 .group { display: flex; align-items: center; gap: 4px; margin-left: 2px; padding-left: 8px; border-left: 1px solid var(--border); }
@@ -203,7 +195,8 @@ button.tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color
 .empty .muted { color: var(--muted); }
 .empty a { color: var(--muted); }
 .empty a:hover { color: var(--text); }
-.empty button:first-child { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+/* One main button: to reopen the last file where there is one, else to open any. */
+.empty :is(#reopen, #reopen[hidden] + button) { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
 
 .busy, .error {
   position: absolute;
@@ -229,6 +222,36 @@ button.tool[aria-pressed='true'], .seg.icons button[aria-pressed='true'] { color
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* The list of files, on the left. --files-w is set by dragging. */
+.files { flex: none; width: min(var(--files-w, 240px), 100vw - 240px); overflow: auto; padding: 6px; background: var(--panel); border-right: 1px solid var(--border); }
+.files-resize { flex: none; width: 8px; margin: 0 -4px; cursor: ew-resize; z-index: 5; touch-action: none; }
+.files[hidden] + .files-resize { display: none; }
+.files-head { display: flex; align-items: center; gap: 2px; margin-bottom: 4px; }
+.files-head h2 { flex: 1; margin: 0 6px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+.files-head button { display: grid; place-items: center; width: 28px; }
+.files-head button:disabled { opacity: 0.35; cursor: default; background: none; border-color: transparent; }
+.files-head .icon { width: 18px; height: 18px; }
+.files ul { list-style: none; margin: 0; padding: 0; }
+.files ul ul { margin-left: 13px; padding-left: 5px; border-left: 1px solid var(--border); }
+.files .row { display: flex; align-items: center; border-radius: 6px; }
+.files .row:hover { background: #252930; }
+.files .row:has([aria-current]) { background: var(--accent-bg); }
+.files .row button { height: auto; border-color: transparent; background: none; }
+.files .file { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 3px 4px; text-align: left; }
+.files .folder { gap: 5px; padding-block: 5px; }
+.files .folder .icon { width: 18px; height: 18px; color: var(--muted); }
+.files .folder[aria-expanded='true'] .caret { transform: rotate(90deg); }
+.files .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files .thumb { flex: none; display: grid; place-items: center; width: 42px; height: 28px; object-fit: contain; border-radius: 3px; background: var(--bg); color: var(--muted); font-size: 10px; text-transform: uppercase; }
+.files .missing { opacity: 0.5; }
+.files .missing .name { text-decoration: line-through; }
+.files .remove { flex: none; display: grid; place-items: center; width: 24px; padding: 4px 0; color: var(--muted); opacity: 0; }
+.files .remove .icon { width: 14px; height: 14px; }
+.files .remove:hover { color: var(--danger); }
+.files .row:hover .remove, .files .remove:focus-visible { opacity: 1; }
+@media (hover: none) { .files .remove { opacity: 1; } }
+.files .note { margin: 4px 6px; color: var(--muted); font-size: 12px; }
 
 /* Sits on the panel's left edge, taking no width of its own. */
 .info-resize { flex: none; width: 8px; margin: 0 -4px; cursor: ew-resize; z-index: 5; touch-action: none; }
@@ -336,6 +359,8 @@ body:has(> .hist.collapsed) { grid-template-rows: auto 1fr auto; }
   .hint { display: none; }
   .info { position: absolute; right: 0; top: 0; bottom: 0; z-index: 4; width: min(var(--info-w, 320px), 90vw); }
   .info-resize { position: absolute; top: 0; bottom: 0; right: min(var(--info-w, 320px), 90vw); }
+  .files { position: absolute; left: 0; top: 0; bottom: 0; z-index: 4; width: min(var(--files-w, 240px), 90vw); }
+  .files-resize { position: absolute; top: 0; bottom: 0; left: min(var(--files-w, 240px), 90vw); }
   .workspace { position: relative; }
 }
 

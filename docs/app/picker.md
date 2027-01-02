@@ -83,4 +83,6 @@ Samples have a frame and a name on the image while the picker is open. Click on 
 
 The swatch in the list has the color on the screen. With [HDR](display.md#hdr), a **+** on it means that the color is brighter than the swatch can show. Its tooltip has the numbers.
 
-They are saved in the browser's local storage under the name of the file, and appear again when you open a file with the same name. For RAW files, the positions refer to the full sensor readout, so samples stay on the same photosites when you choose another [sensor area](../raw/areas.md).
+In Chrome and Edge, samples are saved with the file's entry in the [list of files](opening.md#list-of-files). They appear again when you open that file, and two files with the same name in different folders each have their own. Removing the entry deletes them. In other browsers, and for files from a web address, samples are saved under the name of the file and appear for every file with that name. This is also how samples were saved before EXRay had the list, and a file shows those until you change them.
+
+For RAW files, the positions refer to the full sensor readout, so samples stay on the same photosites when you choose another [sensor area](../raw/areas.md).

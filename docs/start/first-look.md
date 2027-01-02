@@ -4,7 +4,7 @@ This page takes about five minutes. It uses one of the [example images](https://
 
 ## Open the image
 
-Open [Desk.exr in EXRay](try:ScanLines/Desk.exr). The link starts the app and loads the picture into it. To open a file of your own later, press the folder button in the toolbar or drop the file anywhere on the page.
+Open [Desk.exr in EXRay](try:ScanLines/Desk.exr). The link starts the app and loads the picture into it. To open a file of your own later, press `O` or drop the file anywhere on the page.
 
 ```{figure} ../img/first-open.webp
 :alt: EXRay with the desk photo above and its histogram below

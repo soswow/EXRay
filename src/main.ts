@@ -2,6 +2,8 @@ import './style.css';
 import { COLORMAPS, colormapCss, colormapLut, type ColormapId } from './colormaps';
 import { CLIP_COLORS, clampWindow, cssColor, lightAt, lightOf, LOG_OF, rgbToCode, to8bit, TRANSFERS, type DisplayMode, type DisplayParams, type LogOf, type ScreenSpace, type Transfer, type ViewChannel } from './display';
 import { isD65White, isXyz, pixelTypeName, usableChromaticities } from './exr-header';
+import { FilesPanel, type FileItem } from './files-panel';
+import { fromDrop, fromFile, fromHandle, PICKER_TYPES, type FileNode, type TreeNode } from './file-tree';
 import { fmtBytes, fmtLevel, fmtLinear, fmtRange, fmtValue, escapeHtml, fmtDigits, fmtStored, STORED_WIDTH, fromStops, gridCeil, gridFloor, inputToValue, rawReadout, setRawReadout, valueToInput, SHOW_STOPS } from './format';
 import { hdrHigh, percentile } from './histogram';
 import { areaCloud, chromaticity, DIAGRAMS, fileGamut, GAMUTS, holds, insideLocus, nearestIn, screenGamut, screenMatrix, type Cloud, type Diagram, type Gamut } from './gamut';
@@ -10,9 +12,10 @@ import { HdrOutput } from './hdr-output';
 import { HistogramView, type CountPer, type HistMarker, type XScale, type YScale } from './histogram-view';
 import { isPanPress } from './pan-input';
 import { GroupPicker, iconSvg, moveInMenu, Picker, placeMenu, type PickItem } from './picker';
+import { makePreview } from './preview';
 import { Renderer, type HoverRanges } from './renderer';
 import { SampleOverlay, type PlacedSample } from './sample-overlay';
-import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
+import { areaStats, isPixel, nextName, pixelCount, sampleOrigin, sameRect, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
 import { drawnRgb, type HighlightId } from './highlights';
 import { demosaicAt, demosaicOffsets } from './raw-process';
 import { showTips, tip } from './tips';
@@ -233,6 +236,12 @@ const picking = () => panel === 'picker' && !$('sidebar').hidden;
 $('hist-panel').classList.toggle('collapsed', !pick('hist', isBool, true));
 const savedHistH = pick('histHeight', (v): v is number => typeof v === 'number' && Number.isFinite(v), null);
 if (savedHistH) document.body.style.setProperty('--hist-h', `${Math.min(window.innerHeight * 0.8, Math.max(140, savedHistH))}px`);
+/** The list of files is shown. Null until it is opened or closed for the first time: adding a file then opens it. */
+let filesShown: boolean | null = pick('files', isBool, null);
+$('files').hidden = !filesShown;
+const MIN_FILES_W = 160;
+const savedFilesW = pick('filesWidth', (v): v is number => typeof v === 'number' && Number.isFinite(v), null);
+if (savedFilesW) document.body.style.setProperty('--files-w', `${Math.max(MIN_FILES_W, savedFilesW)}px`);
 const MIN_INFO_W = 240;
 const savedInfoW = pick('infoWidth', (v): v is number => typeof v === 'number' && Number.isFinite(v), null);
 if (savedInfoW) document.body.style.setProperty('--info-w', `${Math.max(MIN_INFO_W, savedInfoW)}px`);
@@ -241,6 +250,7 @@ let savedJson = JSON.stringify(saved);
 function saveSettings() {
   const histH = parseFloat(document.body.style.getPropertyValue('--hist-h'));
   const infoW = parseFloat(document.body.style.getPropertyValue('--info-w'));
+  const filesW = parseFloat(document.body.style.getPropertyValue('--files-w'));
   const json = JSON.stringify({
     mode: params.mode,
     channel: params.channel,
@@ -269,6 +279,8 @@ function saveSettings() {
     hist: !$('hist-panel').classList.contains('collapsed'),
     histHeight: Number.isFinite(histH) ? histH : undefined,
     infoWidth: Number.isFinite(infoW) ? infoW : undefined,
+    files: filesShown ?? undefined,
+    filesWidth: Number.isFinite(filesW) ? filesW : undefined,
   });
   if (json === savedJson) return;
   savedJson = json;
@@ -412,9 +424,20 @@ function fillFrom(shown: DecodedImage | null, img: DecodedImage) {
   if (clipped?.plane?.length === 0) clipped.plane = shown.raw.clipped!.plane;
 }
 
+/** Where an image comes from. */
+interface Source {
+  name: string;
+  getBuffer(): Promise<ArrayBuffer>;
+  /** Its place in the list of files, if it is there. */
+  item?: FileItem;
+}
+/** Of the image on screen. */
+let source: Source | null = null;
+
 /** Counts loads, so a slower earlier one can't replace what was asked for last. */
 let loads = 0;
-async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 0, layer?: string, originalId?: number) {
+async function load(from: Source, part = 0, layer?: string, originalId?: number) {
+  const { name } = from;
   const id = ++loads;
   const keepView = originalId !== undefined;
   const fileId = originalId ?? id;
@@ -431,9 +454,11 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
   const req: WorkerRequest = {
     type: 'decode', id, fileId, maxTextureSize: renderer.maxTextureSize, buffer: null, name, part, layer, rawOptions: { ...rawOptions, highlights }, have, preview: !!have,
   };
+  let stored: Sample[] = [];
   const show = (img: DecodedImage) => {
     fillFrom(image, img);
-    setImage(img, keepView);
+    source = from;
+    setImage(img, keepView, stored);
   };
   const preview = (img: DecodedImage) => {
     if (id !== loads) return;
@@ -445,7 +470,8 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
     let img = have ? await decodeInWorker(req, preview) : null;
     if (id !== loads) return;
     if (!img) {
-      const buffer = await getBuffer();
+      const buffer = await from.getBuffer();
+      if (!keepView) stored = await files.samples(from.item, name);
       if (id !== loads) return;
       setBusy(`Decoding ${name} (${fmtBytes(buffer.byteLength)})…`);
       img = await decodeInWorker({ ...req, buffer }, preview);
@@ -453,7 +479,13 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
       if (!img) throw new Error('the decoder lost the file');
     }
     show(img);
-    reload = (p, l) => load(name, getBuffer, p, l, fileId);
+    reload = (p, l) => load(from, p, l, fileId);
+    if (!keepView) {
+      files.setCurrent(from.item ?? null);
+      const { item } = from;
+      // After the picture is on screen.
+      if (item) setTimeout(() => makePreview(img).then((p) => files.setPreview(item, p)).catch((e) => console.warn('No preview', e)), 50);
+    }
     // Only now: had this failed, the RAW image would still be on screen, its modes a click away.
     if (!img.raw) worker.postMessage({ type: 'releaseRaw' } satisfies ReleaseRaw);
   } catch (e) {
@@ -478,8 +510,49 @@ async function load(name: string, getBuffer: () => Promise<ArrayBuffer>, part = 
   }
 }
 
-function loadFile(file: File) {
-  load(file.name, () => file.arrayBuffer(), 0, rawMode);
+async function loadFile(node: FileNode, item?: FileItem) {
+  try {
+    // One snapshot: see loadUrl.
+    const file = await node.getFile();
+    await load({ name: file.name, getBuffer: () => file.arrayBuffer(), item }, 0, rawMode);
+  } catch (e) {
+    showError(`Couldn't open ${node.name}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+const files = new FilesPanel($('files-list'), {
+  open: (item) => void loadFile(item.node, item),
+  error: showError,
+  changed: syncFiles,
+});
+
+/** Adds files and folders to the list, and opens the first file. */
+async function addFiles(nodes: TreeNode[]) {
+  const items = await files.add(nodes);
+  // A single file is also visible without the list, so that stays closed if it was closed.
+  if (!files.empty && (filesShown === null || nodes.length > 1 || nodes[0]?.kind === 'folder')) showFiles(true);
+  if (items.length) void files.open(items[0]);
+  else {
+    // A name EXRay doesn't know: try it, but don't keep it.
+    const other = nodes.find((n) => n.kind === 'file');
+    if (other) void loadFile(other as FileNode);
+  }
+}
+
+function showFiles(on: boolean) {
+  filesShown = on;
+  syncFiles();
+  requestRender();
+}
+function syncFiles() {
+  $('files').hidden = !filesShown;
+  $('toggle-files').setAttribute('aria-pressed', String(!!filesShown));
+  $('add-folder').hidden = !window.showDirectoryPicker;
+  // Not hidden: the buttons beside it would move under the pointer.
+  $<HTMLButtonElement>('clear-files').disabled = files.empty;
+  const keeps = 'showOpenFilePicker' in window;
+  $('files-note').textContent = files.empty ? `Drop files or folders here, or press O.${keeps ? '' : ' This browser forgets them when the page is closed.'}`
+    : keeps ? '' : 'This browser forgets the list when the page is closed.';
 }
 
 function loadUrl(url: string) {
@@ -491,18 +564,22 @@ function loadUrl(url: string) {
   }
   // Keep one snapshot, just like a local File. A reload must refer to the same
   // bytes even if the remote file changes between layer or RAW mode selections.
-  let source: Blob | undefined;
-  load(name, async () => {
-    if (!source) {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      source = await res.blob();
-    }
-    return source.arrayBuffer();
+  let blob: Blob | undefined;
+  load({
+    name,
+    async getBuffer() {
+      if (!blob) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        blob = await res.blob();
+      }
+      return blob.arrayBuffer();
+    },
   }, 0, rawMode);
 }
 
-function setImage(img: DecodedImage, keepView: boolean) {
+/** `stored` are the samples saved for a newly opened file. */
+function setImage(img: DecodedImage, keepView: boolean, stored: Sample[]) {
   renderer.setImage(img.width, img.height, img.data);
   renderer.setMosaic(img.raw?.kind === 'cfa' ? mosaicTable(img.width, img.height, img.raw) : null);
   const clipped = img.raw?.clipped;
@@ -514,7 +591,7 @@ function setImage(img: DecodedImage, keepView: boolean) {
     : null;
   image = img;
   if (!keepView || first) {
-    samples = loadSamples(img.name);
+    samples = stored;
     draft = press = null;
   }
   $('reading').style.minHeight = '';
@@ -1225,7 +1302,9 @@ const overlay = new SampleOverlay($('zoom-label'), {
 });
 
 function samplesChanged() {
-  if (!saveSamples(image!.name, samples)) showError("Samples couldn't be saved: the browser's storage is full or blocked. They stay until the page is closed.");
+  files.saveSamples(source?.item, image!.name, samples).then((ok) => {
+    if (!ok) showError("Samples couldn't be saved: the browser's storage is full or blocked. They stay until the page is closed.");
+  });
   updateProbe();
 }
 function addSample(rect: Rect, corner: Corner) {
@@ -2703,12 +2782,28 @@ $('toggle-hist').addEventListener('click', () => {
 
 // File opening.
 const fileInput = $<HTMLInputElement>('file');
-const openPicker = () => fileInput.click();
+/** The file chosen in the browser's own window, or null when it was closed. */
+const chosen = <T,>(picking: Promise<T>) => picking.catch((e) => {
+  if (e instanceof DOMException && e.name === 'AbortError') return null;
+  throw e;
+});
+async function openPicker() {
+  // An <input> gives files that can't be opened again after a refresh.
+  if (!window.showOpenFilePicker) return fileInput.click();
+  const handles = await chosen(window.showOpenFilePicker({ id: 'files', multiple: true, types: PICKER_TYPES }));
+  if (handles) await addFiles(handles.map(fromHandle));
+}
+$('add-folder').addEventListener('click', async () => {
+  const handle = await chosen(window.showDirectoryPicker!({ id: 'folder', mode: 'read' }));
+  if (handle) await addFiles([fromHandle(handle)]);
+});
+$('clear-files').addEventListener('click', files.clear);
+$('toggle-files').addEventListener('click', () => showFiles(!filesShown));
 $('open').addEventListener('click', openPicker);
 $('empty-open').addEventListener('click', openPicker);
 fileInput.addEventListener('change', () => {
-  const f = fileInput.files?.[0];
-  if (f) loadFile(f);
+  const chosen = [...(fileInput.files ?? [])];
+  if (chosen.length) void addFiles(chosen.map(fromFile));
   fileInput.value = '';
 });
 
@@ -2728,8 +2823,7 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   $('drop').hidden = true;
-  const f = e.dataTransfer?.files[0];
-  if (f) loadFile(f);
+  if (e.dataTransfer) void fromDrop(e.dataTransfer).then((nodes) => (nodes.length ? addFiles(nodes) : undefined));
 });
 
 // Resizable panels.
@@ -2752,6 +2846,17 @@ function bindResize(id: string, start: () => (dx: number, dy: number) => void) {
 bindResize('hist-resize', () => {
   const h = $('hist-panel').getBoundingClientRect().height;
   return (_, dy) => document.body.style.setProperty('--hist-h', `${Math.min(window.innerHeight * 0.8, Math.max(140, h - dy))}px`);
+});
+bindResize('files-resize', () => {
+  const w = $('files').getBoundingClientRect().width;
+  return (dx) => {
+    document.body.style.setProperty('--files-w', `${Math.max(MIN_FILES_W, w + dx)}px`);
+    document.body.style.setProperty('--files-w', `${Math.max(MIN_FILES_W, $('files').getBoundingClientRect().width)}px`);
+  };
+});
+$('files-resize').addEventListener('dblclick', () => {
+  document.body.style.removeProperty('--files-w');
+  saveSettings();
 });
 bindResize('info-resize', () => {
   const w = $('sidebar').getBoundingClientRect().width;
@@ -2807,8 +2912,20 @@ window.addEventListener('keydown', (e) => {
 });
 
 syncControls();
+syncFiles();
 openHdr();
 
 // ?url=<exr url> on startup.
 const q = new URLSearchParams(location.search);
 if (q.get('url')) loadUrl(q.get('url')!);
+else {
+  // The file shown before a refresh. Chrome wants a click first, unless it may always read it.
+  void files.previous().then((last) => {
+    if (!last || loads) return;
+    if (last.allowed) return void files.open(last.item);
+    const button = $('reopen');
+    button.textContent = `Reopen ${last.item.node.name}`;
+    button.hidden = false;
+    button.addEventListener('click', () => void files.open(last.item));
+  });
+}

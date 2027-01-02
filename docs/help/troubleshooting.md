@@ -5,6 +5,12 @@
 **"Couldn't open … Failed to fetch"** or a similar message for a web address
 : The server doesn't allow other websites to read the file, or the address is wrong. Download the file and [open it from your computer](../app/opening.md).
 
+**"… isn't where it was"**
+: The file or folder was moved, renamed or deleted since you added it to the [list](../app/opening.md#list-of-files). Drop it again from its new place.
+
+**"The browser doesn't let EXRay read …"**
+: After a refresh, the browser [asks for permission](../app/opening.md#after-a-refresh) before EXRay can read your files again. Click the file once more and allow it. If no question appears, the site is blocked from reading files in the browser's settings. Dropping the file again also works.
+
 **"… compression isn't supported by the decoder yet"**
 : See the list of [supported formats](../background/formats.md). Saving the image again with ZIP or PIZ compression solves this without any loss.
 

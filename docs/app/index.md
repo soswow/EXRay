@@ -9,7 +9,7 @@ EXRay with a RAW file open. Some controls appear only for files that need them.
 
 **Toolbar**
 
-1. **Open file** (`O`). See [Opening files](opening.md).
+1. **Files** shows or hides the [list of files](opening.md#list-of-files), which has the buttons to add files and folders. You can also press `O` or [drop them](opening.md) on the page.
 2. For RAW files, the **Values** menu, which sets how sensor values become [RGB](../raw/color.md). Beside it is the [**WB**](../raw/color.md#wb) menu for the white balance. With **Rec.709 from sensor sensitivities**, it is replaced by the [**Light**](../raw/color.md#light) menu. For EXR files, the [Layer](viewing.md#parts-and-layers) menu is here, and the Part menu to its left.
 3. RAW only: show the [mosaic](../raw/mosaic.md) or the demosaiced image. If the photo has [clipped highlights](../raw/highlights.md), the **Highlights** menu follows.
 4. RAW only: the **Levels** menu at the end of this group, which sets the [black level, white level](../raw/levels.md#change-the-levels) and [sensor area](../raw/areas.md). When you change one of them, the button names it.
@@ -42,4 +42,4 @@ Most controls have a tooltip that explains them. Hold the cursor over a button t
 
 ## What EXRay remembers
 
-The display settings, the **Values** mode and the **Highlights** you chose for RAW files, the layout and the last choice between **Auto** and **Full** are kept in the browser's local storage and used the next time. Color samples are stored there too, by file name. The images themselves are never stored.
+The display settings, the **Values** mode and the **Highlights** you chose for RAW files, the layout and the last choice between **Auto** and **Full** are kept in the browser's local storage and used the next time. In Chrome and Edge, the [list of files](opening.md#list-of-files) is kept as well, with a small preview and the color samples of each file. The images themselves are never stored. [What is stored](opening.md#what-the-list-stores) has the details.

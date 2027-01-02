@@ -63,15 +63,51 @@ export const shots = [
     run: (p) => slice(p),
   },
   { name: 'empty', clip: '#viewport' },
+  {
+    name: 'files', settings: { files: true, filesWidth: 250, mode: 'linear', clip: false }, size: [1280, 800],
+    run: async (p) => {
+      // Files in the page's private storage, which the browser always lets it read.
+      await p.eval(`(async () => {
+        const root = await navigator.storage.getDirectory();
+        const put = async (dir, name, url) => {
+          const h = await dir.getFileHandle(name, { create: true }), w = await h.createWritable();
+          await w.write(await (await fetch(url)).blob());
+          await w.close();
+          return h;
+        };
+        const dir = await root.getDirectoryHandle('Still lifes', { create: true });
+        const entries = [{ name: dir.name, handle: dir, open: [''] }];
+        for (const url of ${JSON.stringify([STILL, CARROTS, 'samples/ScanLines/Blobbies.exr'])}) await put(dir, url.split('/').pop(), url);
+        await dir.getDirectoryHandle('Older', { create: true });
+        for (const [name, url] of ${JSON.stringify([['spider.cr3', SPIDER], ['Desk.exr', DESK]])}) entries.push({ name, handle: await put(root, name, url), open: [] });
+        await new Promise((done) => {
+          const r = indexedDB.open('exray');
+          r.onsuccess = () => {
+            const t = r.result.transaction('entries', 'readwrite');
+            for (const e of entries) t.objectStore('entries').add(e);
+            t.oncomplete = () => done(r.result.close());
+          };
+        });
+        location.reload();
+      })()`).catch(() => {});
+      await p.settle(1500);
+      for (const name of ['Desk.exr', 'spider.cr3', 'StillLife.exr', 'Carrots.exr']) {
+        await p.eval(`[...document.querySelectorAll('#files-list .file')].find((b) => b.textContent.endsWith(${JSON.stringify(name)})).click()`);
+        // Its preview comes last.
+        for (let i = 0; i < 300 && !(await p.eval(`!!document.querySelector('#files-list [aria-current] img') && document.getElementById('filename').textContent === ${JSON.stringify(name)}`)); i++) await p.settle(100);
+      }
+      await p.loaded();
+    },
+  },
   { name: 'first-open', file: DESK, settings: { logOf: 'luminance' } },
   {
     name: 'first-exposure', file: DESK, size: [760, 1100], settings: { mode: 'linear', histHeight: 140, clip: false },
     frames: [1, 10, 150].map((hi) => ({ run: (p) => p.window(null, hi), ...picture })),
   },
   {
-    name: 'tour', file: MOON, size: WIDE, settings: { info: true, infoWidth: 320 },
+    name: 'tour', file: SPIDER, size: WIDE, settings: { info: true, infoWidth: 320 },
     run: (p) => p.badges([
-      ['#open', 1], ['#layer', 2], ['#sensor', 3], ['#raw-levels', 4], ['#mode', 5], ['#log-of', 6], ['#channel', 7], ['#clip', 8, 14],
+      ['#toggle-files', 1], ['#layer', 2], ['#sensor', 3], ['#raw-levels', 4], ['#mode', 5], ['#log-of', 6], ['#channel', 7], ['#clip', 8, 14],
       ['#panel', 9], ['#help', 10], ['#legend', 11], ['#zoom-label', 12, 0, -40], ['#sidebar', 13, 0, -150], ['#xscale', 14], ['#yscale', 15], ['#hist-channels', 16], ['#win-label', 17], ['#hist-overview', 18, 0, -14], ['#hist', 19, 0, -30], ['#toggle-hist', 20],
     ]),
   },
