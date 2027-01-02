@@ -712,6 +712,8 @@ function imagePoint(e: { clientX: number; clientY: number }): [number, number] {
 
 viewport.addEventListener('pointerdown', (e) => {
   if (!image || (e.target as HTMLElement).closest('button, .error')) return;
+  // A tap, or a click before the mouse has moved, has no pointermove first.
+  pointer = { clientX: e.clientX, clientY: e.clientY };
   if (isPanPress(e) || (e.button === 0 && !picking())) {
     pan = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
     viewport.classList.add('panning');
@@ -740,16 +742,18 @@ const endPress = (e: PointerEvent) => {
   if (!p) return;
   if (e.type === 'pointercancel') draft = null;
   else if (!p.dragging) pickPixel(p.at);
-  else if (draft && samples.some((s) => sameRect(s.rect, draft!.rect))) draft = null; // already a sample
+  if (draft && samples.some((s) => sameRect(s.rect, draft!.rect))) draft = null; // already a sample
   updateProbe();
 };
 viewport.addEventListener('pointerup', endPress);
 viewport.addEventListener('pointercancel', endPress);
-viewport.addEventListener('pointerleave', () => {
+viewport.addEventListener('pointerleave', (e) => {
+  // A finger leaves when it lifts: what it tapped stays read, with its add or delete button.
+  if (e.pointerType === 'touch') return;
   pointer = null;
   updateProbe();
 });
-// While picking, two quick clicks are two samples.
+// While picking, two quick clicks pick two pixels.
 viewport.addEventListener('dblclick', () => !picking() && fitImage());
 
 // ---------- pixel probe ----------
@@ -1023,7 +1027,7 @@ function drawnLine(img: DecodedImage, drawn: number[] | null, hit: string[]): st
 
 /** The current file's samples, in the order added. */
 let samples: Sample[] = [];
-/** The area being dragged, or dragged last and not added; like a sample, but not in the list. */
+/** The pixel clicked or area dragged last, or being dragged, and not added; like a sample, but not in the list. */
 let draft: { rect: Rect; corner: Corner } | null = null;
 /** The sample whose list entry is hovered. */
 let listed: Sample | null = null;
@@ -1053,12 +1057,12 @@ function deleteSample(s: Sample) {
   samplesChanged();
 }
 
-/** A click while picking: adds the pixel. An area not added yet is dropped. */
+/** A click while picking: makes the draft that pixel, or drops it when the click is not on the image. */
 function pickPixel(at: [number, number]) {
   draft = null;
   const [x, y] = at.map(Math.floor);
   if (!image || x < 0 || y < 0 || x >= image.width || y >= image.height) return;
-  addSample(shiftRect({ x0: x, y0: y, x1: x, y1: y }, ...sampleOrigin(image)), [true, true]);
+  draft = { rect: shiftRect({ x0: x, y0: y, x1: x, y1: y }, ...sampleOrigin(image)), corner: [true, true] };
 }
 
 /** Makes the draft cover every pixel between two image points, as far as the image goes. */
@@ -1362,9 +1366,12 @@ function updatePicker(pixel: { lines: string[]; rect: Rect } | null) {
     listed,
   });
 
-  // The area while the pointer is on or near it, or not on the image at all; else the pixel.
+  // The draft while the pointer is not on the image, or on its add button; an area also while the
+  // pointer is on or near it. Else the pixel under the pointer, so those beside a clicked one can be read.
   const reading = $('reading');
-  const showArea = area && (dragging || overlay.nearDraft || !pixel);
+  const showDraft = area && (!pixel || overlay.onAddButton || (!isPixel(area) && (dragging || overlay.nearDraft)));
+  const showArea = showDraft && !isPixel(area);
+  if (showDraft && !showArea) pixel = { lines: readPixel(img, area.x0, area.y0).lines, rect: area };
   $('reading-title').textContent = showArea ? 'Area' : 'Pixel';
   if (showArea) {
     const stats = measured(img, area, dragging);
@@ -2580,7 +2587,7 @@ window.addEventListener('keydown', (e) => {
       sensorView = order[(order.indexOf(sensorView) + 1) % order.length];
     },
     '?': () => $('help-keys').click(),
-    // Drops the area being dragged, or dragged last and not added.
+    // Drops the pixel or area not added yet, or being dragged.
     Escape: () => {
       draft = press = null;
     },

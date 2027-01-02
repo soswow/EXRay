@@ -18,7 +18,7 @@
 | `O` | Open a file |
 | `M` | RAW: mosaic when zoomed in, always, or never |
 | `?` | Open this page in a new tab |
-| `Esc` | Color picker: drop the area just dragged |
+| `Esc` | Color picker: drop the pixel or area not added yet |
 
 The keys don't work while a text field is active. Press `Tab` or click elsewhere to leave it.
 
@@ -28,7 +28,7 @@ The keys don't work while a text field is active. Press `Tab` or click elsewhere
 | --- | --- |
 | Wheel or pinch | Zoom |
 | Drag | Pan, or measure an area with the color picker |
-| Click | With the color picker: add the pixel to the samples |
+| Click | With the color picker: select a pixel, to add with the **+** next to it |
 | Double-click | Fit the image, unless the color picker is open |
 | Middle button, or space bar and drag | Pan in every case |
 

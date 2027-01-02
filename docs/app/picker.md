@@ -16,11 +16,15 @@ Six samples on the gray patches of a color chart.
 | Action on the image | Result |
 | --- | --- |
 | Move the cursor | Read the pixel under it in the sidebar |
-| Click | Add the pixel to the samples |
+| Click | Select a pixel |
 | Drag | Measure an area |
-| Press **+** at the corner of the area | Add the area to the samples |
-| `Esc` | Drop the area |
+| Press **+** next to the pixel or area | Add it to the samples |
+| `Esc` | Drop the pixel or area |
 | Drag with the middle button, or with the space bar held | Pan |
+
+The selected pixel or area has a dashed mark until you add it. The **+** shows when the cursor is near. Another click or drag replaces the selection.
+
+While a pixel is selected, the sidebar still reads the pixel under the cursor. Hold the cursor over the **+**, or move it off the image, to read the selected pixel again.
 
 Double-clicking doesn't fit the image while the picker is open. Use `F` for that.
 

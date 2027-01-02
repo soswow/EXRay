@@ -26,7 +26,7 @@ export interface PlacedSample {
 
 export interface OverlayState {
   samples: PlacedSample[];
-  /** The area being dragged, or dragged last and not added. */
+  /** The pixel clicked or area dragged last, or being dragged, and not added. */
   draft: { rect: Rect; corner: Corner } | null;
   view: View;
   /** The pointer in the viewport; null when it is elsewhere. */
@@ -49,8 +49,10 @@ const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y <
 export class SampleOverlay {
   /** The sample the pointer is near. */
   active: Sample | null = null;
-  /** The pointer is near the area not added yet. */
+  /** The pointer is near the pixel or area not added yet. */
   nearDraft = false;
+  /** The pointer is on the add button. */
+  onAddButton = false;
   private readonly root = document.createElement('div');
   private readonly svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   private readonly plus = document.createElement('button');
@@ -61,7 +63,6 @@ export class SampleOverlay {
     this.root.className = 'samples-overlay';
     this.root.hidden = true;
     this.plus.innerHTML = iconSvg('plus');
-    this.plus.title = 'Add this area to the samples';
     this.trash.innerHTML = iconSvg('trash');
     this.trash.className = 'danger';
     for (const b of [this.plus, this.trash]) {
@@ -70,7 +71,6 @@ export class SampleOverlay {
     }
     this.root.append(this.svg, this.plus, this.trash);
     before.before(this.root);
-    this.plus.setAttribute('aria-label', this.plus.title);
     this.plus.addEventListener('click', () => cb.onAdd());
     this.trash.addEventListener('click', (e) => {
       // The trash button takes the plus button's place: a double-click on that must not undo itself.
@@ -81,7 +81,7 @@ export class SampleOverlay {
   hide() {
     this.root.hidden = true;
     this.active = null;
-    this.nearDraft = false;
+    this.nearDraft = this.onAddButton = false;
   }
 
   draw(s: OverlayState) {
@@ -130,7 +130,12 @@ export class SampleOverlay {
 
     const plusAt = this.nearDraft && !s.busy ? draftButton : null;
     const trashAt = best && buttonAt(best.rect, best.sample.corner);
+    this.onAddButton = !!plusAt && distance(p!, plusAt) === 0;
     show(this.plus, plusAt);
+    if (s.draft) {
+      this.plus.title = `Add this ${isPixel(s.draft.rect) ? 'pixel' : 'area'} to the samples`;
+      this.plus.setAttribute('aria-label', this.plus.title);
+    }
     show(this.trash, trashAt && !(plusAt && overlaps(plusAt, trashAt)) ? trashAt : null);
     if (best) {
       this.trash.title = `Delete ${best.sample.name}`;
