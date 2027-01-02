@@ -24,6 +24,8 @@ All three colors of a sensor usually stop at about the same number, but they don
 | 1.8 | Green and blue | 1.80, **1.00**, **1.39** |
 | 2.1 and more | All | **2.09**, **1.00**, **1.39** |
 
+In the Rec.709 modes, the [probe](../app/probe.md#raw-files) shows these numbers for every pixel, in the line under **camera RGB × WB**. The camera matrix then makes the pink stronger.
+
 ## The choices
 
 ```{image} ../img/raw-highlights-menu.webp

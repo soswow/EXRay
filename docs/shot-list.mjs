@@ -147,6 +147,23 @@ export const shots = [
   { name: 'picker-raw', file: SPIDER, settings: { mode: 'linear', info: true, panel: 'picker', infoWidth: 460, clip: false }, samples: [{ name: 'Leaf', rect: { x0: 1200, y0: 1700, x1: 1327, y1: 1827 }, corner: [true, true] }], size: [1440, 960] },
 
   {
+    name: 'picker-values', file: SPIDER, size: [1440, 960],
+    settings: { mode: 'linear', sensor: 'demosaic', highlights: 'recorded', info: true, panel: 'picker', infoWidth: 460, clip: false },
+    samples: [{ name: 'Highlight', rect: { x0: 2759, y0: 3448, x1: 2759, y1: 3448 }, corner: [true, true] }],
+    run: async (p) => {
+      await p.press('#layer .picker-button');
+      await p.eval(`[...document.querySelectorAll('#layer button')].find((b) => b.textContent.startsWith('Linear Rec.709 primaries')).click()`);
+      await p.settle(500);
+      await p.loaded();
+      await p.press('.all-values summary');
+      await p.settle(500);
+      // The green of Rec.709, the second number after the matrix.
+      const r = await p.eval(`(() => { const r = document.querySelector(\`.all-values [data-tip*="709's green"]\`).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+      await p.move(...r);
+    },
+    clip: '#sidebar',
+  },
+  {
     name: 'diagrams', file: CARROTS, size: [1280, 1560], settings: { mode: 'linear', info: true, panel: 'picker', infoWidth: 440, gamut: true }, samples: [],
     frames: ['uv', 'xy'].map((gamutDiagram) => ({ settings: { gamutDiagram }, run: slice })),
     clip: async (p) => {

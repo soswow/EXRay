@@ -14,7 +14,8 @@ import { Renderer, type HoverRanges } from './renderer';
 import { SampleOverlay, type PlacedSample } from './sample-overlay';
 import { areaStats, isPixel, loadSamples, nextName, pixelCount, sampleOrigin, sameRect, saveSamples, shiftRect, type AreaStats, type Corner, type Rect, type Sample, type Summary } from './samples';
 import { drawnRgb, type HighlightId } from './highlights';
-import { demosaicOffsets } from './raw-process';
+import { demosaicAt, demosaicOffsets } from './raw-process';
+import { showTips, tip } from './tips';
 import { isRec709, LIGHTS, RAW_MODES, type ChannelHistogram, type ChannelKey, type ChannelStats, type RawModeId, type DecodedImage, type LevelCandidate, type LightChoice, type LightId, type RawClipped, type RawFit, type RawImage, type RawOptions, type ReleaseRaw, type WorkerRequest, type WorkerResponse, type WbId } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -833,14 +834,101 @@ const toRec709 = (img: DecodedImage, rgb: number[]) => times(img.displayMatrix, 
 const screenName = (img: DecodedImage) => screenGamut(spaceOf(img)).label;
 /** Whether screenLines tests the gamut (true), why it can't, or null to say nothing. Camera RGB goes to the screen as it is. */
 const gamutOf = (img: DecodedImage) => (hasPrimaries(img) ? true : img.raw ? 'camera RGB, drawn unconverted' : null);
+const COLORS = ['red', 'green', 'blue', 'green'];
+const Colors = ['Red', 'Green', 'Blue', 'Green'];
+/** A number with its channel's letter before it. */
+const channel = (c: number, text: string, cls = '') => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> <span class="${cls}">${text}</span>`;
+
+// What the explanations in the sidebar say (see tips.ts). They repeat the calculation with the pixel's numbers.
+
+/** "0.2126 × R 3.21297 + 0.7152 × G 0.32109": a row of a matrix times a color. */
+const sumText = (weights: number[], values: number[], fmt: (v: number) => string, names: ArrayLike<string> = 'RGB') =>
+  weights.map((w, c) => ({ w, text: `${Math.abs(w).toFixed(4)}\u00a0×\u00a0${names[c]}\u00a0${fmt(values[c])}` })).filter(({ w }) => w !== 0)
+    .map(({ w, text }, i) => (i ? (w < 0 ? ' − ' : ' + ') : w < 0 ? '−' : '') + text).join('');
+/** The luminance of a pixel: where its weights come from. */
+const lumaTip = (img: DecodedImage, rgb: number[], L: number, fmt: (v: number) => string) =>
+  `Luminance: how bright the color is, whatever its hue.\n${sumText(img.lumaWeights, rgb, fmt)} = ${fmt(L)}\n` +
+  (img.raw && isRec709(img.raw.mode) ? "The weights are fixed by the standard Rec. ITU-R BT.709: how much its red, green and blue each add to the brightness of white. Green adds most, because the eye is most sensitive to it. Y is an estimate, because a camera doesn't see colors exactly as the eye does."
+    : `The weights: ${lumaSource(img)}.`);
+/** One channel of the canvas's RGB. */
+const screenTip = (img: DecodedImage, rgb: number[], v: number, c: number, fmt: (v: number) => string) =>
+  `The same color, as an amount of ${screenName(img)}'s ${COLORS[c]}.\n${sumText(matrixOf(img)!.slice(c * 3, c * 3 + 3), rgb, fmt)} = ${fmt(v)}\n` +
+  `The factors follow from the primaries of both color spaces.${v < 0 ? ` Below 0: ${screenName(img)} can't show this color.` : ''}`;
+const screenNameTip = (img: DecodedImage) =>
+  `${screenName(img)} is the screen gamut chosen in the toolbar. Its red, green and blue are other colors than those of ${img.raw ? 'Rec.709' : 'the file'}, so the same color has other numbers.`;
+/** RAW: what 1 stands for. */
+const oneTip = (raw: RawImage) => `1 is where ${raw.ref.name} photosites reach their white level, ${fmtDnLevel(raw.ref.white)} DN.`;
+const oneRgbTip = (raw: RawImage) => `1, 1, 1 is the brightest neutral color that green can record. Other channels can go above 1.${raw.clipped ? '' : ` ${oneTip(raw)}`}`;
+/** RAW: the camera matrix in use, from camera RGB × WB to Rec.709; null where the values are Rec.709 or camera RGB as they are. */
+const cameraMatrix = (raw: RawImage) => {
+  const m = !isRec709(raw.mode) ? null : raw.mode === 'fit' ? raw.fit!.matrix : raw.rgbCam;
+  return m?.every((v, i) => v === (i % 4 ? 0 : 1)) ? null : m;
+};
+const matrixTip = (raw: RawImage) =>
+  raw.mode === 'fit' ? `a matrix calculated from published sensor sensitivities for ${lightName(raw.fit!.light)}` : "LibRaw's matrix for this camera (rgb_cam)";
+
 /** RAW: the pixel in the canvas's RGB, where that differs from the values read out. */
 const rawScreenLine = (img: DecodedImage, rgb: number[]) =>
-  matrixOf(img) ? [`${toScreenRgb(img, rgb).map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> <span class="${v < 0 ? 'out' : ''}">${fmtRaw(v)}</span>`).join('  ')}  <span class="ev">${screenName(img)}</span>`] : [];
+  matrixOf(img) ? [`${toScreenRgb(img, rgb).map((v, c) => tip(screenTip(img, rgb, v, c, fmtRaw), channel(c, fmtRaw(v), v < 0 ? 'out' : ''))).join('  ')}  ${tip(screenNameTip(img), `<span class="ev">${screenName(img)}</span>`)}`] : [];
+
+const cameraTip = (raw: RawImage) =>
+  `The camera's red, green and blue after white balance, before the camera matrix mixes them. A white or gray has three equal numbers here. ${oneTip(raw)}\nWhite balance: ${raw.wbSource}.`;
+/** RAW: one channel of camera RGB × WB. */
+function cameraValueTip(raw: RawImage, { n, own }: CameraValue, c: number): string {
+  const from = raw.kind === 'linear' ? 'It is calculated from the raw number beside it' : own ? 'It is the photosite of this pixel' : `It is the mean of the ${n} nearest ${COLORS[c]} photosites`;
+  const clip = raw.clip[c];
+  return `The camera's own ${COLORS[c]}, × ${raw.wb[c].toFixed(4)} for white balance. ${from}.${clip ? `\nAt the white level in use, ${COLORS[c]} ends at ${fmtRaw(clip.value)}.` : ''}`;
+}
+const DEMOSAIC_TIP = 'Each photosite records one color. The two missing ones are the mean of the nearest photosites that have them.';
+const clippedTip = (hit: string[]) =>
+  `A photosite at the limit of the sensor is part of ${hit.length > 1 ? 'these channels' : 'this channel'}, so the light was stronger than the number says${hit.length === 3 ? '. With all three clipped, the color here comes from the white balance, not from the scene' : ''}.`;
+interface CameraValue {
+  value: number;
+  /** How many photosites it is the mean of, and whether it is the pixel's own one. */
+  n: number;
+  own: boolean;
+}
+/** RAW: camera RGB × WB of a pixel, and for a mosaic how many photosites each number is the mean of. */
+function cameraRgb(img: DecodedImage, raw: RawImage, x: number, y: number): CameraValue[] {
+  const w = img.width, { cellW: cw, cellH: ch, cellBlack, cellScale } = raw;
+  if (raw.kind === 'linear') return [0, 1, 2].map((c) => ({ value: (raw.dn[(y * w + x) * 3 + c] - cellBlack[c]) * cellScale[c], n: 1, own: true }));
+  const site = raw.cellColor.map((c) => (c === 3 ? 1 : c)), cellAt = (xx: number, yy: number) => (yy % ch) * cw + (xx % cw);
+  const offsets = demosaicOffsets(site, cw, ch), cell = cellAt(x, y);
+  const at = (xx: number, yy: number) => (raw.dn[yy * w + xx] - cellBlack[cellAt(xx, yy)]) * cellScale[cellAt(xx, yy)];
+  return [0, 1, 2].map((k) => ({ ...demosaicAt(at, w, img.height, site, cw, ch, offsets[cell * 3 + k], k, x, y), own: site[cell] === k }));
+}
+/** RAW: one channel of the values read out. `camera` has the pixel before the camera matrix, if there is one. */
+function valueTip(raw: RawImage, camera: number[] | null, v: number, c: number): string {
+  const matrix = cameraMatrix(raw);
+  if (camera && matrix) {
+    return `The amount of Rec.709's ${COLORS[c]}, mixed from all three camera channels by ${matrixTip(raw)}.\n${sumText(matrix.slice(c * 3, c * 3 + 3), camera, fmtRaw)} = ${fmtRaw(v)}\n${oneRgbTip(raw)}`;
+  }
+  return isRec709(raw.mode) ? `The amount of Rec.709's ${COLORS[c]}, as LibRaw calculated it.` : `The camera's own ${COLORS[c]}${raw.mode === 'cam' ? '' : `, × ${raw.wb[c].toFixed(4)} for white balance`}. ${oneTip(raw)}`;
+}
+const blackSource = (raw: RawImage) => levelSource(raw.blacks, raw.options.black);
+const whiteSource = (raw: RawImage) => levelSource(raw.whites, raw.options.white);
+function levelSource<T extends string>(list: LevelCandidate<T>[], used: T): string {
+  const c = list.find((l) => l.id === used);
+  return c ? `\nSource: ${c.label}. ${c.source.replace(/\.$/, '')}.` : '';
+}
+/** RAW: a raw number, for its explanation. `level` is the DN from which it counts as clipped. */
+const dnTip = (raw: RawImage, what: string, dn: number, level = raw.clipped ? Infinity : NaN) =>
+  `${what}: ${dn} DN, ${raw.fileIntegers ? 'the integer in the file' : "an integer from LibRaw, not the file's own"}.` +
+  (dn >= level ? ` It is clipped: from ${level} DN up, the sensor can't tell how much stronger the light was.` : '');
 
 /** What the probe says about a pixel, as lines of HTML, and its marks on the histogram. */
 interface PixelReading {
   lines: string[];
   marks: Partial<Record<ChannelKey, number>> | null;
+}
+const FILE_TIP = "The values stored in the file, in the file's own RGB.";
+/** EXR: what a channel's number is. */
+function fileTip(img: DecodedImage, px: ReturnType<typeof pixelValues>, k: ChannelKey | 'A', label: string): string {
+  if (k === 'A') return 'Alpha, as stored in the file: how much of the pixel is covered. 1 is opaque.';
+  if (k === 'L' && !img.luminanceOnly) return lumaTip(img, [px.R, px.G, px.B], px.L, fmtComputed);
+  const stored = img.parts[img.part]?.layers.some((l) => l.id === img.layer && Object.values(l.map).includes(k === 'L' ? 'Y' : k));
+  const space = rgbSpace(img);
+  return `${label}${stored ? ', as stored in the file' : ', calculated from the channels in the file'}.${space ? ` The values are ${space}. They are linear: twice the number is twice the light.` : ''}`;
 }
 function readPixel(img: DecodedImage, x: number, y: number): PixelReading {
   const px = pixelValues(img, x, y);
@@ -853,11 +941,14 @@ function readPixel(img: DecodedImage, x: number, y: number): PixelReading {
   const onScreen = colorsShown();
   const disp = toScreenRgb(img, [R, G, B]);
   const lines = [coordLine(x, y)];
-  if (onScreen && m) lines.push(`<span class="ev">  ${'file'.padStart(width)}     ${screenName(img).padStart(11)}</span>`);
+  if (onScreen && m) {
+    const name = screenName(img);
+    lines.push(`<span class="ev">  ${' '.repeat(width - 4)}${tip(FILE_TIP, 'file')}     ${' '.repeat(Math.max(0, 11 - name.length))}${tip(screenNameTip(img), name)}</span>`);
+  }
   for (const { k, label } of shownChannels(img)) {
     const c = 'RGB'.indexOf(k);
-    let line = `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k).padStart(width)}`;
-    if (onScreen && m && c >= 0) line += `   <span class="k${k}">${k}</span> <span class="${disp[c] < 0 ? 'out' : ''}">${fmtComputed(disp[c]).padStart(11)}</span>`;
+    let line = tip(fileTip(img, px, k, label), `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k).padStart(width)}`);
+    if (onScreen && m && c >= 0) line += `   ${tip(screenTip(img, [R, G, B], disp[c], c, fmtComputed), channel(c, fmtComputed(disp[c]).padStart(11), disp[c] < 0 ? 'out' : ''))}`;
     lines.push(line);
   }
   if (onScreen) lines.push(...screenLines(img, disp, L, gamutOf(img)));
@@ -868,6 +959,28 @@ function readPixel(img: DecodedImage, x: number, y: number): PixelReading {
 const timesWhite = (code: number[]) => code.map((c) => `${lightOf(c) >= 1000 ? lightOf(c).toFixed(0) : lightOf(c).toPrecision(3)}×`);
 /** "+1.68 stops": how far the brightest channel is above SDR white. */
 const stopsOver = (code: number[]) => `+${Math.log2(lightOf(Math.max(...code))).toFixed(2)} stops`;
+
+/** Whether the low end of the window shifts values by enough to mention. */
+const hasLow = (p: DisplayParams) => p.blackPoint && Math.abs(p.lo) > p.hi * 1e-5;
+const SDR_TIP = 'SDR white is the white of an ordinary page.';
+/** How the display window and the curve turn values into what is drawn. */
+function windowTip(img: DecodedImage, p: DisplayParams): string {
+  const set = windowIs(autoRange(img)) ? ' (set by Auto, from the brightness of most of the image)' : windowIs(hist.fullRange()) ? ' (set by Full: the largest value in the image, in any channel)' : '';
+  const range = `${fmtValue(p.lo)} to ${fmtValue(p.hi)}${set}`;
+  if (p.mode === 'log') return `The window of values that is drawn from black to full brightness: ${range}. In the Log₂ mode, each doubling of the value is the same step in brightness.`;
+  return (p.blackPoint ? `The window of values that is drawn from black to full brightness: ${range}.\n${hasLow(p) ? `(value − ${fmtValue(p.lo)}) ÷ (${fmtValue(p.hi)} − ${fmtValue(p.lo)})` : `value ÷ ${fmtValue(p.hi)}`}`
+    : `Every value is divided by the high end of the window, ${fmtValue(p.hi)}${set}, which is therefore drawn at full brightness.`) +
+    `\nThe Curve menu then sets how the result is encoded for the screen.`;
+}
+/** One channel of what is drawn: how its value (`v`, in the canvas's RGB) became its code value. */
+function codeTip(v: number, code: number, c: number, space: string, p: DisplayParams, beyond: boolean): string {
+  const result = beyond ? `${timesWhite([code])[0]} the light of SDR white` : `${to8bit([code])[0]} of 255`;
+  if (p.mode === 'log') return `${Colors[c]} on the screen: ${result}. ${p.logOf === 'luminance' ? "The pixel's luminance sets how bright it is drawn, and its color is kept." : `From ${space} ${COLORS[c]} ${fmtComputed(v)}.`}`;
+  const t = p.blackPoint ? (v - p.lo) / (p.hi - p.lo) : v / p.hi, value = image!.raw ? fmtRaw(v) : fmtComputed(v);
+  const from = hasLow(p) ? `(${value} − ${fmtValue(p.lo)}) ÷ (${fmtValue(p.hi)} − ${fmtValue(p.lo)})` : `${value} ÷ ${fmtValue(p.hi)}`;
+  const curve = TRANSFERS.find((x) => x.id === p.transfer)!.label;
+  return `${Colors[c]} on the screen: ${result}.\n${from} = ${Number(t.toPrecision(3))} of the window${p.transfer === 'none' ? '' : `, then the ${curve} curve`}${t < 0 ? '. Below 0 is drawn as 0' : t > 1 && !p.hdr ? '. Above 1 is drawn as 1' : ''}.`;
+}
 
 /**
  * The probe's last lines in the RGB view: whether the color fits the canvas's gamut, and the color
@@ -887,21 +1000,27 @@ function screenLines(img: DecodedImage, disp: number[], Y: number, gamut: true |
       : Y < 0 ? ['Y below 0', false]
       : below ? [`${outside}${below} < 0`, true]
       : [`inside ${name}`, false];
-    lines.push(`<span class="ev">gamut </span> <span class="${out ? 'out' : ''}">${escapeHtml(text.padEnd(outside.length + 8))}</span>`);
+    const why = gamut !== true ? 'Camera RGB has no primaries, so it has no gamut to compare. It is drawn as it is.'
+      : `Whether ${name}, the screen gamut, can show this color. It can if none of the three ${name} numbers is below 0. Numbers above 1 only mean that it is bright.`;
+    lines.push(tip(why, `<span class="ev">gamut </span> <span class="${out ? 'out' : ''}">${escapeHtml(text.padEnd(outside.length + 8))}</span>`));
   }
   const p = { ...drawParams(img), space }, code = rgbToCode(disp, Y, p);
   const how = params.mode === 'log' ? 'log₂ window' : params.blackPoint ? 'window, ' : `÷ ${fmtValue(params.hi)}${rawReadout() ? ` (${img.raw!.ref.name} ${fmtLinear(params.hi)} DN)` : ''}, `;
   const encoding = params.mode === 'log' ? '' : TRANSFERS.find((t) => t.id === params.transfer)!.label.replace('None', 'no encoding');
   const inP3 = space === 'p3' ? ' P3' : '';
-  const chip = code && `<span class="ev">screen</span> <i class="chip" style="background: ${cssColor(to8bit(code), space)}"></i>`;
   const beyond = p.hdr && !!code?.some((c) => c > 1);
+  const codeTips = code?.map((v, c) => codeTip(disp[c], v, c, name, p, beyond));
+  const howTip = tip(windowTip(img, p), `${how}${encoding}`);
+  const chip = code && `${tip('What is drawn on the screen, without clipping marks.', '<span class="ev">screen</span>')} <i class="chip" style="background: ${cssColor(to8bit(code), space)}"></i>`;
+  const numbers = code && (beyond ? timesWhite(code) : to8bit(code).map((c) => String(c).padStart(3))).map((t, c) => tip(codeTips![c], t)).join(' ');
   lines.push(
     !code ? '<span class="ev">screen</span> NaN / Inf mark'
-    : beyond ? `${chip} ${timesWhite(code).join(' ')}  <span class="ev">SDR white${inP3}, ${how}${encoding}</span>`
-    : `${chip} ${to8bit(code).map((c) => String(c).padStart(3)).join(' ')}  <span class="ev">${p.hdr ? 'as ' : ''}8-bit${inP3}, ${how}${encoding}</span>`,
+    : beyond ? `${chip} ${numbers}  <span class="ev">${tip(SDR_TIP, 'SDR white')}${inP3}, ${howTip}</span>`
+    : `${chip} ${numbers}  <span class="ev">${p.hdr ? 'as ' : ''}${tip(`Red, green and blue from 0 to 255, as in an ordinary image file${space === 'p3' ? '. They are Display P3 numbers: in sRGB, the same color has others' : ''}.`, `8-bit${inP3}`)}, ${howTip}</span>`,
   );
   // Always there in HDR, so the probe keeps its height.
-  if (p.hdr) lines.push(`<span class="ev">HDR   </span> ${beyond ? `${stopsOver(code!)} over SDR white  <span class="ev">swatch stops at SDR white</span>` : '<span class="ev">not above SDR white</span>'}`);
+  const hdrLabel = tip(`Whether the color uses the extra brightness of an HDR screen: a channel is above the high end of the window, ${fmtValue(params.hi)}. ${SDR_TIP}`, '<span class="ev">HDR   </span>');
+  if (p.hdr) lines.push(`${hdrLabel} ${beyond ? `${stopsOver(code!)} over SDR white  <span class="ev">swatch stops at SDR white</span>` : '<span class="ev">not above SDR white</span>'}`);
   return lines;
 }
 
@@ -913,8 +1032,12 @@ function coordLine(x: number, y: number) {
   const img = image!;
   const [x0, y0] = img.parts[img.part]?.dataWindow ?? [0, 0];
   const pad = (v: number, from: number, size: number) => String(v + from).padStart(Math.max(String(from).length, String(from + size - 1).length));
-  return `x ${pad(x, x0, img.width)}  y ${pad(y, y0, img.height)}`;
+  return tip(coordTip(img), `x ${pad(x, x0, img.width)}  y ${pad(y, y0, img.height)}`);
 }
+
+const coordTip = (img: DecodedImage) =>
+  img.raw ? 'Column and row, counted from 0 at the top left of the sensor area shown.'
+  : "Column and row in the file's own coordinates, which start at the corner of its data window.";
 
 function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R: number, G: number, B: number, L: number): PixelReading {
   const names = ['R', 'G', 'B', 'G2'];
@@ -928,17 +1051,24 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
   if (raw.kind === 'linear') {
     // Three raw integers per pixel, nothing interpolated.
     const head = raw.fileIntegers ? '   raw DN' : '   LibRaw';
-    lines.push(`<span class="ev">${head}     value${isRec709(raw.mode) ? ' (Rec.709)' : ''}</span>`);
-    [R, G, B].forEach((v, c) => lines.push(`<span class="k${names[c]}">${names[c]}</span> ${String(raw.dn[(y * w + x) * 3 + c]).padStart(7)} ${val(v)}`));
+    const camera = cameraMatrix(raw) && cameraRgb(img, raw, x, y), hit = clippedAt(raw, w, h, x, y);
+    const column = camera ? `  ${tip(cameraTip(raw), 'RGB × WB')}` : '';
+    lines.push(`<span class="ev">${head}${column}     value${isRec709(raw.mode) ? ' (Rec.709)' : ''}</span>`);
+    [R, G, B].forEach((v, c) => {
+      const dn = raw.dn[(y * w + x) * 3 + c];
+      const before = camera ? ` ${tip(cameraValueTip(raw, camera[c], c), val(camera[c].value))}` : '';
+      const clipped = hit.includes(names[c]) ? ` <span class="ev">${tip(clippedTip([names[c]]), 'clipped')}</span>` : '';
+      lines.push(`<span class="k${names[c]}">${names[c]}</span> ${tip(dnTip(raw, Colors[c], dn, raw.clipped?.cellLevel[c]), String(dn).padStart(7))}${before} ${tip(valueTip(raw, camera && camera.map((v) => v.value), v, c), val(v))}${clipped}`);
+    });
     const drawn = drawnInstead(img, x, y), shown = drawn ?? [R, G, B];
-    lines.push(`<span class="kL">Y</span> ${''.padStart(7)} ${val(L)} <span class="ev">est. luminance</span>`, ...drawnLine(img, drawn, clippedAt(raw, w, h, x, y)));
+    lines.push(tip(lumaTip(img, [R, G, B], L, fmtRaw), `<span class="kL">Y</span> ${''.padStart(camera ? 17 : 7)} ${val(L)} <span class="ev">est. luminance</span>`), ...drawnLine(img, drawn, hit));
     if (onScreen) lines.push(...rawScreenLine(img, shown), ...screenLines(img, toScreenRgb(img, shown), drawn ? lumaOf(img, drawn) : L, gamut));
     return { lines, marks: { R, G, B, L } };
   }
 
   // The 3×3 photosites around the cursor, as raw integers in their own colors.
   const cellAt = (xx: number, yy: number) => (yy % raw.cellH) * raw.cellW + (xx % raw.cellW);
-  lines.push('<span class="ev">photosites (raw DN)</span>');
+  lines.push(`<span class="ev">${tip('The photosite of this pixel, in the middle, and its eight neighbors. Each one has a filter and records only red, green or blue. DN (digital number) is the integer in the file.', 'photosites (raw DN)')}</span>`);
   for (let dy = -1; dy <= 1; dy++) {
     const row: string[] = [];
     for (let dx = -1; dx <= 1; dx++) {
@@ -949,7 +1079,8 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
       }
       const c = raw.cellColor[cellAt(xx, yy)];
       const text = `${names[c].padEnd(2)}${String(raw.dn[yy * w + xx]).padStart(6)}`;
-      row.push(`<span class="k${names[chOf(c)]}${dx || dy ? '' : ' here'}">${text}</span>`);
+      const what = `${Colors[c]} photosite${dx || dy ? '' : ' of this pixel'}${names.includes('G2') && c === 3 ? ' of the second kind, which shares its rows on the sensor with blue' : ''}`;
+      row.push(tip(dnTip(raw, what, raw.dn[yy * w + xx], raw.clipped?.cellLevel[cellAt(xx, yy)]), `<span class="k${names[chOf(c)]}${dx || dy ? '' : ' here'}">${text}</span>`));
     }
     lines.push(row.join(' '));
   }
@@ -963,8 +1094,14 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
   };
   // Padded to the longest of the photosites' formulas, so the probe keeps its width as the pointer moves.
   const formulaWidth = Math.max(...Array.from(raw.cellColor, (c, i) => formula(c, raw.cellBlack[i]).length));
-  lines.push(`<span class="ev">${formula(site, black).padEnd(formulaWidth)}</span>`);
-  lines.push(`<span class="k${names[chOf(site)]}">${names[site].padEnd(2)}</span> ${String(dn).padStart(6)} → ${v.toFixed(5)}`);
+  const color = COLORS[site], gain = raw.wb[chOf(site)];
+  // The same text as formula(), with an explanation for each part.
+  const parts = `${`${names[site]}:`.padEnd(3)} (${tip(`The raw number of this photosite: ${dn}.`, 'DN')} − ${tip(`Black level: what a ${color} photosite reads without light.${blackSource(raw)}`, fmtDnLevel(black))}) ÷ ` +
+    tip(`White level minus black level of ${raw.ref.name}: ${fmtDnLevel(raw.ref.white)} − ${fmtDnLevel(raw.ref.black)}. Every photosite is divided by this same number, so 1 is where ${raw.ref.name} reaches its white level.${whiteSource(raw)}`, `${fmtDnLevel(raw.ref.range)} ${raw.ref.name} range`) +
+    (raw.mode === 'cam' ? '' : ` × ${tip(`White balance: the gain of ${color}, relative to green. The gains make a neutral surface come out with equal red, green and blue.\nSource: ${raw.wbSource}.`, `WB ${gain.toFixed(3)}`)}`);
+  lines.push(`<span class="ev">${parts}${' '.repeat(formulaWidth - formula(site, black).length)}</span>`);
+  lines.push(`<span class="k${names[chOf(site)]}">${names[site].padEnd(2)}</span> ${tip(dnTip(raw, `${Colors[site]} photosite of this pixel`, dn, raw.clipped?.cellLevel[cell]), String(dn).padStart(6))} → ` +
+    tip(`The result of the formula above: (${dn} − ${fmtDnLevel(black)}) ÷ ${fmtDnLevel(raw.ref.range)}${raw.mode === 'cam' ? '' : ` × ${gain.toFixed(4)}`} = ${v.toFixed(5)}\nThe camera's own ${color}, not that of Rec.709 or the screen. ${oneTip(raw)}`, v.toFixed(5)));
 
   if (mosaicShown()) {
     // Drawn in its own color only: one channel, whatever the others would be here.
@@ -974,13 +1111,24 @@ function readRawPixel(img: DecodedImage, raw: RawImage, x: number, y: number, R:
   }
   const drawn = drawnInstead(img, x, y), hit = clippedAt(raw, w, h, x, y);
   // Demosaiced values: only the photosite's own channel is measured; the others are bilinear means.
-  const mixed = isRec709(raw.mode);
-  lines.push(`<span class="ev">demosaiced (bilinear), ${mixed ? `Rec.709: WB + ${matrixName(raw)}` : 'camera RGB'}</span>`);
+  // In the Rec.709 modes, the camera's RGB comes first: the matrix then mixes its channels.
+  const mixed = isRec709(raw.mode), camera = mixed ? cameraRgb(img, raw, x, y) : null;
+  if (camera) {
+    // Where unequal limits show: a clipped white is already pink here.
+    const clipped = hit.length ? `  <span class="ev">${tip(clippedTip(hit), `${hit.join(' ')} clipped`)}</span>` : '';
+    lines.push(`<span class="ev">${tip(DEMOSAIC_TIP, 'demosaiced (bilinear)')}, ${tip(cameraTip(raw), 'camera RGB × WB')}</span>`);
+    lines.push(camera.map((v, c) => tip(cameraValueTip(raw, v, c), channel(c, fmtRaw(v.value)))).join('  ') + clipped);
+  }
+  lines.push(mixed
+    ? `<span class="ev">${tip(`The camera's red, green and blue are not those of a standard color space. ${matrixTip(raw).replace(/^./, (c) => c.toUpperCase())} converts them to linear Rec.709, which has the primaries of sRGB.`, `× ${matrixName(raw)} → Rec.709`)}</span>`
+    : `<span class="ev">${tip(DEMOSAIC_TIP, 'demosaiced (bilinear)')}, camera RGB</span>`);
   [R, G, B].forEach((value, c) => {
-    const tag = (mixed ? 'mixed' : c === chOf(site) ? 'photosite' : 'interpolated') + (mixed ? (hit.length ? `, ${hit.join(' ')} clipped` : '') : hit.includes(names[c]) ? ', clipped' : '');
-    lines.push(`<span class="k${names[c]}">${names[c]} </span>${val(value)} <span class="ev">${tag}</span>`);
+    const own = c === chOf(site), isClipped = !mixed && hit.includes(names[c]);
+    const tag = mixed ? tip(`Each of these numbers contains all three camera channels${hit.length ? `, and ${hit.join(', ')} ${hit.length > 1 ? 'are' : 'is'} clipped` : ''}.`, 'mixed')
+      : tip(own ? 'Measured here, by the photosite of this pixel.' : `The mean of the nearest ${COLORS[c]} photosites: this pixel's own one is ${color}.`, own ? 'photosite' : 'interpolated') + (isClipped ? `, ${tip(clippedTip([names[c]]), 'clipped')}` : '');
+    lines.push(`<span class="k${names[c]}">${names[c]} </span>${tip(valueTip(raw, camera && camera.map((v) => v.value), value, c), val(value))} <span class="ev">${tag}</span>`);
   });
-  lines.push(`<span class="kL">Y </span>${val(L)} <span class="ev">est. luminance</span>`, ...drawnLine(img, drawn, hit));
+  lines.push(tip(lumaTip(img, [R, G, B], L, fmtRaw), `<span class="kL">Y </span>${val(L)} <span class="ev">est. luminance</span>`), ...drawnLine(img, drawn, hit));
   if (onScreen) {
     const shown = drawn ?? [R, G, B];
     lines.push(...rawScreenLine(img, shown), ...screenLines(img, toScreenRgb(img, shown), drawn ? lumaOf(img, drawn) : L, gamut));
@@ -1014,12 +1162,15 @@ function clippedAt(raw: RawImage, w: number, h: number, x: number, y: number): s
 function drawnLine(img: DecodedImage, drawn: number[] | null, hit: string[]): string[] {
   const raw = img.raw!;
   if (!raw.clipped?.plane) return [];
-  const white = raw.options.highlights === 'white', label = `<span class="ev">${white ? 'cut to' : 'rebuilt'.padEnd(6)}</span>`;
+  const white = raw.options.highlights === 'white';
+  const label = tip(white ? 'Clipped highlights are drawn white: every channel is cut where the first one clips. These numbers are drawn instead of the recorded ones.'
+    : 'What is drawn instead of the recorded numbers: clipped channels are estimated from the others and from the color around them. A dash means that the recorded ones are drawn.', `<span class="ev">${white ? 'cut to' : 'rebuilt'.padEnd(6)}</span>`);
   if (!drawn) return [`${label} <span class="ev">–</span>`];
   const all = isRec709(raw.mode);
   return [`${label} ${drawn.map((v, c) => {
     const k = 'RGB'[c];
-    return `<span class="k${k}">${k}</span> ${!white && (all || hit.includes(k)) ? '≈' : ''}${v.toFixed(2)}`;
+    const estimate = !white && (all || hit.includes(k));
+    return tip(`${Colors[c]} as drawn${estimate ? ': an estimate, not a measurement' : ''}.`, `<span class="k${k}">${k}</span> ${estimate ? '≈' : ''}${v.toFixed(2)}`);
   }).join('  ')}  <span class="ev">${white ? 'drawn' : 'estimate, drawn'}</span>`];
 }
 
@@ -1146,9 +1297,15 @@ function rgbSpace(img: DecodedImage): string | null {
 /** Mean, min and max of an area per channel. RAW has the raw integers too, and says what each value comes from. */
 function areaTable(img: DecodedImage, s: AreaStats): string {
   const raw = img.raw;
-  const row = (cls: string, label: string, v: Summary, mean: (x: number) => string, stored: (x: number) => string) =>
-    `<tr><td class="k${cls}">${escapeHtml(label)}</td>${v.n ? `<td>${mean(v.mean)}</td><td>${stored(v.min)}</td><td>${stored(v.max)}</td>` : '<td>–</td><td>–</td><td>–</td>'}${raw ? `<td>${v.n}</td>` : ''}</tr>`;
-  const group = (text: string, title = '') => `<tr class="source" title="${escapeHtml(title)}"><td colspan="5">${escapeHtml(text)}</td></tr>`;
+  let heading = '';
+  const group = (text: string, title = '') => {
+    heading = text;
+    return `<tr class="source"><td colspan="5">${title ? tip(title, escapeHtml(text)) : escapeHtml(text)}</td></tr>`;
+  };
+  const row = (cls: string, label: string, v: Summary, mean: (x: number) => string, stored: (x: number) => string) => {
+    const cell = (what: string, text: string) => `<td>${tip(`${what} of ${label} in the area.${heading ? `\n${heading}` : ''}`, text)}</td>`;
+    return `<tr><td class="k${cls}">${escapeHtml(label)}</td>${v.n ? cell('The average', mean(v.mean)) + cell('The lowest value', stored(v.min)) + cell('The highest value', stored(v.max)) : '<td>–</td><td>–</td><td>–</td>'}${raw ? cell('How many values there are', String(v.n)) : ''}</tr>`;
+  };
   const rows: string[] = [];
   const onScreenRows = (from: string, fmt: (v: number) => string) => {
     const conv = converted(img, s);
@@ -1165,14 +1322,14 @@ function areaTable(img: DecodedImage, s: AreaStats): string {
     onScreenRows(img.displayMatrix ? "the file's primaries" : 'Rec.709', fmtComputed);
   } else {
     const rgb = ['R', 'G', 'B'], cfa = raw.kind === 'cfa';
-    rows.push(group(!raw.fileIntegers ? 'LibRaw integers' : cfa ? 'Photosites, raw DN' : 'Raw DN'));
+    rows.push(group(!raw.fileIntegers ? 'LibRaw integers' : cfa ? 'Photosites, raw DN' : 'Raw DN', `${raw.fileIntegers ? 'The integers in the file' : "Integers from LibRaw, not the file's own"}. DN is short for digital number.${raw.cellColor.includes(3) ? ' G2 is the second kind of green photosite, which shares its rows on the sensor with blue.' : ''}`));
     for (const c of raw.cellColor.includes(3) ? [0, 1, 3, 2] : [0, 1, 2]) rows.push(row(['R', 'G', 'B', 'G'][c], ['R', 'G', 'B', 'G2'][c], s.dn![c], (v) => v.toFixed(2), String));
     const formula = `Value = (DN − black)${raw.mode === 'cam' ? '' : ' × WB'} ÷ ${raw.ref.name} range ${fmtDnLevel(raw.ref.range)} DN`;
     const mixed = isRec709(raw.mode);
     const space = mixed ? `Rec.709 (WB + ${matrixName(raw)})` : raw.mode === 'wb' ? 'camera RGB × WB' : 'camera RGB';
     rows.push(group(`Values, ${space}${!cfa ? '' : mixed ? ', demosaiced' : ', from the photosites'}`, mixed ? `${formula}, then ${raw.mode === 'fit' ? `a matrix calculated from sensor sensitivities for ${lightName(raw.fit!.light)}` : "LibRaw's camera matrix"}` : formula));
     [s.R, s.G, s.B].forEach((v, c) => rows.push(row(rgb[c], rgb[c], !mixed && s.sites ? s.sites[c] : v, fmtRaw, fmtRaw)));
-    const luminance = () => rows.push(group(`Estimated luminance${cfa ? ', demosaiced' : ''}`), row('L', 'Y', s.L, fmtRaw, fmtRaw));
+    const luminance = () => rows.push(group(`Estimated luminance${cfa ? ', demosaiced' : ''}`, `${img.lumaWeights.map((w, c) => `${w.toFixed(4)} × ${'RGB'[c]}`).join(' + ').replaceAll('+ -', '− ')}\n${lumaSource(img)}.`), row('L', 'Y', s.L, fmtRaw, fmtRaw));
     if (s.drawn) {
       // The recorded values first, then what is drawn and its conversion.
       luminance();
@@ -1204,17 +1361,22 @@ function pixelSummary(img: DecodedImage, x: number, y: number): string {
   const fmt = raw ? fmtRaw : storedFormat(img).fmt;
   const drawn = raw ? drawnInstead(img, x, y) : null;
   const conv = () => [...(drawn ? drawnLine(img, drawn, clippedAt(raw!, img.width, img.height, x, y)) : []), ...rawScreenLine(img, drawn ?? [px.R, px.G, px.B])].map((l) => `\n${l}`).join('');
-  const all = shownChannels(img).map(({ k, label }) => `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k)}`).join('  ');
+  const rgb = [px.R, px.G, px.B];
+  const camera = raw && cameraMatrix(raw) ? cameraRgb(img, raw, x, y).map((v) => v.value) : null;
+  const why = (k: ChannelKey | 'A', label: string) => (!raw ? fileTip(img, px, k, label) : k === 'L' ? lumaTip(img, rgb, px.L, fmtRaw) : valueTip(raw, camera, px[k], 'RGB'.indexOf(k)));
+  const all = shownChannels(img).map(({ k, label }) => tip(why(k, label), `<span class="k${k}">${escapeHtml(label)}</span> ${fmt(px[k], k)}`)).join('  ');
   if (!raw) {
     if (!matrixOf(img)) return all;
-    return `${all}  <span class="ev">file</span>\n${toScreenRgb(img, [px.R, px.G, px.B]).map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> <span class="${v < 0 ? 'out' : ''}">${fmtComputed(v)}</span>`).join('  ')}  <span class="ev">${screenName(img)}</span>`;
+    return `${all}  <span class="ev">${tip(FILE_TIP, 'file')}</span>\n${toScreenRgb(img, rgb).map((v, c) => tip(screenTip(img, rgb, v, c, fmtComputed), channel(c, fmtComputed(v), v < 0 ? 'out' : ''))).join('  ')}  <span class="ev">${tip(screenNameTip(img), screenName(img))}</span>`;
   }
   if (raw.kind === 'linear') {
     const dn = [0, 1, 2].map((c) => raw.dn[(y * img.width + x) * 3 + c]);
-    return `<span class="ev">${raw.fileIntegers ? 'raw DN' : 'LibRaw'}</span> ${dn.map((v, c) => `<span class="k${'RGB'[c]}">${'RGB'[c]}</span> ${v}`).join('  ')}\n${all}${conv()}`;
+    return `<span class="ev">${raw.fileIntegers ? 'raw DN' : 'LibRaw'}</span> ${dn.map((v, c) => tip(dnTip(raw, Colors[c], v, raw.clipped?.cellLevel[c]), channel(c, String(v)))).join('  ')}\n${all}${conv()}`;
   }
   const cell = (y % raw.cellH) * raw.cellW + (x % raw.cellW), c = raw.cellColor[cell], dn = raw.dn[y * img.width + x];
-  return `<span class="k${['R', 'G', 'B', 'G'][c]}">${['R', 'G', 'B', 'G2'][c]}</span> ${dn} DN → ${fmtRaw((dn - raw.cellBlack[cell]) * raw.cellScale[cell])}  <span class="ev">photosite</span>\n${all}  <span class="ev">demosaiced</span>${conv()}`;
+  const site = tip(dnTip(raw, `${Colors[c]} photosite of this pixel`, dn, raw.clipped?.cellLevel[cell]), `<span class="k${['R', 'G', 'B', 'G'][c]}">${['R', 'G', 'B', 'G2'][c]}</span> ${dn} DN`);
+  const value = tip(`The photosite's value: black level subtracted, divided by the range of ${raw.ref.name}${raw.mode === 'cam' ? '' : ', times white balance'}. Still the camera's own ${COLORS[c]}. ${oneTip(raw)}`, fmtRaw((dn - raw.cellBlack[cell]) * raw.cellScale[cell]));
+  return `${site} → ${value}  <span class="ev">photosite</span>\n${all}  <span class="ev">${tip(DEMOSAIC_TIP, 'demosaiced')}</span>${conv()}`;
 }
 
 // ---------- color picker: gamut diagram ----------
@@ -1291,12 +1453,12 @@ function colorLines(img: DecodedImage, rgb: number[], Y: number): string[] {
   const fits =
     fitsScreen ? `inside ${screen.label}${screen === GAMUTS[0] ? '' : `\n${inside === GAMUTS[0] ? 'inside Rec.709 too' : `outside Rec.709${noise}`}`}`
     : `<span class="out">outside ${screen.label}${noise}</span>\n${inside ? `inside ${inside.label}` : uv && insideLocus(uv) ? 'outside Rec.2020' : 'outside the locus: not a real color'}`;
-  const lines = [fits];
+  const lines = [tip('A color is inside a gamut if its amounts of that red, green and blue are all 0 or more. Rec.709 is the smallest of the three here, then P3, then Rec.2020.', fits)];
   const { axes, label } = DIAGRAMS.find((d) => d.id === diagram)!;
   if (p) {
-    lines.push(`<span class="ev">${axes[0]}</span> ${p[0].toFixed(4)}  <span class="ev">${axes[1]}</span> ${p[1].toFixed(4)}`);
+    lines.push(tip(`Where the color is on the diagram above, whatever its brightness: its coordinates in ${diagram === 'uv' ? 'CIE 1976 u′v′' : 'CIE 1931 xy'}.`, `<span class="ev">${axes[0]}</span> ${p[0].toFixed(4)}  <span class="ev">${axes[1]}</span> ${p[1].toFixed(4)}`));
   } else lines.push(`<span class="ev">so far out that ${label} has no place for it</span>`);
-  if (uv && !fitsScreen) lines.push(`<span title="Distance to the nearest color of ${screen.label}, in CIE 1976 u′v′"><span class="ev">Δu′v′</span> ${nearestIn(screen, uv).distance.toFixed(4)} <span class="ev">from ${screen.label}</span></span>`);
+  if (uv && !fitsScreen) lines.push(tip(`Distance to the nearest color of ${screen.label}, in CIE 1976 u′v′.`, `<span class="ev">Δu′v′</span> ${nearestIn(screen, uv).distance.toFixed(4)} <span class="ev">from ${screen.label}</span>`));
   return lines;
 }
 
@@ -1329,7 +1491,7 @@ function gamutContent(img: DecodedImage, r: Rect | null, dragging = false): Gamu
     // Orange from the screen's gamut up: those colors can't be drawn.
     const first = GAMUTS.indexOf(screenGamut(spaceOf(img)));
     lines.push(`<span class="ev">pixels outside${img.raw ? ' (or noise)' : ''}</span>`);
-    GAMUTS.forEach((g, i) => lines.push(`<span title="${cloud.outside[i].toLocaleString()} of ${cloud.colored.toLocaleString()} pixels"><span class="ev">${g.label.padEnd(8)}</span> <span class="${i >= first && cloud.outside[i] ? 'out' : ''}">${escapeHtml(share(cloud.outside[i]))}</span></span>`));
+    GAMUTS.forEach((g, i) => lines.push(tip(`${cloud.outside[i].toLocaleString()} of ${cloud.colored.toLocaleString()} pixels have a color outside ${g.label}.`, `<span class="ev">${g.label.padEnd(8)}</span> <span class="${i >= first && cloud.outside[i] ? 'out' : ''}">${escapeHtml(share(cloud.outside[i]))}</span>`)));
   }
   const left = cloud.total - cloud.colored;
   if (left) lines.push(`<span class="ev">${left.toLocaleString()} without a color (Y ≤ 0, NaN or Inf)</span>`);
@@ -1376,21 +1538,24 @@ function updatePicker(pixel: { lines: string[]; rect: Rect } | null) {
   if (showArea) {
     const stats = measured(img, area, dragging);
     setHtml(reading, `<pre>${areaLine(img, area)}</pre>${stats ? `${areaTable(img, stats)}<pre>${meanLines(img, stats).join('\n')}</pre>` : '<pre class="ev">Measuring…</pre>'}`);
-  } else setHtml(reading, pixel ? `<pre>${pixel.lines.join('\n')}</pre>` : '<p class="note">Move over the image to read a pixel.</p>');
+  } else setHtml(reading, pixel ? `<pre>${pixel.lines.join('\n')}</pre>` : '<p class="note">Move over the image to read a pixel. Click it to keep it here, then hover over a number to see what it means.</p>');
   // Keep the tallest height so far, so the list below doesn't jump while the pointer moves.
   const h = reading.offsetHeight;
   if (h > (parseFloat(reading.style.minHeight) || 0)) reading.style.minHeight = `${h}px`;
   if (gamutNow.el.open) gamutNow.update(diagram, gamutContent(img, showArea ? area : (pixel?.rect ?? null), dragging));
 
   syncSamples(img);
+  syncTips();
 }
+/** Explains the numbers in the picker panel. */
+const syncTips = showTips($('color-picker'));
 
 const samplesEl = $('samples');
 /** Each sample's list entry. They are kept, so a name being typed survives redraws. */
 const entries = new WeakMap<Sample, HTMLElement>();
 function makeEntry(s: Sample): HTMLElement {
   const li = document.createElement('li');
-  li.innerHTML = `<div class="head"><i class="chip"></i><input type="text" aria-label="Sample name" title="Rename" spellcheck="false" autocomplete="off" /><button type="button">${iconSvg('trash')}</button></div><div class="where"></div><div class="values"></div>`;
+  li.innerHTML = `<div class="head"><i class="chip"></i><input type="text" aria-label="Sample name" title="Rename" spellcheck="false" autocomplete="off" /><button type="button">${iconSvg('trash')}</button></div><div class="where"></div><div class="values"></div><details class="all-values"><summary>All values</summary><pre></pre></details>`;
   const gamut = newDiagram();
   diagrams.set(s, gamut);
   li.append(gamut.el);
@@ -1406,6 +1571,7 @@ function makeEntry(s: Sample): HTMLElement {
     if (e.key === 'Escape' || e.key === 'Enter') input.blur();
   });
   li.querySelector('button')!.addEventListener('click', () => deleteSample(s));
+  li.querySelector('.all-values')!.addEventListener('toggle', updateProbe);
   li.addEventListener('pointerenter', () => {
     listed = s;
     updateProbe();
@@ -1428,7 +1594,12 @@ function syncSamples(img: DecodedImage) {
     const r = placed(img, s.rect);
     const stats = r && !isPixel(r) ? measured(img, r) : null;
     li.querySelector('.where')!.textContent = r ? areaLine(img, r) : 'Not inside the image area shown';
-    setHtml(li.querySelector('.values')!, !r ? '' : stats ? areaTable(img, stats) : `<pre>${pixelSummary(img, r.x0, r.y0)}</pre>`);
+    // A pixel has a few values at first, and on request all that the probe says about it. An area's table has everything.
+    const values = li.querySelector<HTMLElement>('.values')!, all = li.querySelector<HTMLDetailsElement>('.all-values')!;
+    all.hidden = !r || !!stats;
+    values.hidden = !all.hidden && all.open;
+    if (!values.hidden) setHtml(values, !r ? '' : stats ? areaTable(img, stats) : `<pre>${pixelSummary(img, r.x0, r.y0)}</pre>`);
+    else setHtml(all.querySelector('pre')!, readPixel(img, r!.x0, r!.y0).lines.slice(1).join('\n'));
     const gamut = diagrams.get(s)!;
     gamut.el.hidden = !r;
     if (r && gamut.el.open) gamut.update(diagram, gamutContent(img, r));

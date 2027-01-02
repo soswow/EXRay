@@ -358,6 +358,43 @@ export function demosaicOffsets(site: number[], cw: number, ch: number): { dx: n
 }
 
 /**
+ * One color (`k`: 0 R, 1 G, 2 B) of one pixel, as `demosaic` makes it, and how many photosites it is
+ * the mean of. `at` gives a photosite's value, and `offsets` is demosaicOffsets' entry for the pixel and color.
+ */
+export function demosaicAt(
+  at: (x: number, y: number) => number,
+  W: number,
+  H: number,
+  site: number[],
+  cw: number,
+  ch: number,
+  { dx, dy }: { dx: number[]; dy: number[] },
+  k: number,
+  x: number,
+  y: number,
+): { value: number; n: number } {
+  let s = 0, n = 0;
+  for (let j = 0; j < dx.length; j++) {
+    const xx = x + dx[j], yy = y + dy[j];
+    if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+    s += at(xx, yy);
+    n++;
+  }
+  // Near corners every usual neighbor can be outside the image (e.g. X-Trans):
+  // widen the search until a photosite of this color turns up.
+  for (let r = 1; !n && r <= 6; r++) {
+    for (let yy = Math.max(0, y - r); yy <= Math.min(H - 1, y + r); yy++) {
+      for (let xx = Math.max(0, x - r); xx <= Math.min(W - 1, x + r); xx++) {
+        if (site[(yy % ch) * cw + (xx % cw)] !== k) continue;
+        s += at(xx, yy);
+        n++;
+      }
+    }
+  }
+  return { value: n ? s / n : 0, n };
+}
+
+/**
  * Generic bilinear-style demosaic that works for any CFA: each missing color is the mean of the
  * photosites that `demosaicOffsets` gives for it. For Bayer this is exactly bilinear interpolation.
  *
@@ -401,28 +438,7 @@ export function demosaic(
           }
         }
       } else {
-        for (let k = 0; k < 3; k++) {
-          const { dx, dy } = offsets[cell + k];
-          let s = 0, n = 0;
-          for (let j = 0; j < dx.length; j++) {
-            const xx = x + dx[j], yy = y + dy[j];
-            if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
-            s += norm[(yy * W + xx) * inStride + inOffset];
-            n++;
-          }
-          // Near corners every usual neighbor can be outside the image (e.g. X-Trans):
-          // widen the search until a photosite of this color turns up.
-          for (let r = 1; !n && r <= 6; r++) {
-            for (let yy = Math.max(0, y - r); yy <= Math.min(H - 1, y + r); yy++) {
-              for (let xx = Math.max(0, x - r); xx <= Math.min(W - 1, x + r); xx++) {
-                if (site[(yy % ch) * cw + (xx % cw)] !== k) continue;
-                s += norm[(yy * W + xx) * inStride + inOffset];
-                n++;
-              }
-            }
-          }
-          out[o + k] = n ? s / n : 0;
-        }
+        for (let k = 0; k < 3; k++) out[o + k] = demosaicAt((xx, yy) => norm[(yy * W + xx) * inStride + inOffset], W, H, site, cw, ch, offsets[cell + k], k, x, y).value;
       }
     }
   }

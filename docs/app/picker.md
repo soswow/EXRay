@@ -28,6 +28,20 @@ While a pixel is selected, the sidebar still reads the pixel under the cursor. H
 
 Double-clicking doesn't fit the image while the picker is open. Use `F` for that.
 
+(what-the-numbers-mean)=
+## What the numbers mean
+
+```{figure} ../img/picker-values.webp
+:alt: A saved pixel with all its values, and an explanation above one of them
+:width: 100%
+
+All the values of a saved pixel of a RAW file. The explanation shows how the green of Rec.709 was calculated.
+```
+
+Hover over a number or a label in the sidebar, and an explanation appears. For a calculated number, it repeats the calculation with the values of that pixel. For the black level, white level and white balance of a RAW file, it gives the source. To hover over the reading of a pixel, click the pixel first, so that the reading stays when the cursor leaves the image.
+
+A saved pixel shows only a few values at first. Open **All values** under it for everything that the [pixel probe](probe.md) says.
+
 ## The numbers of an area
 
 **mean**, **min** and **max**

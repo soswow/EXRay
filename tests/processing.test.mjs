@@ -4,7 +4,8 @@ import { runnerImport } from 'vite';
 
 // Modules the histogram imports may add window listeners as they load.
 globalThis.window ??= { addEventListener() {} };
-const { demosaic, orientCell, orientPixels } = (await runnerImport('./src/raw-process.ts')).module;
+const raw = (await runnerImport('./src/raw-process.ts')).module;
+const { demosaic, orientCell, orientPixels } = raw;
 const { HistogramAccumulator } = (await runnerImport('./src/histogram.ts')).module;
 const { HistogramView } = (await runnerImport('./src/histogram-view.ts')).module;
 
@@ -46,5 +47,23 @@ test('negative and zero-only data remain visible without a positive window', () 
   } finally {
     delete globalThis.ResizeObserver;
     delete globalThis.requestAnimationFrame;
+  }
+});
+
+test('one color of one pixel is demosaiced as in the whole image', () => {
+  const { demosaicAt, demosaicOffsets } = raw;
+  // Bayer, and a sparse pattern whose corners need the wider search.
+  for (const [pattern, cw, ch] of [[[0, 1, 1, 2], 2, 2], [[0, 1, 1, 2, 1, 1], 6, 1]]) {
+    const W = 12, H = 10, src = Float32Array.from({ length: W * H }, (_, i) => (i * 37) % 101), out = new Float32Array(W * H * 4);
+    demosaic(src, 1, 0, W, H, pattern, cw, ch, out, true);
+    const offsets = demosaicOffsets(pattern, cw, ch);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        for (let k = 0; k < 3; k++) {
+          const { value, n } = demosaicAt((xx, yy) => src[yy * W + xx], W, H, pattern, cw, ch, offsets[((y % ch) * cw + (x % cw)) * 3 + k], k, x, y);
+          assert.ok(n > 0 && Math.abs(value - out[(y * W + x) * 4 + k]) < 1e-4, `${x}, ${y}, ${k}`);
+        }
+      }
+    }
   }
 });

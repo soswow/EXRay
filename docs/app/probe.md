@@ -1,6 +1,6 @@
 # The pixel probe
 
-Hold the cursor over the image to read the pixel under it. When the [color picker](picker.md) is open, the same reading appears in the sidebar.
+Hold the cursor over the image to read the pixel under it. When the [color picker](picker.md) is open, the same reading appears in the sidebar, where [each number explains itself](picker.md#what-the-numbers-mean).
 
 ## EXR files
 
@@ -50,10 +50,13 @@ This is what EXRay asks the browser for. The screen may [show less](display.md#w
 : How the photosite in the middle becomes a value. Here 2351 is reduced by the black level of its color, divided by the range of green, and multiplied by the white balance for red.
 
 **demosaiced**
-: The three values of the finished pixel. Each one says whether it is the **photosite** itself or **interpolated** from its neighbors. After conversion to Rec.709, they are all **mixed**. Interpolated values are never given as DN, because no photosite recorded them.
+: The three values of the finished pixel. Each one says whether it is the **photosite** itself or **interpolated** from its neighbors. Interpolated values are never given as DN, because no photosite recorded them.
+
+**camera RGB × WB** and **× rgb_cam → Rec.709**
+: In the Rec.709 modes, the demosaiced pixel has two steps. First come the camera's own red, green and blue after [white balance](../raw/color.md#wb). Then the camera matrix turns them into Rec.709. Each of those three values is **mixed** from all three camera channels, so a bright red can make the green smaller. The matrix has another name if it is [calculated from sensor sensitivities](../raw/color.md#sensor-sensitivities). For a file that is already demosaiced, the first step is the column **RGB × WB**. It is missing if LibRaw converted the colors, because then there is no camera RGB.
 
 **clipped**
-: A photosite at the limit of the sensor is part of this value, so the true one is higher. In the Rec.709 modes, the line names the camera's channels that are clipped.
+: A photosite at the limit of the sensor is part of this value, so the true one is higher. In the Rec.709 modes, this is said of the camera's channels, before the matrix mixes them. It shows [why clipped white is pink](../raw/highlights.md#why-white-turns-pink): equal raw numbers are no longer equal after white balance.
 
 **Y … est. luminance**
 : An estimate. [Turning sensor values into RGB](../raw/color.md) explains why it can't be more than that.
